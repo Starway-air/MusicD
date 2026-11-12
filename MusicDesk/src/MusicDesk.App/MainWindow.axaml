@@ -1,0 +1,233 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="MusicDesk.App.MainWindow"
+        Title="声场 · 音乐下载与管理"
+        Width="1320" Height="860" MinWidth="1080" MinHeight="700"
+        WindowStartupLocation="CenterScreen">
+  <Grid ColumnDefinitions="238,*">
+    <Border Grid.Column="0" Background="#17251E">
+      <Grid RowDefinitions="Auto,*,Auto" Margin="15,19,15,16">
+        <StackPanel Orientation="Horizontal" Spacing="11" Margin="7,1,0,30">
+          <Border Width="36" Height="36" CornerRadius="10" Background="#2E6049" VerticalAlignment="Center">
+            <TextBlock Text="♫" FontSize="21" Foreground="#F6F5E8" HorizontalAlignment="Center" VerticalAlignment="Center" />
+          </Border>
+          <StackPanel VerticalAlignment="Center" Spacing="1">
+            <TextBlock Text="声场" FontSize="18" FontWeight="Bold" Foreground="#F4F7F4" />
+            <TextBlock Text="MUSIC DESK" FontSize="9" Foreground="#94A69B" />
+          </StackPanel>
+        </StackPanel>
+
+        <StackPanel Grid.Row="1" Spacing="5">
+          <TextBlock Text="工作区" FontSize="10" FontWeight="SemiBold" Foreground="#8B9C91" Margin="11,0,0,8" />
+          <Button x:Name="SearchNav" Classes="nav active" Click="ShowSearch_Click"><StackPanel Orientation="Horizontal" Spacing="12"><TextBlock Text="⌕" FontSize="19" /><TextBlock Text="搜索与下载" VerticalAlignment="Center" /></StackPanel></Button>
+          <Button x:Name="QueueNav" Classes="nav" Click="ShowQueue_Click"><StackPanel Orientation="Horizontal" Spacing="12"><TextBlock Text="⇩" FontSize="18" /><TextBlock Text="下载队列" VerticalAlignment="Center" /><Border x:Name="QueueBadge" Background="#2D483B" CornerRadius="8" Padding="7,1" Margin="17,0,0,0"><TextBlock x:Name="QueueCount" Text="0" FontSize="11" Foreground="#B8D1C1" /></Border></StackPanel></Button>
+          <Button x:Name="LibraryNav" Classes="nav" Click="ShowLibrary_Click"><StackPanel Orientation="Horizontal" Spacing="12"><TextBlock Text="▤" FontSize="16" /><TextBlock Text="本地曲库" VerticalAlignment="Center" /></StackPanel></Button>
+          <Border Height="1" Background="#33433A" Margin="8,16" />
+          <TextBlock Text="应用" FontSize="10" FontWeight="SemiBold" Foreground="#8B9C91" Margin="11,0,0,7" />
+          <Button x:Name="SettingsNav" Classes="nav" Click="ShowSettings_Click"><StackPanel Orientation="Horizontal" Spacing="12"><TextBlock Text="⚙" FontSize="16" /><TextBlock Text="设置与来源" VerticalAlignment="Center" /></StackPanel></Button>
+        </StackPanel>
+
+        <Border Grid.Row="2" Background="#21352B" CornerRadius="7" Padding="11,10">
+          <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <Ellipse x:Name="ConnectionDot" Width="7" Height="7" Fill="#D79845" />
+            <TextBlock x:Name="ConnectionText" Text="等待 API Key" FontSize="11" Foreground="#D4DFD7" />
+          </StackPanel>
+        </Border>
+      </Grid>
+    </Border>
+
+    <Grid Grid.Column="1" Margin="34,27,36,28">
+      <Grid x:Name="SearchPage" RowDefinitions="Auto,Auto,*,Auto" IsVisible="True">
+        <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,20">
+          <StackPanel Spacing="5">
+            <TextBlock Text="搜索音乐" Classes="page-title" />
+            <TextBlock Text="从多个音乐来源查找歌曲，选择音质后加入下载队列。" Classes="muted" FontSize="13" />
+          </StackPanel>
+          <TextBlock x:Name="SearchResultCount" Grid.Column="1" Text="选择来源后开始搜索" Classes="muted" VerticalAlignment="Bottom" />
+        </Grid>
+
+        <Border Grid.Row="1" Classes="panel" Padding="16" Margin="0,0,0,18">
+          <Grid RowDefinitions="Auto,Auto" ColumnDefinitions="*,Auto" RowSpacing="12">
+            <StackPanel Orientation="Horizontal" Spacing="15">
+              <TextBlock Text="搜索来源" FontSize="12" FontWeight="SemiBold" Foreground="#526057" VerticalAlignment="Center" />
+              <CheckBox x:Name="NeteaseCheck" Content="网易云" IsChecked="True" />
+              <CheckBox x:Name="QQCheck" Content="QQ 音乐" IsChecked="True" />
+              <CheckBox x:Name="KugouCheck" Content="酷狗" IsChecked="True" />
+            </StackPanel>
+            <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="10">
+              <TextBox x:Name="KeywordBox" Classes="field" PlaceholderText="搜索歌名、歌手或专辑" Width="520" KeyDown="Keyword_KeyDown" />
+              <Button x:Name="SearchButton" Classes="primary" Content="搜索" Click="Search_Click" MinWidth="92" />
+            </StackPanel>
+            <TextBlock x:Name="SearchStatus" Grid.Row="1" Grid.Column="1" Text="" Classes="muted" VerticalAlignment="Center" Margin="15,0,4,0" />
+          </Grid>
+        </Border>
+
+        <Grid Grid.Row="2" RowDefinitions="Auto,*" MinHeight="180">
+          <Grid ColumnDefinitions="*,220,160,80" Margin="10,0,10,8">
+            <TextBlock Text="歌曲" Classes="muted" />
+            <TextBlock Grid.Column="1" Text="专辑" Classes="muted" />
+            <TextBlock Grid.Column="2" Text="来源" Classes="muted" />
+            <TextBlock Grid.Column="3" Text="时长" Classes="muted" HorizontalAlignment="Right" />
+          </Grid>
+          <ListBox x:Name="ResultsList" Grid.Row="1" SelectionChanged="Results_SelectionChanged" Background="Transparent" BorderThickness="0">
+            <ListBox.ItemTemplate>
+              <DataTemplate>
+                <Border Background="White" BorderBrush="#E6EBE7" BorderThickness="1" CornerRadius="7" Padding="10,9" Margin="0,0,0,6">
+                  <Grid ColumnDefinitions="42,*,220,160,80" VerticalAlignment="Center">
+                    <Border Width="34" Height="34" CornerRadius="5" Background="#E8EFEA" VerticalAlignment="Center">
+                      <TextBlock Text="♫" Foreground="#42745C" FontSize="17" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="3">
+                      <TextBlock Text="{Binding Title}" FontSize="13" FontWeight="SemiBold" Foreground="#243129" TextTrimming="CharacterEllipsis" />
+                      <TextBlock Text="{Binding Artist}" FontSize="11" Foreground="#718078" TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
+                    <TextBlock Grid.Column="2" Text="{Binding Album}" FontSize="11" Foreground="#68756D" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Grid.Column="3" Text="{Binding SourceName}" FontSize="11" Foreground="#387253" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="4" Text="{Binding DurationText}" FontSize="11" Foreground="#68756D" VerticalAlignment="Center" HorizontalAlignment="Right" />
+                  </Grid>
+                </Border>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </Grid>
+
+        <Border x:Name="SelectedSongPanel" Grid.Row="3" Classes="panel" Padding="15" Margin="0,14,0,0" IsVisible="False">
+          <Grid ColumnDefinitions="*,175,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="14" RowSpacing="7">
+            <StackPanel Spacing="3">
+              <TextBlock x:Name="SelectedSongTitle" Text="" FontSize="14" FontWeight="SemiBold" Foreground="#243129" />
+              <TextBlock x:Name="SelectedSongMeta" Text="" Classes="muted" />
+            </StackPanel>
+            <TextBlock Grid.Row="1" Text="选择音质" Classes="muted" VerticalAlignment="Center" />
+            <ComboBox x:Name="QualityBox" Grid.Row="1" Grid.Column="1" />
+            <Button x:Name="AddDownloadButton" Grid.Column="2" Grid.RowSpan="2" Classes="primary" Content="加入下载队列" Click="Download_Click" VerticalAlignment="Center" />
+          </Grid>
+        </Border>
+      </Grid>
+
+      <Grid x:Name="QueuePage" IsVisible="False" RowDefinitions="Auto,*">
+        <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,22">
+          <StackPanel Spacing="5"><TextBlock Text="下载队列" Classes="page-title" /><TextBlock Text="查看解析、下载和标签写入进度。" Classes="muted" FontSize="13" /></StackPanel>
+          <Button Grid.Column="1" Content="清除已完成" Click="ClearCompleted_Click" VerticalAlignment="Bottom" />
+        </Grid>
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+          <ItemsControl x:Name="QueueItems">
+            <ItemsControl.ItemTemplate>
+              <DataTemplate>
+                <Border Classes="panel" Padding="15" Margin="0,0,0,9">
+                  <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto" RowSpacing="8">
+                    <StackPanel Spacing="3"><TextBlock Text="{Binding Title}" FontWeight="SemiBold" Foreground="#26332B" /><TextBlock Text="{Binding Details}" Classes="muted" /></StackPanel>
+                    <TextBlock Grid.Column="1" Text="{Binding Status}" FontSize="11" Foreground="#397353" VerticalAlignment="Center" />
+                    <ProgressBar Grid.Row="1" Grid.ColumnSpan="2" Minimum="0" Maximum="100" Value="{Binding Progress}" Height="5" IsIndeterminate="{Binding IsIndeterminate}" />
+                    <TextBlock Grid.Row="2" Text="{Binding Message}" Classes="muted" />
+                    <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                      <Button Content="重试" IsVisible="{Binding CanRetry}" Click="RetryDownload_Click" Tag="{Binding Id}" Padding="11,4" />
+                      <Button Content="取消" IsVisible="{Binding CanCancel}" Click="CancelDownload_Click" Tag="{Binding Id}" Padding="11,4" />
+                    </StackPanel>
+                  </Grid>
+                </Border>
+              </DataTemplate>
+            </ItemsControl.ItemTemplate>
+          </ItemsControl>
+        </ScrollViewer>
+      </Grid>
+
+      <Grid x:Name="LibraryPage" IsVisible="False" RowDefinitions="Auto,*">
+        <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,20">
+          <StackPanel Spacing="5"><TextBlock Text="本地曲库" Classes="page-title" /><TextBlock Text="整理文件标签，匹配候选后按字段写入。" Classes="muted" FontSize="13" /></StackPanel>
+          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Bottom">
+            <Button Content="添加文件" Click="AddFiles_Click" />
+            <Button Content="添加文件夹" Click="AddFolder_Click" />
+          </StackPanel>
+        </Grid>
+        <Grid Grid.Row="1" ColumnDefinitions="1.25*,1.1*" ColumnSpacing="15">
+          <Border Classes="panel" Padding="10">
+            <Grid RowDefinitions="Auto,*">
+              <TextBlock x:Name="LibraryCount" Text="尚未添加文件" Classes="muted" Margin="7,4,7,10" />
+              <ListBox x:Name="LibraryList" Grid.Row="1" SelectionMode="Multiple" SelectionChanged="Library_SelectionChanged" Background="Transparent" BorderThickness="0">
+                <ListBox.ItemTemplate>
+                  <DataTemplate>
+                    <Border Padding="8,9" BorderBrush="#EDF0ED" BorderThickness="0,0,0,1">
+                      <StackPanel Spacing="3"><TextBlock Text="{Binding Title}" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" /><TextBlock Text="{Binding Artist}" Classes="muted" TextTrimming="CharacterEllipsis" /></StackPanel>
+                    </Border>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
+            </Grid>
+          </Border>
+          <Border Grid.Column="1" Classes="panel" Padding="18">
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
+              <StackPanel Spacing="9">
+                <TextBlock Text="标签匹配与编辑" FontSize="16" FontWeight="SemiBold" Foreground="#233128" Margin="0,0,0,4" />
+                <TextBlock x:Name="LibrarySelectionHint" Text="选择文件后编辑标签，或从搜索结果选择歌曲候选。" Classes="muted" TextWrapping="Wrap" Margin="0,0,0,5" />
+                <TextBlock Text="歌曲名" Classes="muted" /><Grid ColumnDefinitions="22,*"><CheckBox x:Name="ApplyTitle" IsChecked="True" VerticalAlignment="Center" /><TextBox x:Name="TagTitleBox" Grid.Column="1" Classes="field" /></Grid>
+                <TextBlock Text="歌手" Classes="muted" /><Grid ColumnDefinitions="22,*"><CheckBox x:Name="ApplyArtist" IsChecked="True" VerticalAlignment="Center" /><TextBox x:Name="TagArtistBox" Grid.Column="1" Classes="field" /></Grid>
+                <TextBlock Text="专辑" Classes="muted" /><Grid ColumnDefinitions="22,*"><CheckBox x:Name="ApplyAlbum" IsChecked="True" VerticalAlignment="Center" /><TextBox x:Name="TagAlbumBox" Grid.Column="1" Classes="field" /></Grid>
+                <TextBlock Text="专辑艺术家" Classes="muted" /><Grid ColumnDefinitions="22,*"><CheckBox x:Name="ApplyAlbumArtist" IsChecked="False" VerticalAlignment="Center" /><TextBox x:Name="TagAlbumArtistBox" Grid.Column="1" Classes="field" /></Grid>
+                <Grid ColumnDefinitions="*,*" ColumnSpacing="14">
+                  <StackPanel Spacing="5"><TextBlock Text="流派" Classes="muted" /><Grid ColumnDefinitions="22,*"><CheckBox x:Name="ApplyGenre" IsChecked="False" VerticalAlignment="Center" /><TextBox x:Name="TagGenreBox" Grid.Column="1" Classes="field" /></Grid></StackPanel>
+                  <StackPanel Grid.Column="1" Spacing="5"><TextBlock Text="年份" Classes="muted" /><Grid ColumnDefinitions="22,*"><CheckBox x:Name="ApplyYear" IsChecked="False" VerticalAlignment="Center" /><TextBox x:Name="TagYearBox" Grid.Column="1" Classes="field" /></Grid></StackPanel>
+                </Grid>
+                <TextBlock Text="曲目序号" Classes="muted" /><Grid ColumnDefinitions="22,*"><CheckBox x:Name="ApplyTrackNumber" IsChecked="False" VerticalAlignment="Center" /><TextBox x:Name="TagTrackNumberBox" Grid.Column="1" Classes="field" /></Grid>
+                <TextBlock Text="歌词" Classes="muted" /><Grid ColumnDefinitions="22,*"><CheckBox x:Name="ApplyLyrics" IsChecked="False" VerticalAlignment="Top" /><TextBox x:Name="TagLyricsBox" Grid.Column="1" Classes="field" AcceptsReturn="True" Height="92" TextWrapping="Wrap" /></Grid>
+                <StackPanel Orientation="Horizontal" Spacing="9" Margin="0,5,0,0">
+                  <Button Content="填入当前搜索结果" Click="ApplySearchCandidate_Click" />
+                  <Button Classes="primary" Content="写入选中字段" Click="SaveTags_Click" />
+                </StackPanel>
+                <TextBlock x:Name="TagStatus" Text="" Classes="muted" TextWrapping="Wrap" />
+              </StackPanel>
+            </ScrollViewer>
+          </Border>
+        </Grid>
+      </Grid>
+
+      <ScrollViewer x:Name="SettingsPage" IsVisible="False" VerticalScrollBarVisibility="Auto">
+        <StackPanel Spacing="16" MaxWidth="800">
+          <StackPanel Spacing="5" Margin="0,0,0,4"><TextBlock Text="设置与来源" Classes="page-title" /><TextBlock Text="管理 API 凭据、下载目录、标签规则和 provider 插件。" Classes="muted" FontSize="13" /></StackPanel>
+          <Border Classes="panel" Padding="18">
+            <StackPanel Spacing="10">
+              <TextBlock Text="ChKSz API Key" FontSize="15" FontWeight="SemiBold" Foreground="#243129" />
+              <TextBlock Text="Key 保存在 Windows 凭据管理器中，不写入设置文件。" Classes="muted" TextWrapping="Wrap" />
+              <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                <TextBox x:Name="ApiKeyBox" Classes="field" PasswordChar="●" PlaceholderText="chksz_..." />
+                <Button Grid.Column="1" Content="保存 Key" Click="SaveKey_Click" />
+                <Button Grid.Column="2" Content="删除" Click="DeleteKey_Click" />
+              </Grid>
+              <TextBlock x:Name="KeyStatus" Text="" Classes="muted" />
+            </StackPanel>
+          </Border>
+          <Border Classes="panel" Padding="18">
+            <StackPanel Spacing="10">
+              <TextBlock Text="下载与标签" FontSize="15" FontWeight="SemiBold" Foreground="#243129" />
+              <TextBlock Text="下载目录" Classes="muted" />
+              <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8"><TextBox x:Name="DownloadDirectoryBox" Classes="field" /><Button Grid.Column="1" Content="浏览" Click="BrowseDirectory_Click" /></Grid>
+              <CheckBox x:Name="AutoTagCheck" Content="下载后自动匹配元数据和歌词" />
+              <Grid ColumnDefinitions="160,*" RowDefinitions="Auto,Auto" RowSpacing="8">
+                <TextBlock Text="元数据保存方式" Classes="muted" VerticalAlignment="Center" />
+                <ComboBox x:Name="MetadataModeBox" Grid.Column="1" />
+                <TextBlock Grid.Row="1" Text="歌词保存方式" Classes="muted" VerticalAlignment="Center" />
+                <ComboBox x:Name="LyricsModeBox" Grid.Row="1" Grid.Column="1" />
+              </Grid>
+              <Button Content="保存设置" HorizontalAlignment="Left" Click="SaveSettings_Click" />
+            </StackPanel>
+          </Border>
+          <Border Classes="panel" Padding="18">
+            <StackPanel Spacing="9">
+              <Grid ColumnDefinitions="*,Auto"><StackPanel Spacing="3"><TextBlock Text="Provider 插件" FontSize="15" FontWeight="SemiBold" Foreground="#243129" /><TextBlock Text="仅安装你信任的 .NET 插件；放入目录后重启应用加载。" Classes="muted" TextWrapping="Wrap" /></StackPanel><Button Grid.Column="1" Content="打开插件目录" Click="OpenPlugins_Click" VerticalAlignment="Center" /></Grid>
+              <ItemsControl x:Name="ProvidersList">
+                <ItemsControl.ItemTemplate>
+                  <DataTemplate>
+                    <Grid ColumnDefinitions="*,Auto" Margin="0,4">
+                      <StackPanel Spacing="2"><TextBlock Text="{Binding Name}" FontWeight="SemiBold" Foreground="#2B3A30" /><TextBlock Text="{Binding Platforms}" Classes="muted" /></StackPanel>
+                      <CheckBox Grid.Column="1" Content="启用" IsChecked="{Binding IsEnabled}" Tag="{Binding ProviderId}" Click="ProviderToggle_Click" VerticalAlignment="Center" />
+                    </Grid>
+                  </DataTemplate>
+                </ItemsControl.ItemTemplate>
+              </ItemsControl>
+              <TextBlock x:Name="PluginStatus" Text="" Classes="muted" TextWrapping="Wrap" />
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      </ScrollViewer>
+    </Grid>
+  </Grid>
+</Window>
