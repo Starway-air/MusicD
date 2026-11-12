@@ -1,4 +1,4 @@
-# MusicDesk
+# MusicD
 
 Windows-first music search, download and tag-management desktop app, being rebuilt with Rust and GPUI. The prior Avalonia implementation remains in `MusicDesk/` as a migration reference, and the existing website remains in `music-downloader/`.
 
