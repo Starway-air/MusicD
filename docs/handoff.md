@@ -1,14 +1,14 @@
 # MusicDesk 最新交接状态
 
-最后更新：2026-11-15。规则入口：[AGENTS.md](../AGENTS.md)；模块与数据流：[architecture.md](architecture.md)。当前工作区包含 v15 之后的工作台文件区、流程并行冲突提示及此前未提交改动；没有生成新 EXE。Git 快照：分支 `main`、HEAD `9f42e36`，`git status --porcelain` 有126条状态；未提交或推送。
+最后更新：2026-11-15。规则入口：[AGENTS.md](../AGENTS.md)；模块与数据流：[architecture.md](architecture.md)。工作台文件区、流程并行冲突提示及此前积累的 Rust/GPUI 改动已提交并推送；没有生成新 EXE。Git 快照：分支 `main`、HEAD `7e0191c`，工作区干净。该提交满足 Windows Actions 的 push 触发条件，运行结果待核查：[GitHub Actions](https://github.com/Starway-air/MusicD/actions)。
 
 ## 2026-11-15 工作台分组、流程冲突与设置滚动
 
 - 工作台按导入目录分组、文件类型排序、拖放导入和选择集执行；曲库目录分组支持展开/收起。新建或点击流程列表项会打开流程编辑弹窗，含名称/并行度、步骤顺序、动作菜单、参数与目标文件夹；步骤体滚动、底部保存区固定。自动触发器、动作设计器、动作包独立导入/导出、参数 schema 表单仍未实现。
 - 多流程可并行；仅当两流程含相同动作 ID 且规范化文件对象有交集时询问是否继续。路径键统一分隔符、Windows 忽略大小写，以哈希集合比较；不同动作或不同文件不弹窗。实际写入仍用独占创建拒绝既存目标。未来动作需声明资源范围和并发策略，后台触发策略见 architecture.md。
-- 验证：`cargo fmt --all -- --check` 通过；`cargo test -p musicdesk --locked` 130 通过、0 失败、4 忽略；`cargo clippy -p musicdesk --all-targets --locked -- -D warnings` 通过。
+- 验证：`cargo fmt --all -- --check` 通过；`cargo test --workspace --locked` 130 通过、0 失败、4 忽略；`cargo clippy --workspace --all-targets --locked -- -D warnings` 通过；`git diff --cached --check` 通过。Windows Release 构建交由本次推送触发的 Actions 验证，尚无结果。
 - 工作流编辑器布局探针在 `820x560` 和 `1280x800` 均通过，包含 19 个步骤的长列表；证据 `target/ui-layout-acceptance/results-820x560-sidebar240-workbench-editor.json` 与 `results-1280x800-sidebar240-workbench-editor.json`。本轮真实 Windows 窗口已检查打开、选中步骤、弹窗内滚动及取消；未保存截图文件。调试构建通过；本轮没有生成/交付新版 EXE。
-- 工作区有大量既有未提交修改、未跟踪 Rust 源码和旧实现删除记录；本轮未提交/推送，必须保护这些状态，不用 `git add -A`、不恢复旧实现、不清理历史删除。
+- 本次积累的 Rust/GPUI 实现、旧网页与 Avalonia 原型删除记录均已包含在提交 `7e0191c` 并推送到 `origin/main`；没有生成或交付新版 EXE。
 - 本轮工作台代码主要在 `apps/musicdesk/src/workbench.rs`，应用状态/接线在 `apps/musicdesk/src/main.rs`，曲库分组切换在 `apps/musicdesk/src/library_workspace.rs`；本次文档同步涉及 `AGENTS.md`、`README.md`、`docs/architecture.md`、`docs/handoff.md`、`docs/ui-workflows.md`。
 
 ## 新对话建议从这里继续
@@ -21,7 +21,7 @@
 4. 接入少量明确支持的内置动作及版本化独立 worker，再加入运行进度、取消、逐对象结果与运行记录。不要把社区插件 QuickJS 宿主直接当作工作流动作沙箱。
 5. 最后实现后台触发：先文件事件 + 稳定性检查/去重，再低频定时触发；空闲时不轮询整目录。后台冲突使用动作资源声明与队列策略，不弹无人值守确认框。每阶段补旧配置迁移、并发/重试/覆盖边界测试和最小窗口 UI 验收。
 
-这些是建议顺序，不是已实现能力。新对话开始前先检查 `git status --short`，当前工作区不是干净分支；保留本节前列出的全部旧实现删除、未跟踪源码和未提交变更。当前唯一新构建为本地 `target/debug/musicdesk.exe` 调试构建，不是发布包；最近可交付便携 EXE 仍是上文记录的 v15。
+这些是建议顺序，不是已实现能力。新对话开始前先检查 `git status --short` 和 [GitHub Actions](https://github.com/Starway-air/MusicD/actions) 的 Windows 构建结果。当前仓库已推送至 `7e0191c`；本次没有生成新的发布包，最近可交付便携 EXE 仍是上文记录的 v15。
 
 ## 工作台分类路径模板（源码未发布）
 
