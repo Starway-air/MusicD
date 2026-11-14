@@ -1,9 +1,0 @@
-<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <AssemblyName>MusicDesk.Chksz</AssemblyName>
-    <RootNamespace>MusicDesk.Chksz</RootNamespace>
-  </PropertyGroup>
-  <ItemGroup>
-    <ProjectReference Include="..\MusicDesk.Core\MusicDesk.Core.csproj" />
-  </ItemGroup>
-</Project>

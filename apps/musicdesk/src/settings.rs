@@ -25,16 +25,100 @@ impl Appearance {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchSort {
+    #[default]
+    Source,
+    Relevance,
+    Title,
+    Artist,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LibrarySort {
+    #[default]
+    Filename,
+    Title,
+    Artist,
+    Album,
+    Duration,
+    ModifiedTime,
+    Format,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct LibraryFolder {
+    pub path: PathBuf,
+    pub auto_scan: bool,
+    pub auto_match: bool,
+}
+impl Default for LibraryFolder {
+    fn default() -> Self {
+        Self {
+            path: PathBuf::new(),
+            auto_scan: true,
+            auto_match: false,
+        }
+    }
+}
+impl LibrarySort {
+    pub const ALL: [(Self, &'static str); 7] = [
+        (Self::Filename, "文件名"),
+        (Self::Title, "歌名"),
+        (Self::Artist, "歌手"),
+        (Self::Album, "专辑"),
+        (Self::Duration, "时长"),
+        (Self::ModifiedTime, "修改时间"),
+        (Self::Format, "文件类型"),
+    ];
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
+    #[serde(skip)]
+    pub plugin_match_capability: Option<String>,
+    pub close_to_tray: bool,
+    pub download_concurrency: usize,
+    pub match_concurrency: usize,
+    pub download_connections: usize,
     pub download_directory: PathBuf,
     pub auto_tag_downloads: bool,
+    pub auto_tag_new_files: bool,
+    #[serde(deserialize_with = "deserialize_sources")]
+    pub lyric_sources: [bool; 11],
+    #[serde(deserialize_with = "deserialize_order")]
+    pub lyric_source_order: [usize; 11],
+    #[serde(deserialize_with = "deserialize_sources")]
+    pub tag_sources: [bool; 11],
+    #[serde(deserialize_with = "deserialize_order")]
+    pub tag_source_order: [usize; 11],
+    pub lyric_follow_playback: bool,
+    pub lyric_prefer_word: bool,
+    pub lyric_input_latency_ms: i64,
+    pub lyric_translation: bool,
+    pub lyric_romanization: bool,
+    #[serde(deserialize_with = "deserialize_fields")]
+    pub match_fields: [bool; 22],
+    pub overwrite_existing_tags: bool,
+    pub library_directory: Option<PathBuf>,
+    pub library_folders: Vec<LibraryFolder>,
+    pub library_group_by_folder: bool,
     pub embed_lyrics: bool,
     pub save_sidecar_lrc: bool,
     pub appearance: Appearance,
     pub glass_sidebar: bool,
     pub sidebar_open: bool,
+    pub sidebar_width: f32,
+    pub library_grid: bool,
+    pub library_double_click_matches: bool,
+    pub library_sort: LibrarySort,
+    pub library_sort_descending: bool,
+    pub source_order: [usize; 3],
+    pub search_sort: SearchSort,
     pub enabled_sources: [bool; 3],
 }
 
@@ -48,29 +132,99 @@ impl Default for AppSettings {
             })
             .unwrap_or_else(|| PathBuf::from("MusicDesk"));
         Self {
+            plugin_match_capability: None,
+            close_to_tray: false,
+            download_concurrency: 3,
+            match_concurrency: 2,
+            download_connections: 1,
             download_directory: music,
             auto_tag_downloads: false,
+            auto_tag_new_files: false,
+            lyric_sources: [
+                true, true, true, true, true, true, true, true, true, true, false,
+            ],
+            lyric_source_order: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+            tag_sources: [
+                true, true, true, true, true, true, true, true, true, false, false,
+            ],
+            tag_source_order: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+            lyric_follow_playback: true,
+            lyric_prefer_word: true,
+            lyric_input_latency_ms: 0,
+            lyric_translation: true,
+            lyric_romanization: false,
+            match_fields: std::array::from_fn(|i| [0, 1, 2, 3, 8].contains(&i)),
+            overwrite_existing_tags: false,
+            library_directory: None,
+            library_folders: Vec::new(),
+            library_group_by_folder: false,
             embed_lyrics: true,
             save_sidecar_lrc: true,
             appearance: Appearance::System,
             glass_sidebar: true,
             sidebar_open: true,
+            sidebar_width: 240.,
+            library_grid: true,
+            library_double_click_matches: true,
+            library_sort: LibrarySort::Filename,
+            library_sort_descending: false,
+            source_order: [0, 1, 2],
+            search_sort: SearchSort::Source,
             enabled_sources: [true; 3],
         }
     }
 }
 
+/// Keep at least 500px for the main workspace, even on a narrow window.
+pub fn sidebar_width(requested: f32, window_width: f32) -> f32 {
+    let maximum = (window_width - 500.).clamp(200., 360.);
+    if requested.is_finite() {
+        requested.clamp(200., maximum)
+    } else {
+        240_f32.min(maximum)
+    }
+}
+
 pub fn settings_path() -> PathBuf {
+    #[cfg(debug_assertions)]
+    if let Some(directory) = std::env::var_os("MUSICDESK_TEST_DATA_DIR") {
+        return PathBuf::from(directory).join("settings.json");
+    }
     ProjectDirs::from("com", "MusicDesk", "MusicDesk")
         .map(|dirs| dirs.config_dir().join("settings.json"))
         .unwrap_or_else(|| PathBuf::from("settings.json"))
 }
 
 pub fn load_settings() -> AppSettings {
-    fs::read(settings_path())
+    let mut settings: AppSettings = fs::read(settings_path())
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let mut sorted = settings.lyric_source_order;
+    sorted.sort_unstable();
+    if sorted != [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10] {
+        settings.lyric_source_order = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+    }
+    settings.lyric_input_latency_ms = settings.lyric_input_latency_ms.clamp(-500, 500);
+    settings.sidebar_width = sidebar_width(settings.sidebar_width, 1400.);
+    if settings.library_folders.is_empty()
+        && let Some(path) = settings.library_directory.clone()
+    {
+        settings.library_folders.push(LibraryFolder {
+            path,
+            auto_scan: true,
+            auto_match: settings.auto_tag_new_files,
+        });
+    }
+    let mut seen = std::collections::HashSet::new();
+    settings
+        .library_folders
+        .retain(|folder| seen.insert(folder.path.clone()));
+    settings.library_directory = settings
+        .library_folders
+        .first()
+        .map(|folder| folder.path.clone());
+    settings
 }
 
 pub fn save_settings(settings: &AppSettings) -> Result<()> {
@@ -78,7 +232,16 @@ pub fn save_settings(settings: &AppSettings) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::write(path, serde_json::to_vec_pretty(settings)?)?;
+    let mut compatible = settings.clone();
+    compatible.library_directory = compatible
+        .library_folders
+        .first()
+        .map(|folder| folder.path.clone());
+    compatible.auto_tag_new_files = compatible
+        .library_folders
+        .iter()
+        .any(|folder| folder.auto_match);
+    fs::write(path, serde_json::to_vec_pretty(&compatible)?)?;
     Ok(())
 }
 
@@ -88,6 +251,10 @@ pub fn save_api_key(key: &str) -> Result<()> {
 }
 
 pub fn load_api_key() -> Option<String> {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("MUSICDESK_TEST_DATA_DIR").is_some() {
+        return None;
+    }
     keyring::Entry::new(CREDENTIAL_SERVICE, CREDENTIAL_ACCOUNT)
         .ok()?
         .get_password()
@@ -105,12 +272,33 @@ mod tests {
         )
         .unwrap();
         assert!(settings.auto_tag_downloads);
+        assert!(!settings.overwrite_existing_tags);
+        assert_eq!(
+            settings.match_fields,
+            [
+                true, true, true, true, false, false, false, false, true, false, false, false,
+                false, false, false, false, false, false, false, false, false, false
+            ]
+        );
+        assert_eq!(settings.source_order, [0, 1, 2]);
+        assert_eq!(settings.search_sort, SearchSort::Source);
         assert!(!settings.embed_lyrics);
         assert_eq!(settings.appearance, Appearance::System);
         assert!(settings.glass_sidebar);
         assert!(settings.sidebar_open);
+        assert!(settings.library_grid);
+        assert!(settings.library_double_click_matches);
+        assert_eq!(settings.sidebar_width, 240.);
     }
 
+    #[test]
+    fn sidebar_keeps_workspace_visible_and_rejects_invalid_widths() {
+        assert_eq!(sidebar_width(360., 820.), 320.);
+        assert_eq!(sidebar_width(120., 1180.), 200.);
+        assert_eq!(sidebar_width(800., 1180.), 360.);
+        assert_eq!(sidebar_width(f32::NAN, 820.), 240.);
+        assert_eq!(sidebar_width(f32::INFINITY, 820.), 240.);
+    }
     #[test]
     fn explicit_appearance_overrides_system_and_preferences_round_trip() {
         assert!(Appearance::System.is_dark(true));
@@ -121,6 +309,9 @@ mod tests {
             appearance: Appearance::Dark,
             glass_sidebar: false,
             sidebar_open: false,
+            sidebar_width: 312.,
+            library_grid: false,
+            library_double_click_matches: false,
             ..Default::default()
         };
         let restored: AppSettings =
@@ -128,5 +319,129 @@ mod tests {
         assert_eq!(restored.appearance, Appearance::Dark);
         assert!(!restored.glass_sidebar);
         assert!(!restored.sidebar_open);
+        assert_eq!(restored.sidebar_width, 312.);
+        assert!(!restored.library_grid);
+        assert!(!restored.library_double_click_matches);
+    }
+}
+
+#[cfg(test)]
+mod tag_settings_tests {
+    use super::*;
+    #[test]
+    fn match_field_selection_and_overwrite_policy_survive_restart() {
+        let original = AppSettings {
+            lyric_source_order: [2, 0, 1, 4, 3, 5, 6, 7, 8, 9, 10],
+            lyric_translation: false,
+            lyric_romanization: true,
+            lyric_prefer_word: false,
+            overwrite_existing_tags: true,
+            match_fields: [
+                false, false, false, true, false, false, false, false, true, false, false, false,
+                false, false, false, false, false, false, false, false, false, false,
+            ],
+            ..Default::default()
+        };
+        let stored = serde_json::to_vec(&original).unwrap();
+        let reloaded: AppSettings = serde_json::from_slice(&stored).unwrap();
+        assert!(reloaded.overwrite_existing_tags);
+        assert_eq!(reloaded.match_fields, original.match_fields);
+        assert_eq!(
+            reloaded.lyric_source_order,
+            [2, 0, 1, 4, 3, 5, 6, 7, 8, 9, 10]
+        );
+        assert!(!reloaded.lyric_translation);
+        assert!(reloaded.lyric_romanization);
+        assert!(!reloaded.lyric_prefer_word);
+    }
+}
+
+fn deserialize_fields<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<[bool; 22], D::Error> {
+    let v = <Vec<bool> as serde::Deserialize>::deserialize(d)?;
+    Ok(std::array::from_fn(|i| v.get(i).copied().unwrap_or(false)))
+}
+fn deserialize_sources<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<[bool; 11], D::Error> {
+    let v = <Vec<bool> as serde::Deserialize>::deserialize(d)?;
+    Ok(std::array::from_fn(|i| {
+        v.get(i).copied().unwrap_or(i != 10)
+    }))
+}
+fn deserialize_order<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<[usize; 11], D::Error> {
+    let v = <Vec<usize> as serde::Deserialize>::deserialize(d)?;
+    let mut order = Vec::new();
+    for i in v.into_iter().chain(0..11) {
+        if i < 11 && !order.contains(&i) {
+            order.push(i);
+        }
+    }
+    Ok(std::array::from_fn(|i| order[i]))
+}
+
+pub fn load_lrcshare_key() -> Option<String> {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("MUSICDESK_TEST_DATA_DIR").is_some() {
+        return None;
+    }
+    keyring::Entry::new("MusicDesk", "lrcshare")
+        .ok()?
+        .get_password()
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+}
+pub fn save_lrcshare_key(key: &str) -> Result<()> {
+    let entry = keyring::Entry::new("MusicDesk", "lrcshare")?;
+    if key.trim().is_empty() {
+        let _ = entry.delete_credential();
+    } else {
+        entry.set_password(key.trim())?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod migration_tests {
+    use super::AppSettings;
+    #[test]
+    fn old_field_and_source_arrays_migrate_without_resetting_preferences() {
+        let s:AppSettings=serde_json::from_str(r#"{"match_fields":[false,true,false,true,false,false,false,false,true],"lyric_sources":[false,true,false,true,false],"lyric_source_order":[2,1,4,0,3],"auto_tag_downloads":true}"#).unwrap();
+        assert!(s.auto_tag_downloads);
+        assert!(!s.match_fields[0]);
+        assert!(s.match_fields[1]);
+        assert!(s.match_fields[9..].iter().all(|v| !*v));
+        assert_eq!(&s.lyric_source_order[..5], &[2, 1, 4, 0, 3]);
+        assert_eq!(s.lyric_source_order[10], 10);
+        assert!(!s.lyric_sources[10]);
+    }
+}
+
+#[cfg(test)]
+mod independent_source_tests {
+    use super::AppSettings;
+    #[test]
+    fn tag_settings_are_independent_and_migrate_missing_keys() {
+        let old: AppSettings = serde_json::from_str(
+            r#"{"lyric_sources":[false,false,false,false,false],"lyric_source_order":[2,0,1,4,3]}"#,
+        )
+        .unwrap();
+        assert!(old.tag_sources[0]);
+        assert!(!old.tag_sources[9]);
+        assert_eq!(old.tag_source_order[0], 0);
+        let mut s = old;
+        s.tag_sources[1] = false;
+        s.tag_source_order.swap(0, 2);
+        s.lyric_follow_playback = false;
+        let restored: AppSettings =
+            serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
+        assert!(!restored.tag_sources[1]);
+        assert_eq!(restored.tag_source_order[0], 2);
+        assert_eq!(restored.lyric_source_order[0], 2);
+        assert!(!restored.lyric_sources[0]);
+        assert!(!restored.lyric_follow_playback);
     }
 }

@@ -1,0 +1,6 @@
+MusicDesk uses Ferrous-opencc 0.4.0 (Apache-2.0).
+Project: https://github.com/apoint123/ferrous-opencc
+Built-in OpenCC conversion dictionaries originate from OpenCC (Apache-2.0).
+Project: https://github.com/BYVoid/OpenCC
+Copyright and author notices in those projects remain applicable.
+The Apache-2.0 license text is included in Apache-2.0.txt.

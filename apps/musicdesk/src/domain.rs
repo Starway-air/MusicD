@@ -21,7 +21,16 @@ pub struct Song {
 }
 
 impl Song {
+    pub fn source_label(&self) -> String {
+        crate::plugins::source_label(self)
+    }
+    pub fn key(&self) -> String {
+        format!("{}:{}:{}", self.provider_id, self.platform, self.id)
+    }
     pub fn qualities(&self) -> &'static [AudioQuality] {
+        if self.provider_id == "lx" {
+            return LX_QUALITIES;
+        }
         qualities_for(self.platform)
     }
 
@@ -45,6 +54,7 @@ pub struct DownloadDescriptor {
     pub format: String,
     pub song: Song,
     pub embedded_lyrics: Option<String>,
+    pub size_bytes: Option<u64>,
 }
 
 pub fn qualities_for(platform: &str) -> &'static [AudioQuality] {
@@ -119,6 +129,30 @@ pub fn qualities_for(platform: &str) -> &'static [AudioQuality] {
     }
 }
 
+pub const LX_QUALITIES: &[AudioQuality] = &[
+    AudioQuality {
+        id: "128k",
+        label: "标准",
+        detail: "128 kbps",
+    },
+    AudioQuality {
+        id: "320k",
+        label: "极高",
+        detail: "320 kbps",
+    },
+    AudioQuality {
+        id: "flac",
+        label: "无损",
+        detail: "FLAC",
+    },
+    AudioQuality {
+        id: "flac24bit",
+        label: "Hi-Res",
+        detail: "24-bit FLAC",
+    },
+];
+
+#[cfg(test)]
 pub fn best_lyrics(candidates: impl IntoIterator<Item = LyricCandidate>) -> Option<LyricCandidate> {
     candidates
         .into_iter()
@@ -127,6 +161,9 @@ pub fn best_lyrics(candidates: impl IntoIterator<Item = LyricCandidate>) -> Opti
 }
 
 pub fn looks_word_synchronized(text: &str) -> bool {
+    if text.contains("<") && text.contains(">") {
+        return true;
+    }
     text.lines().take(12).any(|line| {
         let Some(open) = line.find('(') else {
             return false;

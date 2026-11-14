@@ -1,0 +1,694 @@
+//! Offline, debug-only UI fixture. Uses an isolated settings directory and no API key.
+use crate::*;
+impl MusicDesk {
+    pub(crate) fn seed_ui_fixture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(directory) =
+            std::env::var_os("MUSICDESK_TEST_DATA_DIR").map(std::path::PathBuf::from)
+        else {
+            return;
+        };
+        if let Ok(value) = std::env::var("MUSICDESK_TEST_SIDEBAR_WIDTH")
+            && let Ok(width) = value.parse::<f32>()
+        {
+            self.settings.sidebar_width = width;
+        }
+        let directory = directory.join("tracks");
+        let _ = std::fs::create_dir_all(&directory);
+        self.settings.library_directory = Some(directory.clone());
+        for index in 0..160 {
+            let song = Song {
+                provider_id: "chksz",
+                platform: ["netease", "qq", "kugou"][index % 3],
+                source_name: ["网易云音乐", "QQ 音乐", "酷狗音乐"][index % 3],
+                id: index.to_string(),
+                title: format!(
+                    "夜航 · 测试曲目 {index:03}{}",
+                    if index == 0 {
+                        " · 一首需要两行显示且不会挤掉歌手与专辑的很长的歌曲名称"
+                    } else {
+                        ""
+                    }
+                ),
+                artist: "远山与风".into(),
+                album: "玻璃窗外的音乐".into(),
+                duration_seconds: Some(213),
+                cover_url: None,
+            };
+            let audio_folder =
+                if std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("library-grouped") {
+                    directory.join(format!("专辑组-{:02}", index / 8))
+                } else {
+                    directory.clone()
+                };
+            let _ = std::fs::create_dir_all(&audio_folder);
+            let path = audio_folder.join(format!("{:03}.mp3", index));
+            if !path.exists() {
+                let _ = std::fs::write(&path, include_bytes!("../tests/fixtures/tone.mp3"));
+            }
+            let metadata=library::TrackMetadata{title:song.title.clone(),artist:song.artist.clone(),album:song.album.clone(),lyrics:"[ar:远山与风]\n[00:00.000]风穿过城市\n[00:00.050]我们沿着夜色前行\n[00:00.100]直到天亮".into(),..Default::default()};
+            let _ = library::write_selected_fields(
+                &path,
+                &metadata,
+                &[
+                    library::MetadataField::Title,
+                    library::MetadataField::Artist,
+                    library::MetadataField::Album,
+                    library::MetadataField::Lyrics,
+                ],
+            );
+            self.library_tracks.push(library::LibraryTrack {
+                path,
+                metadata,
+                duration_seconds: 213,
+                writable: true,
+                modified_time: 0,
+                created_time: 0,
+            });
+            if index < 18 {
+                let quality = default_quality(&song).to_owned();
+                self.previews.insert(
+                    format!("{}:{quality}", song.key()),
+                    workspace::QualityPreview::Ready {
+                        size_loading: false,
+                        descriptor: Box::new(domain::DownloadDescriptor {
+                            url: "https://example.invalid/music".into(),
+                            format: "flac".into(),
+                            song: song.clone(),
+                            embedded_lyrics: None,
+                            size_bytes: Some(28000000),
+                        }),
+                        size: Some(28000000),
+                        at: std::time::Instant::now(),
+                    },
+                );
+                self.results.push(song.clone());
+            }
+            if index < 3 {
+                self.downloads.push(download::QueueItem {
+                    transferring: index == 0,
+                    song,
+                    quality: "无损".into(),
+                    status: if index == 0 { "下载中" } else { "已完成" }.into(),
+                    received: if index == 0 { 12000000 } else { 28000000 },
+                    total: Some(28000000),
+                    done: index != 0,
+                    failed: false,
+                    cancel: Arc::new(AtomicBool::new(false)),
+                    path: Some(self.library_tracks[index].path.clone()),
+                });
+            }
+        }
+        self.selected_search = Some(0);
+        match std::env::var("MUSICDESK_TEST_PAGE").as_deref() {
+            Ok("workbench" | "workbench-editor") => {
+                self.page = Page::Workbench;
+                self.workbench_editor_open =
+                    std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("workbench-editor");
+                self.workbench_state.folders = self
+                    .library_tracks
+                    .first()
+                    .and_then(|track| track.path.parent())
+                    .map(|path| {
+                        vec![workbench::WorkspaceFolder {
+                            path: path.to_path_buf(),
+                            monitor: false,
+                        }]
+                    })
+                    .unwrap_or_default();
+                self.workbench_state.assets = self
+                    .library_tracks
+                    .iter()
+                    .take(24)
+                    .map(|track| track.path.clone())
+                    .collect();
+                let mut flow = workbench::Workflow {
+                    name: "批量重命名示例".into(),
+                    ..Default::default()
+                };
+                flow.steps.push(workbench::WorkflowStep {
+                    action_id: "musicdesk.rename_file".into(),
+                    parameters: [("pattern".into(), "{title}-{artist}.{ext}".into())]
+                        .into_iter()
+                        .collect(),
+                    ..Default::default()
+                });
+                if std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("workbench-editor") {
+                    for index in 0..18 {
+                        flow.steps.push(workbench::WorkflowStep {
+                            action_id: [
+                                "musicdesk.rename_file",
+                                "musicdesk.copy_file",
+                                "musicdesk.move_file",
+                            ][index % 3]
+                                .into(),
+                            ..Default::default()
+                        });
+                    }
+                }
+                self.workbench_selected = Some(flow.id.clone());
+                self.workbench_selected_step = Some(flow.steps[0].id.clone());
+                self.workbench_state.workflows = vec![flow];
+                self.workbench_name_input.update(cx, |input, cx| {
+                    input.set_value("批量重命名示例", window, cx)
+                });
+                self.workbench_parallelism_input
+                    .update(cx, |input, cx| input.set_value("4", window, cx));
+                self.workbench_parameter_input.update(cx, |input, cx| {
+                    input.set_value("{title}-{artist}.{ext}", window, cx)
+                });
+                self.workbench_preview.clear();
+            }
+            Ok("settings-plugins") => {
+                self.page = Page::Settings;
+                self.settings_page = preferences::SettingsPage::Plugins;
+            }
+            Ok("settings-plugin-group") => {
+                self.page = Page::Settings;
+                self.settings_page = preferences::SettingsPage::PluginGroup;
+                if let Some(p) = plugins::summaries().plugins.first() {
+                    self.plugin_selected_group = Some(p.group_key());
+                }
+            }
+            Ok("settings-plugin-details") => {
+                self.page = Page::Settings;
+                self.settings_page = preferences::SettingsPage::PluginDetails;
+                let plugin = crate::plugins::catalog().plugins.into_iter().next();
+                if let Some(plugin) = plugin {
+                    self.plugin_selected = Some(plugin.id.clone());
+                    self.plugin_interval.update(cx, |s, cx| {
+                        s.set_value(plugin.interval_hours.to_string(), window, cx)
+                    });
+                    self.plugin_config
+                        .update(cx, |s, cx| s.set_value("{}", window, cx));
+                } else {
+                    self.settings_page = preferences::SettingsPage::Plugins;
+                }
+            }
+            Ok("queue") => self.page = Page::Queue,
+            Ok(
+                "library"
+                | "library-grouped"
+                | "library-multi"
+                | "library-list"
+                | "library-wide-sidebar"
+                | "library-menu",
+            ) => {
+                self.page = Page::Library;
+                self.settings.library_grid = std::env::var("MUSICDESK_TEST_PAGE").as_deref()
+                    != Ok("library-list")
+                    && std::env::var("MUSICDESK_TEST_PAGE").as_deref() != Ok("library-grouped");
+                self.settings.library_group_by_folder =
+                    std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("library-grouped");
+                if std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("library-wide-sidebar") {
+                    self.settings.sidebar_width = 360.;
+                }
+                if std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("library-menu") {
+                    self.library_menu = Some(crate::library_workspace::LibraryMenu {
+                        path: self.library_tracks[0].path.clone(),
+                        position: gpui::point(
+                            window.viewport_size().width - px(12.),
+                            window.viewport_size().height - px(12.),
+                        ),
+                        selected: 0,
+                    });
+                }
+                if std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("library-multi") {
+                    self.selected_paths
+                        .extend(self.library_tracks.iter().take(3).map(|t| t.path.clone()));
+                }
+            }
+            Ok("library-actions") => {
+                self.page = Page::Library;
+                let path = self.library_tracks[2].path.clone();
+                let marker = directory.parent().unwrap().join("action-result.json");
+                cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(1))
+                        .await;
+                    this.update_in(cx, |this, window, cx| {
+                        this.focus_handle.focus(window);
+                        window.dispatch_action(
+                            Box::new(crate::library_workspace::LibraryCommand {
+                                path: path.clone(),
+                                command: 0,
+                            }),
+                            cx,
+                        );
+                        cx.notify();
+                    })
+                    .unwrap();
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(400))
+                        .await;
+                    this.update_in(cx, |this, window, cx| {
+                        assert!(
+                            this.editor_open,
+                            "Context-menu action must reach the workspace handler"
+                        );
+                        assert_eq!(this.selected_library_path.as_ref(), Some(&path));
+                        this.editor_open = false;
+                        this.focus_handle.focus(window);
+                        window.dispatch_action(Box::new(crate::layout::SelectLibraryAll), cx);
+                        cx.notify();
+                    })
+                    .unwrap();
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(400))
+                        .await;
+                    this.update_in(cx, |this, _, cx| {
+                        assert_eq!(
+                            this.selected_paths.len(),
+                            160,
+                            "Keyboard action must reach the library selection handler"
+                        );
+                        let _ = std::fs::write(
+                            marker,
+                            r#"{"context_action":true,"select_all_action":true,"passed":true}"#,
+                        );
+                        cx.notify();
+                    })
+                    .unwrap();
+                })
+                .detach();
+            }
+            Ok("library-shortcuts") => {
+                use gpui::Focusable;
+                self.page = Page::Library;
+                self.library_filter
+                    .update(cx, |s, cx| s.set_value("测试曲目 00", window, cx));
+                self.focus_handle.focus(window);
+                self.select_all_library(window, cx);
+                assert_eq!(
+                    self.selected_paths.len(),
+                    10,
+                    "Select All must respect the visible filter"
+                );
+                self.library_filter.focus_handle(cx).focus(window);
+                self.library_filter
+                    .update(cx, |s, cx| s.set_value("", window, cx));
+                self.select_all_library(window, cx);
+                assert_eq!(
+                    self.selected_paths.len(),
+                    10,
+                    "Text-input focus must keep library selection intact"
+                );
+                self.focus_handle.focus(window);
+                self.select_all_library(window, cx);
+                assert_eq!(self.selected_paths.len(), 160);
+                let path = self.library_tracks[3].path.clone();
+                self.library_command(
+                    &crate::library_workspace::LibraryCommand {
+                        path: path.clone(),
+                        command: 0,
+                    },
+                    window,
+                    cx,
+                );
+                assert!(self.editor_open);
+                assert_eq!(self.selected_library_path.as_ref(), Some(&path));
+                self.select_all_library(window, cx);
+                assert_eq!(
+                    self.selected_paths.len(),
+                    1,
+                    "Select All must not change selection inside the editor"
+                );
+                self.editor_open = false;
+                self.library_batch = true;
+                let _ = std::fs::write(
+                    directory.parent().unwrap().join("interaction-result.json"),
+                    r#"{"filtered_all":10,"all":160,"text_focus_preserved":true,"editor_command":true,"passed":true}"#,
+                );
+            }
+            Ok("open-file") => {
+                self.page = Page::Queue;
+                self.open_download(0, false, cx);
+            }
+            Ok(
+                "settings"
+                | "settings-sources"
+                | "settings-lyric-sources"
+                | "settings-tag-sources"
+                | "settings-cover-sources"
+                | "settings-download-sources"
+                | "settings-general",
+            ) => {
+                self.page = Page::Settings;
+                self.settings_page = match std::env::var("MUSICDESK_TEST_PAGE").as_deref() {
+                    Ok("settings-sources") => preferences::SettingsPage::Sources,
+                    Ok("settings-lyric-sources") => preferences::SettingsPage::LyricSources,
+                    Ok("settings-tag-sources") => preferences::SettingsPage::TagSources,
+                    Ok("settings-cover-sources") => preferences::SettingsPage::CoverSources,
+                    Ok("settings-download-sources") => preferences::SettingsPage::DownloadSources,
+                    Ok("settings-general") => preferences::SettingsPage::General,
+                    _ => preferences::SettingsPage::Tags,
+                };
+            }
+            Ok(
+                "tags" | "tags-save" | "draft" | "lyrics" | "lyrics-words" | "lyrics-timing"
+                | "lyrics-waveform" | "lyrics-follow" | "lyrics-center" | "lyrics-confirm"
+                | "lyrics-raw" | "lyrics-preview" | "lyrics-structure" | "lyrics-ruby"
+                | "lyrics-calibration" | "lyrics-workflows" | "lyrics-wrapped" | "candidates"
+                | "cover-candidates",
+            ) => {
+                let track = self.library_tracks[0].clone();
+                self.selected_paths.insert(track.path.clone());
+                self.select_library_track(track, window, cx);
+                self.page = Page::Library;
+                self.editor_open = true;
+                self.editor_matching = true;
+                self.library_fields = self.settings.match_fields;
+                self.match_candidates = self
+                    .results
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| matching::Candidate {
+                        song: s.clone(),
+                        score: 0.97 - i as f64 * 0.02,
+                    })
+                    .collect();
+                self.candidate_path = self.selected_library_path.clone();
+                if std::env::var("MUSICDESK_TEST_PAGE").as_deref() != Ok("tags-save") {
+                    let cover = image::RgbImage::from_fn(256, 256, |x, y| {
+                        image::Rgb([40 + (x / 2) as u8, 70 + (y / 2) as u8, 150])
+                    });
+                    let mut png = std::io::Cursor::new(Vec::new());
+                    cover.write_to(&mut png, image::ImageFormat::Png).unwrap();
+                    self.set_draft_cover(Some(Arc::new(png.into_inner())));
+                    self.draft_original_cover = self.draft_cover.clone();
+                }
+                self.match_picker_open = matches!(
+                    std::env::var("MUSICDESK_TEST_PAGE").as_deref(),
+                    Ok("candidates" | "cover-candidates")
+                );
+                if std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("cover-candidates") {
+                    self.match_scope = workspace::MatchScope::Single(8);
+                    if let Ok(url) = std::env::var("MUSICDESK_TEST_COVER_URL") {
+                        for c in &mut self.match_candidates {
+                            c.song.cover_url = Some(url.clone());
+                        }
+                    }
+                }
+                if std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("draft") {
+                    self.show_candidates = false;
+                    self.chosen_candidate = Some(0);
+                    self.library_fields = [
+                        true, true, true, true, false, false, false, false, false, false, false,
+                        false, false, false, false, false, false, false, false, false, false,
+                        false,
+                    ];
+                    self.field_sources =
+                        std::array::from_fn(|i| (i < 4).then(|| "网易云音乐 · 测试候选".into()));
+                }
+                if std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("tags-save") {
+                    assert_eq!(self.tag_save_reason(cx), Some("没有可保存的修改"));
+                    let original = self.title_input.read(cx).value().to_string();
+                    self.title_input
+                        .update(cx, |s, cx| s.set_value("手动修改", window, cx));
+                    assert_eq!(self.tag_save_reason(cx), None);
+                    self.library_tracks[0].writable = false;
+                    assert_eq!(self.tag_save_reason(cx), Some("歌曲文件只读，无法保存"));
+                    self.library_tracks[0].writable = true;
+                    self.title_input
+                        .update(cx, |s, cx| s.set_value(original, window, cx));
+                    assert_eq!(self.tag_save_reason(cx), Some("没有可保存的修改"));
+                    self.title_input
+                        .update(cx, |s, cx| s.set_value("匹配候选", window, cx));
+                    self.field_sources[0] = Some("测试来源".into());
+                    self.draft_matched_values[0] = Some("匹配候选".into());
+                    assert_eq!(self.tag_save_reason(cx), Some("没有可保存的修改"));
+                    self.settings.overwrite_existing_tags = true;
+                    assert_eq!(self.tag_save_reason(cx), None);
+                    self.settings.overwrite_existing_tags = false;
+                    self.field_sources[0] = None;
+                    let original = self.library_tracks[0].metadata.title.clone();
+                    self.title_input
+                        .update(cx, |s, cx| s.set_value(original, window, cx));
+                    let _ = std::fs::write(
+                        directory.parent().unwrap().join("save-state-result.json"),
+                        r#"{"clean_disabled":true,"changed_enabled":true,"reverted_disabled":true,"readonly_disabled":true,"policy_respected":true,"passed":true}"#,
+                    );
+                }
+                if matches!(
+                    std::env::var("MUSICDESK_TEST_PAGE").as_deref(),
+                    Ok("lyrics"
+                        | "lyrics-words"
+                        | "lyrics-timing"
+                        | "lyrics-waveform"
+                        | "lyrics-follow"
+                        | "lyrics-wrapped"
+                        | "lyrics-confirm"
+                        | "lyrics-raw"
+                        | "lyrics-preview"
+                        | "lyrics-structure"
+                        | "lyrics-ruby"
+                        | "lyrics-calibration"
+                        | "lyrics-workflows")
+                ) {
+                    self.lyric_editor_open = true;
+                    self.lyrics_input.update(cx,|s,cx|s.set_value("[1000,3000](1000,1000,0)风(2000,1000,0)穿(3000,1000,0)城\n[4000,3000](4000,1000,0)雨(5000,1000,0)落(6000,1000,0)下",window,cx));
+                    if std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("lyrics-follow") {
+                        let source = (0..90)
+                            .map(|i| {
+                                let t = i * 1000;
+                                format!("[{t},1000]({t},500,0)第{i}句 ({} ,500,0)跟随播放", t + 500)
+                                    .replace(" ,", ",")
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        self.lyrics_input
+                            .update(cx, |s, cx| s.set_value(source, window, cx));
+                    }
+                    if std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("lyrics-wrapped") {
+                        let source = (0..30)
+                            .map(|line| {
+                                let time = line * 4000;
+                                let words = (0..18)
+                                    .map(|w| {
+                                        format!(
+                                            "({},{},0){} ",
+                                            time + w * 200,
+                                            200,
+                                            [
+                                                "Everything",
+                                                "will",
+                                                "be",
+                                                "okay",
+                                                "Supercalifragilisticexpialidocious",
+                                                "今天风吹过城市",
+                                                "three",
+                                                "two",
+                                                "one"
+                                            ][w as usize % 9]
+                                        )
+                                    })
+                                    .collect::<String>();
+                                format!("[{time},4000]{words}")
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        self.lyrics_input
+                            .update(cx, |s, cx| s.set_value(source, window, cx));
+                    }
+                    self.lyric_document =
+                        lyrics::Document::parse(&self.lyrics_input.read(cx).value());
+                    self.lyric_select_line(0, window, cx);
+                    self.lyric_mode =
+                        if std::env::var("MUSICDESK_TEST_PAGE")
+                            .as_deref()
+                            .is_ok_and(|p| {
+                                p == "lyrics-timing"
+                                    || p == "lyrics-wrapped"
+                                    || p == "lyrics-waveform"
+                                    || p == "lyrics-follow"
+                            })
+                        {
+                            lyrics::Mode::Timing
+                        } else {
+                            lyrics::Mode::Lines
+                        };
+                    let page = std::env::var("MUSICDESK_TEST_PAGE").unwrap_or_default();
+                    if page == "lyrics-timing"
+                        || page == "lyrics-waveform"
+                        || page == "lyrics-follow"
+                        || page == "lyrics-wrapped"
+                    {
+                        self.lyric_word_capture = true;
+                    }
+                    if page == "lyrics-words" {
+                        self.lyric_mode = lyrics::Mode::Words;
+                        self.lyric_word_select(0, window, cx);
+                    }
+                    if page == "lyrics-preview" {
+                        self.lyric_mode = lyrics::Mode::Preview;
+                    }
+                    if page == "lyrics-structure"
+                        || page == "lyrics-workflows"
+                        || page == "lyrics-ruby"
+                    {
+                        let text = r#"<tt xmlns="http://www.w3.org/ns/ttml" xmlns:s="http://www.w3.org/ns/ttml#styling" xmlns:m="http://www.w3.org/ns/ttml#metadata"><head><metadata><m:agent xml:id="v1"/></metadata></head><body><div><div><p begin="1s" end="4s" m:agent="v1"><span begin="1s" end="2s">beautiful </span><span begin="2s" end="4s">international</span></p></div><div><p begin="5s" end="8s"><span begin="5s" end="8s"><span s:ruby="container"><span s:ruby="base">城市</span><span s:ruby="text">cheng shi</span></span></span></p></div></div></body></tt>"#.to_owned();
+                        self.lyric_document = lyrics::Document::parse(&text);
+                        self.replace_lyric_source(text, window, cx);
+                        self.lyric_mode = lyrics::Mode::Structure;
+                        self.lyric_structure_select(
+                            if page == "lyrics-ruby" { 8 } else { 2 },
+                            window,
+                            cx,
+                        );
+                        if page == "lyrics-workflows" {
+                            self.lyric_structure_inputs[4]
+                                .update(cx, |s, cx| s.set_value("Verse & chorus", window, cx));
+                            assert!(self.flush_lyric_inputs(window, cx));
+                            assert!(
+                                self.lyrics_input
+                                    .read(cx)
+                                    .value()
+                                    .contains("Verse &amp; chorus")
+                            );
+                            self.undo_lyric_edit(false, window, cx);
+                            assert!(self.lyric_structure_inputs[4].read(cx).value().is_empty());
+                            self.undo_lyric_edit(true, window, cx);
+                            assert_eq!(
+                                self.lyric_structure_inputs[4].read(cx).value(),
+                                "Verse & chorus"
+                            );
+                            let rows = ttml_editor::entries(
+                                &self.lyric_document.render(lyrics::Output::Ttml),
+                            )
+                            .unwrap();
+                            let ruby = rows.iter().find(|e| e.ruby).unwrap().id;
+                            self.lyric_structure_select(ruby, window, cx);
+                            self.lyric_structure_inputs[7]
+                                .update(cx, |s, cx| s.set_value("chéng shì", window, cx));
+                            assert!(self.flush_lyric_inputs(window, cx));
+                            self.lyric_mode = lyrics::Mode::Words;
+                            self.lyric_document.prepare_syllables(0);
+                            self.sync_lyric_document(window, cx);
+                            self.lyric_select_line(0, window, cx);
+                            self.lyric_word_select(0, window, cx);
+                            assert!(self.lyric_document.lines[0].words.len() > 4);
+                            assert!(self.lyrics_input.read(cx).value().contains("chéng shì"));
+                            let before = self.lyrics_input.read(cx).value().to_string();
+                            self.lyric_translation
+                                .update(cx, |s, cx| s.set_value("同时编辑译文", window, cx));
+                            self.lyric_word_text
+                                .update(cx, |s, cx| s.set_value("BEAU", window, cx));
+                            self.lyric_word_end
+                                .update(cx, |s, cx| s.set_value("invalid", window, cx));
+                            assert!(!self.flush_lyric_inputs(window, cx));
+                            assert_eq!(self.lyrics_input.read(cx).value(), before);
+                            let end =
+                                lyrics::format_time(self.lyric_document.lines[0].words[0].end);
+                            self.lyric_word_end
+                                .update(cx, |s, cx| s.set_value(end, window, cx));
+                            assert!(self.flush_lyric_inputs(window, cx));
+                            assert_eq!(self.lyric_document.lines[0].translation, "同时编辑译文");
+                            assert_eq!(self.lyric_document.lines[0].words[0].text, "BEAU");
+                            let _ = std::fs::write(
+                                directory
+                                    .parent()
+                                    .unwrap()
+                                    .join("lyric-workflow-result.json"),
+                                r#"{"pending_fields_applied":true,"undo_redo_sync":true,"ruby_persisted":true,"syllables_preserved":true,"atomic_sentence_word_edit":true,"invalid_pending_input_preserved":true,"passed":true}"#,
+                            );
+                        }
+                    }
+                    if page == "lyrics-calibration" {
+                        self.lyric_calibration_open = true;
+                        self.lyric_mode = lyrics::Mode::Preview;
+                    }
+                    if page == "lyrics-raw" {
+                        self.lyric_mode = lyrics::Mode::Raw;
+                    }
+                    if page == "lyrics-confirm" {
+                        self.lyric_output = lyrics::Output::Lrc;
+                        self.lyric_output_intent = Some(2);
+                    }
+                    if page == "lyrics-waveform" || page == "lyrics-follow" {
+                        let a = audio_analysis::analyze(
+                            &self.library_tracks[0].path,
+                            &AtomicBool::new(false),
+                        )
+                        .unwrap();
+                        self.lyric_audio_duration = a.duration_ms.max(10000);
+                        self.lyric_analysis = Some(Arc::new(gpui::Image::from_bytes(
+                            gpui::ImageFormat::Png,
+                            a.png,
+                        )));
+                    }
+                }
+            }
+            Ok("unconfirmed") => {
+                for q in self.results[0].qualities() {
+                    self.previews.insert(
+                        format!("{}:{}", self.results[0].key(), q.id),
+                        workspace::QualityPreview::Error(
+                            "暂时无法确认音质。请稍后重试，或选择其他来源。".repeat(8),
+                        ),
+                    );
+                }
+                self.toast = Some("已加入下载队列".into());
+            }
+            _ => {}
+        }
+        if std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("lyrics-center") {
+            self.lyric_editor_open = true;
+            self.lyric_mode = lyrics::Mode::Preview;
+            let source = (0..90)
+                .map(|i| format!("[{:02}:{:02}.000]第 {i} 句 · 居中跟随", i / 60, i % 60))
+                .collect::<Vec<_>>()
+                .join("\n");
+            self.lyric_document = lyrics::Document::parse(&source);
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(500))
+                    .await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.scrollers
+                        .lyric_motion
+                        .reveal(&this.scrollers.lyrics, 88, window, cx);
+                    cx.notify();
+                });
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(500))
+                    .await;
+                let _ = this.update_in(cx, |this, _, cx| {
+                    this.scrollers.lyric_motion.request_reveal(88);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        self.status = "离线界面验证 · 160 首测试歌曲 · 不调用音乐 API".into();
+    }
+}
+
+/// Isolated diagnostic for source streaming and cover reuse; never reads a real API key.
+pub(crate) fn source_probe() {
+    let rt = tokio::runtime::Runtime::new().expect("probe runtime");
+    let cap = std::env::args()
+        .nth(2)
+        .unwrap_or_else(|| "searchCovers".into());
+    let keyword = std::env::args().nth(3).unwrap_or_else(|| "fixture".into());
+    rt.block_on(async {
+        let start = std::time::Instant::now();
+        if cap == "cover" {
+            let (a,b) = tokio::join!(matching::fetch_cover(Some(&keyword)), matching::fetch_cover(Some(&keyword)));
+            println!("{}", match (a,b) {
+                (Ok(Some(a)), Ok(Some(b))) => serde_json::json!({"dimensions":thumbnails::dimensions(&a),"bytes":a.len(),"shared":Arc::ptr_eq(&a,&b),"elapsed_ms":start.elapsed().as_millis()}),
+                _ => serde_json::json!({"error":"cover fetch failed"}),
+            }); return;
+        }
+        let settings = settings::AppSettings { tag_sources: [false;11], lyric_sources: [false;11], plugin_match_capability: Some(cap), ..Default::default() };
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let task = tokio::spawn(async move {
+            let provider = ChkszProvider::new(String::new())?;
+            matching::search_candidates_stream(&provider, &keyword, &settings, Some(tx)).await
+        });
+        let mut batches = Vec::new();
+        while let Some(rows) = rx.recv().await {
+            batches.push(serde_json::json!({"elapsed_ms":start.elapsed().as_millis(),"rows":rows.len(),"sources":rows.iter().map(plugins::song_source_key).collect::<std::collections::BTreeSet<_>>(), "covers":rows.iter().filter(|s| s.cover_url.is_some()).count()}));
+        }
+        let result = task.await;
+        println!("{}",serde_json::json!({"batches":batches,"total_ms":start.elapsed().as_millis(),"rows":result.ok().and_then(Result::ok).map(|r|r.len())}));
+    });
+}

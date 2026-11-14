@@ -1,0 +1,1038 @@
+//! One editor with configured matching plus dedicated lyric/cover candidate dialogs.
+use crate::workspace::{MatchScope, empty, heading, label};
+use crate::*;
+use gpui::{prelude::*, *};
+use gpui_component::input::TextInput;
+use library::MetadataField;
+fn border() -> Rgba {
+    theme_rgba(0x0000000e, 0xffffff12)
+}
+fn card() -> Rgba {
+    theme_color(0xf7f8fa, 0x242528)
+}
+impl MusicDesk {
+    pub(crate) fn render_tag_workspace(&self, cx: &mut Context<Self>) -> Div {
+        let filename = self
+            .selected_library_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let save_reason = self.tag_save_reason(cx);
+        let can_save = save_reason.is_none();
+        div()
+            .relative()
+            .children(ui::layout_probe("tag-workspace"))
+            .size_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .px_5()
+                    .py_3()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        ui::icon_button("back-library", "arrow-left", "返回曲库").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                if !this.matching_busy {
+                                    this.editor_open = false;
+                                    this.playback = None;
+                                    cx.notify();
+                                }
+                            }),
+                        ),
+                    )
+                    .child(heading("手动匹配与编辑"))
+                    .child(label(filename).flex_1().min_w_0().truncate()),
+            )
+            .child(
+                div()
+                    .px_5()
+                    .pb_3()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        label("匹配后预览内容，保存时写入歌曲文件")
+                            .flex_1()
+                            .min_w_0(),
+                    )
+                    .child(
+                        ui::icon_button("configured-match", "scan-search", "按设置匹配标签")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_match_picker(MatchScope::Configured, cx)
+                            })),
+                    ),
+            )
+            .child(self.tag_draft(cx))
+            .child(
+                div()
+                    .relative()
+                    .children(ui::layout_probe("tag-footer"))
+                    .flex_none()
+                    .min_h(px(56.))
+                    .px_5()
+                    .py_3()
+                    .border_t_1()
+                    .border_color(border())
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(label(self.status.clone()).flex_1().min_w_0().truncate())
+                    .child(
+                        ui::primary_button_state(
+                            "save-tags",
+                            "save",
+                            if self.matching_busy {
+                                "正在处理…"
+                            } else {
+                                "保存修改"
+                            },
+                            can_save,
+                        )
+                        .children(ui::layout_probe("save-tag-button"))
+                        .relative()
+                        .tooltip(move |_, cx| {
+                            cx.new(|_| {
+                                gpui_component::tooltip::Tooltip::new(
+                                    save_reason.unwrap_or("保存到歌曲文件"),
+                                )
+                            })
+                            .into()
+                        })
+                        .when(can_save, |d| {
+                            d.on_click(cx.listener(|this, _, window, cx| {
+                                this.apply_library_fields(window, cx)
+                            }))
+                        }),
+                    ),
+            )
+            .when(self.cover_viewer, |d| d.child(self.render_cover_viewer(cx)))
+            .when(self.match_picker_open, |d| {
+                d.child(self.render_match_picker(cx))
+            })
+    }
+    pub(crate) fn open_match_picker(&mut self, scope: MatchScope, cx: &mut Context<Self>) {
+        if self.matching_busy {
+            return;
+        }
+        self.scrollers
+            .candidates
+            .scroll_to_item(0, ScrollStrategy::Top);
+        self.match_scope = scope;
+        self.match_picker_open = true;
+        self.find_candidates(cx);
+        cx.notify();
+    }
+    fn render_match_picker(&self, cx: &mut Context<Self>) -> Div {
+        div()
+            .absolute()
+            .inset_0()
+            .bg(rgba(0x00000066))
+            .p_4()
+            .flex()
+            .items_center()
+            .justify_center()
+            .occlude()
+            .child(
+                div()
+                    .relative()
+                    .children(ui::layout_probe("match-dialog"))
+                    .size_full()
+                    .max_w(px(700.))
+                    .max_h(px(620.))
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .rounded(px(14.))
+                    .bg(theme_color(0xffffff, 0x222326))
+                    .border_1()
+                    .border_color(border())
+                    .shadow_lg()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .px_4()
+                            .py_3()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(
+                                match self.match_scope {
+                                    MatchScope::Single(3) => "匹配并覆盖歌词",
+                                    MatchScope::Single(8) => "匹配并覆盖封面",
+                                    _ => "按设置匹配标签",
+                                },
+                            ))
+                            .child(
+                                ui::icon_button("close-match-dialog", "x", "关闭候选窗口")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.match_picker_open = false;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(self.candidate_list(cx).flex_1())
+                    .child(
+                        div()
+                            .px_4()
+                            .py_3()
+                            .flex_none()
+                            .border_t_1()
+                            .border_color(border())
+                            .child(
+                                label(if self.matching_busy {
+                                    "正在搜索或载入候选…".to_string()
+                                } else {
+                                    self.status.clone()
+                                })
+                                .truncate(),
+                            ),
+                    ),
+            )
+    }
+    fn candidate_list(&self, cx: &mut Context<Self>) -> Div {
+        let count = self.match_candidates.len();
+        let view = cx.entity().downgrade();
+        let covers = self.match_scope == MatchScope::Single(8);
+        let available = (self.workspace_width - 64.).clamp(200., 668.);
+        let columns = if available >= 580. {
+            3
+        } else if available >= 340. {
+            2
+        } else {
+            1
+        };
+        let width =
+            ((available - 32. - (columns - 1) as f32 * 12.) / columns as f32).clamp(120., 220.);
+        let list = if covers {
+            uniform_list(
+                "cover-candidates",
+                count.div_ceil(columns),
+                move |range, _, cx| {
+                    view.update(cx, |this, cx| {
+                        range
+                            .map(|row| {
+                                div()
+                                    .px_4()
+                                    .pb_3()
+                                    .h(px(width + 100.))
+                                    .flex()
+                                    .gap_3()
+                                    .children(
+                                        (row * columns..((row + 1) * columns).min(count)).map(
+                                            |index| {
+                                                let c = this.match_candidates[index].clone();
+                                                let thumb = this.thumbnail_at_with_size(
+                                                    c.song.key(),
+                                                    None,
+                                                    c.song.cover_url.clone(),
+                                                    width - 16.,
+                                                    true,
+                                                    cx,
+                                                );
+                                                div()
+                                                    .id(("cover-candidate", index))
+                                                    .relative()
+                                                    .when(index == 0, |d| {
+                                                        d.children(ui::layout_probe(
+                                                            "cover-candidate",
+                                                        ))
+                                                    })
+                                                    .w(px(width))
+                                                    .h(px(width + 88.))
+                                                    .flex_none()
+                                                    .min_w_0()
+                                                    .p_2()
+                                                    .rounded(px(10.))
+                                                    .border_1()
+                                                    .border_color(border())
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.bg(card()))
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap_1()
+                                                    .child(thumb)
+                                                    .child(
+                                                        div()
+                                                            .h(px(20.))
+                                                            .w_full()
+                                                            .truncate()
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .child(c.song.title.clone()),
+                                                    )
+                                                    .child(
+                                                        label(c.song.album.clone())
+                                                            .w_full()
+                                                            .truncate(),
+                                                    )
+                                                    .child(
+                                                        label(format!(
+                                                            "{} · {}",
+                                                            c.song.artist,
+                                                            c.song.source_label()
+                                                        ))
+                                                        .w_full()
+                                                        .truncate(),
+                                                    )
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.choose_candidate(index, window, cx)
+                                                        },
+                                                    ))
+                                            },
+                                        ),
+                                    )
+                                    .into_any_element()
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default()
+                },
+            )
+            .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::FitList)
+            .size_full()
+            .track_scroll(self.scrollers.candidates.clone())
+            .into_any_element()
+        } else {
+            uniform_list("tag-candidates", count, move |range, _, cx| {
+                view.update(cx, |this, cx| {
+                    range
+                        .map(|index| {
+                            let c = this.match_candidates[index].clone();
+                            let thumb =
+                                this.thumbnail(c.song.key(), None, c.song.cover_url.clone(), cx);
+                            div()
+                                .id(("tag-candidate", index))
+                                .w_full()
+                                .h(px(82.))
+                                .px_4()
+                                .flex()
+                                .items_center()
+                                .gap_3()
+                                .border_b_1()
+                                .border_color(border())
+                                .cursor_pointer()
+                                .hover(|s| s.bg(card()))
+                                .child(thumb)
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .child(c.song.title.clone()),
+                                                )
+                                                .child(label(format!("{:.0}%", c.score * 100.))),
+                                        )
+                                        .child(
+                                            label(format!("{} · {}", c.song.artist, c.song.album))
+                                                .truncate(),
+                                        )
+                                        .child(
+                                            label(format!(
+                                                "{} · {}",
+                                                c.song.source_label(),
+                                                c.song.duration_text()
+                                            ))
+                                            .truncate(),
+                                        ),
+                                )
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.choose_candidate(index, window, cx)
+                                }))
+                                .into_any_element()
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+            })
+            .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::FitList)
+            .size_full()
+            .track_scroll(self.scrollers.candidates.clone())
+            .into_any_element()
+        };
+        div()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .px_4()
+                    .pb_3()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(TextInput::new(&self.match_query).w_full()),
+                    )
+                    .child(
+                        ui::icon_button("search-match-candidates", "search", "搜索候选")
+                            .on_click(cx.listener(|this, _, _, cx| this.find_candidates(cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .children(ui::layout_probe("candidate-list"))
+                    .overflow_hidden()
+                    .when(count > 0, |d| {
+                        d.child(list)
+                            .child(gpui_component::scroll::Scrollbar::vertical(
+                                &self.scrollers.candidates_bar,
+                                &self.scrollers.candidates,
+                            ))
+                    })
+                    .when(count == 0, |d| {
+                        d.child(empty(
+                            "search",
+                            if self.matching_busy || self.candidate_searching {
+                                "正在搜索…"
+                            } else {
+                                "暂无候选"
+                            },
+                            "可修改歌名和歌手后重新搜索",
+                        ))
+                    }),
+            )
+    }
+    fn tag_input(&self, index: usize, input: &Entity<gpui_component::input::InputState>) -> Div {
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(5.))
+            .child(label(MetadataField::LABELS[index]))
+            .child(TextInput::new(input).w_full().h(px(34.)))
+    }
+    fn tag_draft(&self, cx: &mut Context<Self>) -> Div {
+        let cover = div()
+            .relative()
+            .children(ui::layout_probe("editor-cover"))
+            .flex_1()
+            .min_w_0()
+            .h(px(390.))
+            .rounded(px(12.))
+            .overflow_hidden()
+            .bg(card())
+            .border_1()
+            .border_color(border())
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .id("cover-enlarge")
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .p_3()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(self.draft_cover_image.is_some(), |d| {
+                        d.cursor_pointer().on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                                if e.click_count == 2 {
+                                    this.focus_handle.focus(window);
+                                    this.cover_viewer = true;
+                                    this.cover_zoom = 1.;
+                                    this.cover_scroll.set_offset(point(px(0.), px(0.)));
+                                    cx.notify();
+                                }
+                            }),
+                        )
+                    })
+                    .when_some(self.draft_cover_image.clone(), |d, image| {
+                        d.child(img(image).size_full().object_fit(ObjectFit::Contain))
+                    })
+                    .when_some(self.draft_cover_dimensions, |d, (w, h)| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .bottom_2()
+                                .right_2()
+                                .px_2()
+                                .py_1()
+                                .rounded(px(5.))
+                                .bg(rgba(0x00000099))
+                                .text_color(rgb(0xffffff))
+                                .text_size(px(12.))
+                                .child(format!("{w} × {h}")),
+                        )
+                    })
+                    .when(self.draft_cover.is_none(), |d| {
+                        d.child(ui::icon("image", 46., theme_color(0xa7aab0, 0x73767d)))
+                    }),
+            )
+            .child(
+                div()
+                    .h(px(40.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap_3()
+                    .border_t_1()
+                    .border_color(border())
+                    .child(
+                        ui::icon_button("match-cover", "search", "搜索封面").on_click(cx.listener(
+                            |this, _, _, cx| this.open_match_picker(MatchScope::Single(8), cx),
+                        )),
+                    )
+                    .child(
+                        ui::icon_button("import-cover-image", "image-plus", "选择本地图片")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.import_cover(window, cx)),
+                            ),
+                    )
+                    .child(
+                        ui::icon_button("export-cover-image", "download", "保存封面到本地")
+                            .when(self.draft_cover.is_none(), |d| {
+                                d.opacity(0.35).cursor_default()
+                            })
+                            .when(self.draft_cover.is_some(), |d| {
+                                d.on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.export_cover(window, cx)
+                                    }),
+                                )
+                            }),
+                    ),
+            );
+        div()
+            .relative()
+            .children(ui::layout_probe("tag-draft"))
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .child(
+                div()
+                    .id("tag-draft-scroll")
+                    .w(px(self.workspace_width))
+                    .min_w_0()
+                    .p_5()
+                    .flex()
+                    .flex_col()
+                    .gap_5()
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .gap_5()
+                            .items_start()
+                            .child(cover)
+                            .child(
+                                div()
+                                    .relative()
+                                    .children(ui::layout_probe("editor-identity"))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h(px(390.))
+                                    .flex()
+                                    .flex_col()
+                                    .justify_between()
+                                    .child(self.tag_input(0, &self.title_input))
+                                    .child(self.tag_input(1, &self.artist_input))
+                                    .child(self.tag_input(2, &self.album_input))
+                                    .child(self.tag_input(6, &self.extra_tag_inputs[2]))
+                                    .child(self.tag_input(4, &self.extra_tag_inputs[0]))
+                                    .child(self.tag_input(7, &self.extra_tag_inputs[3])),
+                            ),
+                    )
+                    .child(
+                        div().flex().flex_wrap().gap_4().children(
+                            library::MetadataField::EXTRA_INPUTS
+                                .into_iter()
+                                .enumerate()
+                                .filter(|(i, _)| ![0, 2, 3].contains(i))
+                                .map(|(i, f)| {
+                                    (
+                                        library::MetadataField::ALL
+                                            .iter()
+                                            .position(|x| *x == f)
+                                            .unwrap(),
+                                        &self.extra_tag_inputs[i],
+                                    )
+                                })
+                                .map(|(index, input)| {
+                                    div()
+                                        .flex_1()
+                                        .flex_basis(px(150.))
+                                        .min_w(px(130.))
+                                        .child(self.tag_input(index, input))
+                                }),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .rounded(px(12.))
+                            .border_1()
+                            .border_color(border())
+                            .p_4()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(self.field_heading(3, cx))
+                            .child(label(format!(
+                                "{} 行歌词",
+                                lyrics::Document::parse(&self.lyrics_input.read(cx).value())
+                                    .lines
+                                    .len()
+                            )))
+                            .child(
+                                div()
+                                    .max_h(px(64.))
+                                    .overflow_hidden()
+                                    .text_size(px(12.))
+                                    .line_height(px(20.))
+                                    .text_color(theme_color(0x85878c, 0x929599))
+                                    .child(
+                                        lyrics::Document::parse(
+                                            &self.lyrics_input.read(cx).value(),
+                                        )
+                                        .lines
+                                        .iter()
+                                        .take(3)
+                                        .map(|l| l.text.as_str())
+                                        .collect::<Vec<_>>()
+                                        .join("\n"),
+                                    ),
+                            )
+                            .child(
+                                ui::icon_text_button(
+                                    "edit-lyric-document",
+                                    "audio-lines",
+                                    "歌词工作台",
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        *this.scrollers.lyric_layout.borrow_mut() = None;
+                                        this.lyric_document = lyrics::Document::parse(
+                                            &this.lyrics_input.read(cx).value(),
+                                        );
+                                        this.lyric_mode = lyrics::Mode::Preview;
+                                        this.lyric_editor_open = true;
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                    )
+                    .map(|d| self.scrollers.tag_form.render("tag-form-scroll", d)),
+            )
+    }
+    fn field_heading(&self, index: usize, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .min_w_0()
+            .child(div().flex_1().min_w_0().child(MetadataField::LABELS[index]))
+            .child(
+                ui::icon_button(
+                    ("match-single-field", index),
+                    "search",
+                    if index == 3 {
+                        "搜索并覆盖歌词"
+                    } else {
+                        "搜索并覆盖封面"
+                    },
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_match_picker(MatchScope::Single(index), cx)
+                })),
+            )
+    }
+    pub(crate) fn draft_metadata(&self, cx: &App) -> library::TrackMetadata {
+        library::TrackMetadata {
+            title: self.title_input.read(cx).value().to_string(),
+            artist: self.artist_input.read(cx).value().to_string(),
+            album: self.album_input.read(cx).value().to_string(),
+            lyrics: self.lyrics_input.read(cx).value().to_string(),
+            album_artist: self.extra_tag_inputs[0].read(cx).value().to_string(),
+            genre: self.extra_tag_inputs[1].read(cx).value().to_string(),
+            year: self.extra_tag_inputs[2].read(cx).value().to_string(),
+            track_number: self.extra_tag_inputs[3].read(cx).value().to_string(),
+            extra: library::MetadataField::EXTRA_INPUTS
+                .into_iter()
+                .zip(self.extra_tag_inputs.iter())
+                .filter_map(|(f, input)| {
+                    f.extra_key()
+                        .map(|key| (key.to_owned(), input.read(cx).value().to_string()))
+                })
+                .collect(),
+            has_cover: self.draft_cover.is_some(),
+            cover: self.draft_cover.clone(),
+        }
+    }
+    pub(crate) fn draft_field_mask(&self, cx: &App) -> [bool; 22] {
+        let new = self.draft_metadata(cx);
+        let old = self
+            .library_tracks
+            .iter()
+            .find(|t| Some(&t.path) == self.selected_library_path.as_ref());
+        std::array::from_fn(|i| {
+            if i == 8 {
+                self.library_fields[8] && new.cover != self.draft_original_cover
+            } else {
+                old.is_some_and(|t| {
+                    MetadataField::ALL[i].value(&new) != MetadataField::ALL[i].value(&t.metadata)
+                })
+            }
+        })
+    }
+
+    pub(crate) fn tag_save_reason(&self, cx: &App) -> Option<&'static str> {
+        if self.matching_busy {
+            return Some("正在处理，请稍候");
+        }
+        let Some(old) = self
+            .library_tracks
+            .iter()
+            .find(|t| Some(&t.path) == self.selected_library_path.as_ref())
+        else {
+            return Some("未选择歌曲");
+        };
+        if !old.writable {
+            return Some("歌曲文件只读，无法保存");
+        }
+        let incoming = self.draft_metadata(cx);
+        let mask = self.draft_field_mask(cx);
+        if mask[6]
+            && !incoming.year.is_empty()
+            && (incoming.year.len() != 4 || !incoming.year.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return Some("年份应为四位数字，留空可清除");
+        }
+        if mask[7]
+            && !incoming.track_number.trim().is_empty()
+            && incoming.track_number.parse::<u32>().is_err()
+        {
+            return Some("音轨序号应为非负整数，留空可清除");
+        }
+        let changed = MetadataField::ALL.into_iter().enumerate().any(|(i, f)| {
+            if !mask[i] {
+                return false;
+            }
+            let configured = self.field_sources[i].is_some()
+                && !self.draft_force_fields[i]
+                && self.draft_matched_values[i].as_deref() == Some(f.value(&incoming));
+            if configured
+                && (f.value(&incoming).trim().is_empty()
+                    || (!self.settings.overwrite_existing_tags
+                        && !f.value(&old.metadata).trim().is_empty()))
+            {
+                return false;
+            }
+            if i == 8 {
+                incoming.cover != self.draft_original_cover
+            } else {
+                f.value(&incoming) != f.value(&old.metadata)
+            }
+        });
+        if !changed {
+            return Some("没有可保存的修改");
+        }
+        if mask[3] && (!self.settings.embed_lyrics && !self.settings.save_sidecar_lrc) {
+            return Some("请先在设置中启用歌词内嵌或 LRC 保存");
+        }
+        if mask[3]
+            && !incoming.lyrics.is_empty()
+            && lyrics::validate_source(&incoming.lyrics).is_err()
+        {
+            return Some("歌词时间或格式无效，请先修正");
+        }
+        None
+    }
+    pub(crate) fn set_draft_cover(&mut self, cover: Option<Arc<Vec<u8>>>) {
+        self.draft_cover_dimensions = cover
+            .as_ref()
+            .and_then(|b| crate::thumbnails::dimensions(b));
+        self.draft_cover_image = cover.as_ref().map(|bytes| {
+            let format = if bytes.starts_with(b"\x89PNG") {
+                ImageFormat::Png
+            } else {
+                ImageFormat::Jpeg
+            };
+            Arc::new(Image::from_bytes(format, bytes.as_ref().clone()))
+        });
+        self.draft_cover = cover;
+    }
+    fn export_cover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.folder_dialog_open {
+            return;
+        }
+        let Some(bytes) = self.draft_cover.clone() else {
+            return;
+        };
+        let ext = if bytes.starts_with(b"\x89PNG") {
+            "png"
+        } else {
+            "jpg"
+        };
+        let stem = self
+            .selected_library_path
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .unwrap_or_default()
+            .to_string_lossy();
+        let dialog = folder_dialog::build(window)
+            .set_file_name(format!("{stem}-cover.{ext}"))
+            .add_filter("封面图片", &[ext]);
+        self.folder_dialog_open = true;
+        let runtime = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let file = dialog.save_file().await;
+            let task = if let Some(file) = file {
+                let mut path = file.path().to_owned();
+                Some(runtime.spawn_blocking(move || -> std::io::Result<()> {
+                    if path.extension().is_none() {
+                        // The dialog did not confirm an existing file with an appended extension.
+                        path.set_extension(ext);
+                        use std::io::Write;
+                        return std::fs::OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .open(path)?
+                            .write_all(bytes.as_slice());
+                    }
+                    if !path.extension().is_some_and(|e| {
+                        e.eq_ignore_ascii_case(ext)
+                            || (ext == "jpg" && e.eq_ignore_ascii_case("jpeg"))
+                    }) {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            format!("请使用 .{ext} 扩展名保存这张封面"),
+                        ));
+                    }
+                    std::fs::write(path, bytes.as_slice())
+                }))
+            } else {
+                None
+            };
+            let result = if let Some(task) = task {
+                Some(task.await)
+            } else {
+                None
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.folder_dialog_open = false;
+                if let Some(result) = result {
+                    match result {
+                        Ok(Ok(())) => this.show_toast("封面已保存", false, cx),
+                        Ok(Err(e)) => this.show_toast(&format!("封面保存失败：{e}"), true, cx),
+                        Err(_) => this.show_toast("封面保存任务退出", true, cx),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    fn import_cover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.matching_busy || self.folder_dialog_open {
+            return;
+        }
+        self.folder_dialog_open = true;
+        let selected = self.selected_library_path.clone();
+        let dialog = folder_dialog::build(window).add_filter("封面图片", &["jpg", "jpeg", "png"]);
+        cx.spawn(async move |this, cx| {
+            let file = dialog.pick_file().await;
+            let _ = this.update(cx, |this, cx| {
+                this.folder_dialog_open = false;
+                if this.selected_library_path != selected {
+                    return;
+                }
+                if let Some(file) = file {
+                    let path = file.path().to_owned();
+                    let task = this
+                        .runtime
+                        .spawn_blocking(move || -> anyhow::Result<Vec<u8>> {
+                            use anyhow::bail;
+                            if std::fs::metadata(&path)?.len() > 10 * 1024 * 1024 {
+                                bail!("封面不能超过 10 MiB")
+                            }
+                            let bytes = std::fs::read(path)?;
+                            if !(bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+                                || bytes.starts_with(&[0xff, 0xd8, 0xff]))
+                            {
+                                bail!("请选择有效的 JPEG 或 PNG 图片")
+                            }
+                            lofty::picture::Picture::from_reader(&mut std::io::Cursor::new(
+                                &bytes,
+                            ))?;
+                            Ok(bytes)
+                        });
+                    cx.spawn(async move |this, cx| {
+                        let result = task.await;
+                        let _ = this.update(cx, |this, cx| {
+                            if this.selected_library_path != selected {
+                                return;
+                            }
+                            match result {
+                                Ok(Ok(bytes)) => {
+                                    this.set_draft_cover(Some(Arc::new(bytes)));
+                                    this.library_fields[8] = true;
+                                    this.field_sources[8] = None;
+                                    this.status = "封面已加入草稿，写入后生效".into();
+                                }
+                                Ok(Err(e)) => this.status = e.to_string(),
+                                Err(_) => this.status = "封面读取失败".into(),
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+impl MusicDesk {
+    fn render_cover_viewer(&self, cx: &mut Context<Self>) -> Div {
+        let side = (self.workspace_width - 80.)
+            .min(self.workspace_height - 140.)
+            .clamp(160., 700.);
+        div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .bg(rgba(0x00000088))
+            .p_4()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .relative()
+                    .children(ui::layout_probe("cover-viewer"))
+                    .size_full()
+                    .max_w(px(1000.))
+                    .max_h(px(900.))
+                    .min_h_0()
+                    .rounded(px(14.))
+                    .overflow_hidden()
+                    .bg(card())
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .flex_none()
+                            .h(px(48.))
+                            .px_3()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().flex_1().child("封面预览"))
+                            .child(ui::icon_button("cover-zoom-out", "minus", "缩小").on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.cover_zoom = (this.cover_zoom / 1.25).max(0.25);
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(
+                                ui::button(
+                                    "cover-zoom-fit",
+                                    format!("{:.0}%", self.cover_zoom * 100.),
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.cover_zoom = 1.;
+                                        this.cover_scroll.set_offset(point(px(0.), px(0.)));
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(ui::icon_button("cover-zoom-in", "plus", "放大").on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.cover_zoom = (this.cover_zoom * 1.25).min(8.);
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(
+                                ui::icon_button("cover-viewer-close", "x", "关闭预览").on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.cover_viewer = false;
+                                        cx.notify();
+                                    }),
+                                ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("cover-viewer-canvas")
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .overflow_scroll()
+                            .track_scroll(&self.cover_scroll)
+                            .on_scroll_wheel(cx.listener(
+                                |this, e: &ScrollWheelEvent, window, cx| {
+                                    if e.modifiers.control || e.modifiers.platform {
+                                        let delta =
+                                            f32::from(e.delta.pixel_delta(window.line_height()).y);
+                                        this.cover_zoom = (this.cover_zoom
+                                            * if delta > 0. { 1.12 } else { 1. / 1.12 })
+                                        .clamp(0.25, 8.);
+                                        cx.stop_propagation();
+                                        cx.notify();
+                                    }
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .size(px(side * self.cover_zoom))
+                                    .min_w_full()
+                                    .min_h_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .when_some(self.draft_cover_image.clone(), |d, image| {
+                                        d.child(
+                                            img(image)
+                                                .size(px(side * self.cover_zoom))
+                                                .flex_none()
+                                                .object_fit(ObjectFit::Contain),
+                                        )
+                                    }),
+                            ),
+                    )
+                    .child(
+                        label("Ctrl / Command + 滚轮缩放 · 滚动查看 · Esc 关闭")
+                            .px_3()
+                            .py_2()
+                            .flex_none(),
+                    ),
+            )
+    }
+}

@@ -3,25 +3,49 @@
     windows_subsystem = "windows"
 )]
 
+mod actions;
+mod audio_analysis;
+mod calibration;
 mod domain;
 mod download;
+mod extra_sources;
+mod file_actions;
+mod folder_dialog;
 mod layout;
 mod library;
+mod library_workspace;
+mod lyric_advanced;
+mod lyric_timeline;
+mod lyric_workspace;
+mod lyrics;
+mod matching;
+mod plugins;
 mod preferences;
 mod provider;
+mod qrc;
+mod search_order;
+mod selection;
 mod settings;
+#[cfg(debug_assertions)]
+mod smoke;
+mod smooth_scroll;
+mod syllables;
+mod tag_sources;
+mod tag_workspace;
+mod thumbnails;
+mod tray;
+mod ttml_editor;
 mod ui;
+mod watcher;
+mod workbench;
+mod workspace;
 
 use domain::Song;
 use gpui::{
-    App, Application, Bounds, Context, Entity, IntoElement, Subscription, Window, WindowAppearance,
-    WindowBackgroundAppearance, WindowBounds, WindowOptions, div, prelude::*, px, rgb, rgba, size,
+    App, Application, Bounds, Context, Entity, Subscription, Window, WindowAppearance,
+    WindowBackgroundAppearance, WindowBounds, WindowOptions, prelude::*, px, rgb, rgba, size,
 };
-use gpui_component::{
-    StyledExt,
-    input::{InputState, TextInput},
-    scroll::ScrollbarAxis,
-};
+use gpui_component::input::InputState;
 use provider::ChkszProvider;
 use std::{
     collections::HashMap,
@@ -55,13 +79,26 @@ enum Page {
     Search,
     Queue,
     Library,
+    Workbench,
     Settings,
 }
 
 struct MusicDesk {
+    #[cfg(target_os = "windows")]
+    tray: Option<tray::Tray>,
     focus_handle: gpui::FocusHandle,
     search_input: Entity<InputState>,
     key_input: Entity<InputState>,
+    plugin_input: Entity<InputState>,
+    plugin_config: Entity<InputState>,
+    plugin_interval: Entity<InputState>,
+    plugin_subscription: Entity<InputState>,
+    plugin_busy: bool,
+    plugin_downgrade_pending: Vec<String>,
+    plugin_downgrade_message: String,
+    plugin_selected_group: Option<String>,
+    plugin_selected: Option<String>,
+    lrcshare_input: Entity<InputState>,
     title_input: Entity<InputState>,
     artist_input: Entity<InputState>,
     album_input: Entity<InputState>,
@@ -73,9 +110,126 @@ struct MusicDesk {
     enabled_sources: [bool; 3],
     quality_by_song: HashMap<String, String>,
     library_tracks: Vec<library::LibraryTrack>,
+    workbench_state: workbench::WorkbenchState,
+    workbench_selected: Option<String>,
+    workbench_selected_step: Option<String>,
+    workbench_selected_assets: std::collections::HashSet<std::path::PathBuf>,
+    workbench_selection_anchor: Option<std::path::PathBuf>,
+    workbench_sort_by_format: bool,
+    workbench_collapsed_groups: std::collections::HashSet<String>,
+    workbench_editor_open: bool,
+    workbench_name_input: Entity<InputState>,
+    workbench_parallelism_input: Entity<InputState>,
+    workbench_parameter_input: Entity<InputState>,
+    workbench_preview: Vec<workbench::PreviewRow>,
+    workbench_busy: bool,
+    workbench_running_actions: HashMap<
+        String,
+        (
+            std::collections::HashSet<String>,
+            std::collections::HashSet<String>,
+        ),
+    >,
+    workbench_pending_run: Option<(workbench::Workflow, Vec<std::path::PathBuf>)>,
     selected_library_path: Option<std::path::PathBuf>,
-    library_fields: [bool; 4],
-    downloads: Vec<String>,
+    library_fields: [bool; 22],
+    extra_tag_inputs: [Entity<InputState>; 17],
+    downloads: Vec<download::QueueItem>,
+    download_manager: Arc<download::DownloadManager>,
+    selected_search: Option<usize>,
+    scrollers: workspace::Scrollers,
+    previews: HashMap<String, workspace::QualityPreview>,
+    search_busy: bool,
+    search_generation: u64,
+    search_query: String,
+    selection_anchor: Option<std::path::PathBuf>,
+    match_picker_open: bool,
+    cover_viewer: bool,
+    cover_zoom: f32,
+    cover_scroll: gpui::ScrollHandle,
+    thumbnail_cache: HashMap<String, Option<Arc<gpui::Image>>>,
+    thumbnail_dimensions: HashMap<String, (u32, u32)>,
+    thumbnail_loading: std::collections::HashSet<String>,
+    selected_paths: std::collections::HashSet<std::path::PathBuf>,
+    library_filter: Entity<InputState>,
+    library_busy: bool,
+    folder_dialog_open: bool,
+    directory_watch: HashMap<std::path::PathBuf, watcher::DirectoryWatch>,
+    library_scanner: Arc<std::sync::Mutex<watcher::Scanner>>,
+    matching_busy: bool,
+    candidate_searching: bool,
+    candidate_generation: u64,
+    match_cancel: Arc<AtomicBool>,
+    match_candidates: Vec<matching::Candidate>,
+    candidate_path: Option<std::path::PathBuf>,
+    match_query: Entity<InputState>,
+    editor_open: bool,
+    editor_matching: bool,
+    match_scope: workspace::MatchScope,
+    chosen_candidate: Option<usize>,
+    field_sources: [Option<String>; 22],
+    draft_matched_values: [Option<String>; 22],
+    draft_force_fields: [bool; 22],
+    draft_cover: Option<Arc<Vec<u8>>>,
+    draft_original_cover: Option<Arc<Vec<u8>>>,
+    draft_cover_dimensions: Option<(u32, u32)>,
+    draft_cover_image: Option<Arc<gpui::Image>>,
+    compact_layout: bool,
+    library_batch: bool,
+    library_collapsed_folders: std::collections::HashSet<std::path::PathBuf>,
+    library_menu: Option<library_workspace::LibraryMenu>,
+    workspace_width: f32,
+    workspace_height: f32,
+    sidebar_drag: bool,
+    sidebar_actual_width: f32,
+    show_candidates: bool,
+    lyric_mode: lyrics::Mode,
+    lyric_structure_inputs: [Entity<InputState>; 9],
+    lyric_structure_node: usize,
+    lyric_calibration: calibration::Session,
+    lyric_editor_open: bool,
+    _input_subscriptions: Vec<Subscription>,
+    lyric_document: lyrics::Document,
+    lyric_line: usize,
+    lyric_text: Entity<InputState>,
+    lyric_time: Entity<InputState>,
+    lyric_end: Entity<InputState>,
+    lyric_translation: Entity<InputState>,
+    lyric_romanization: Entity<InputState>,
+    lyric_voice: Entity<InputState>,
+    lyric_word_start: Entity<InputState>,
+    lyric_word_end: Entity<InputState>,
+    lyric_word_text: Entity<InputState>,
+    lyric_offset: Entity<InputState>,
+    lyric_word: usize,
+    lyric_selection: std::collections::BTreeSet<usize>,
+    lyric_output: lyrics::Output,
+    lyric_speed: f32,
+    lyric_latency: i64,
+    lyric_word_capture: bool,
+    lyric_converting: bool,
+    lyric_capture_last: Option<(usize, Option<usize>)>,
+    lyric_timing_started: Option<(usize, usize)>,
+    lyric_output_intent: Option<u8>,
+    lyric_calibration_open: bool,
+    lyric_analysis: Option<Arc<gpui::Image>>,
+    lyric_timeline: lyric_timeline::Timeline,
+    lyric_analysis_busy: bool,
+    lyric_analysis_cancel: Arc<AtomicBool>,
+    lyric_audio_duration: u64,
+    lyric_converted: bool,
+    lyric_undo: Vec<String>,
+    lyric_redo: Vec<String>,
+    playback: Option<lyrics::Playback>,
+    watch_attempts: HashMap<std::path::PathBuf, std::time::Instant>,
+    watch_report: String,
+
+    background_mode: bool,
+    toast: Option<String>,
+    toast_error: bool,
+    toast_started: std::time::Instant,
+    toast_generation: u64,
+    settings_status: String,
     status: String,
     settings: settings::AppSettings,
     dark_mode: bool,
@@ -88,28 +242,45 @@ struct MusicDesk {
 impl MusicDesk {
     fn search(&mut self, cx: &mut Context<Self>) {
         let keyword = self.search_input.read(cx).value().to_string();
-        let Some(key) = self.api_key.clone() else {
-            self.status = "请先在设置中填写 ChKSz API Key".into();
+        let key = self.api_key.clone().unwrap_or_default();
+        if key.is_empty() && !plugins::download_available() {
+            self.status = "请在设置中导入下载来源或填写 API Key".into();
             cx.notify();
             return;
-        };
+        }
         if keyword.trim().is_empty() {
             self.status = "请输入歌名或歌手".into();
             cx.notify();
             return;
         }
-        self.status = "正在搜索网易云、QQ 音乐和酷狗…".into();
+        if !self.enabled_sources.iter().any(|on| *on) {
+            self.status = "请至少启用一个搜索来源".into();
+            cx.notify();
+            return;
+        }
+        self.previews.clear();
+        self.search_query = keyword.clone();
+        let sources = self.enabled_sources;
+        self.search_generation += 1;
+        let generation = self.search_generation;
+        self.search_busy = true;
+        self.selected_search = None;
+        self.status = "正在聚合搜索已启用来源…".into();
         self.results.clear();
         let provider = ChkszProvider::new(key);
         let task = self.runtime.spawn(async move {
             match provider {
-                Ok(provider) => provider.search_all(&keyword).await,
+                Ok(provider) => provider.search_enabled(&keyword, sources).await,
                 Err(error) => Err(error),
             }
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
+                if generation != this.search_generation {
+                    return;
+                }
+                this.search_busy = false;
                 match result {
                     Ok(Ok((songs, failures))) => {
                         this.results = songs;
@@ -133,121 +304,68 @@ impl MusicDesk {
         cx.notify();
     }
 
-    fn download_song(&mut self, song: Song, quality_id: String, cx: &mut Context<Self>) {
-        let Some(key) = self.api_key.clone() else {
-            self.status = "请先在设置中填写 ChKSz API Key".into();
-            cx.notify();
-            return;
-        };
-        let label = format!("{} - {}", song.title, song.artist);
-        self.downloads.push(format!("{label} · 解析中"));
-        let item_index = self.downloads.len() - 1;
-        let directory = self.settings.download_directory.clone();
-        let auto_tag = self.settings.auto_tag_downloads;
-        let embed_lyrics = self.settings.embed_lyrics;
-        let save_lrc = self.settings.save_sidecar_lrc;
-        let runtime = self.runtime.clone();
-        let task = runtime.spawn(async move {
-            let provider = ChkszProvider::new(key)?;
-            let mut descriptor = provider.resolve(&song, &quality_id).await?;
-            if auto_tag {
-                let lyrics = provider.lyrics(&descriptor.song).await.unwrap_or_default();
-                if let Some(candidate) = domain::best_lyrics(lyrics.into_iter().chain(
-                    descriptor.embedded_lyrics.clone().map(|text| {
-                        let word_synchronized = domain::looks_word_synchronized(&text);
-                        domain::LyricCandidate {
-                            text,
-                            word_synchronized,
-                            translated: false,
-                        }
-                    }),
-                )) {
-                    descriptor.embedded_lyrics = Some(candidate.text);
-                }
-            }
-            let manager = download::DownloadManager::new(3)?;
-            let path = manager.download(&descriptor, &directory, |_, _| {}).await?;
-            if auto_tag {
-                let metadata = library::TrackMetadata {
-                    title: descriptor.song.title.clone(),
-                    artist: descriptor.song.artist.clone(),
-                    album: descriptor.song.album.clone(),
-                    lyrics: descriptor.embedded_lyrics.clone().unwrap_or_default(),
-                    ..Default::default()
-                };
-                let fields = if embed_lyrics && !metadata.lyrics.is_empty() {
-                    vec![
-                        library::MetadataField::Title,
-                        library::MetadataField::Artist,
-                        library::MetadataField::Album,
-                        library::MetadataField::Lyrics,
-                    ]
-                } else {
-                    vec![
-                        library::MetadataField::Title,
-                        library::MetadataField::Artist,
-                        library::MetadataField::Album,
-                    ]
-                };
-                library::write_selected_fields(&path, &metadata, &fields)?;
-                if save_lrc && !metadata.lyrics.is_empty() {
-                    tokio::fs::write(library::sidecar_lrc_path(&path), &metadata.lyrics).await?;
-                }
-            }
-            Ok::<_, anyhow::Error>(path)
-        });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
-                if let Some(item) = this.downloads.get_mut(item_index) {
-                    *item = match result {
-                        Ok(Ok(path)) => format!("{} · 已完成 · {}", label, path.display()),
-                        Ok(Err(error)) => format!("{} · 失败 · {}", label, error),
-                        Err(_) => format!("{} · 下载任务异常退出", label),
-                    };
-                }
-                this.status = "下载队列已更新".into();
-                cx.notify();
-            });
-        })
-        .detach();
-        self.page = Page::Queue;
-        cx.notify();
-    }
-
-    fn import_library(&mut self, cx: &mut Context<Self>) {
-        let Some(directory) = rfd::FileDialog::new().pick_folder() else {
-            return;
-        };
-        let task = self
-            .runtime
-            .spawn_blocking(move || library::scan_directory(&directory));
-        self.status = "正在扫描本地音乐文件…".into();
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
-                match result {
-                    Ok(tracks) => {
-                        this.library_tracks = tracks;
-                        this.status = format!("已读取 {} 个音频文件", this.library_tracks.len());
-                    }
-                    Err(error) => this.status = format!("扫描文件夹失败: {error}"),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
     fn select_library_track(
         &mut self,
         track: library::LibraryTrack,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.playback = None;
+        self.lyric_editor_open = false;
+        self.match_candidates.clear();
+        self.chosen_candidate = None;
+        self.field_sources = std::array::from_fn(|_| None);
+        self.draft_matched_values = std::array::from_fn(|_| None);
+        self.draft_force_fields = [false; 22];
+        self.set_draft_cover(None);
+        self.draft_original_cover = None;
+        self.candidate_path = None;
+        *self.scrollers.lyric_layout.borrow_mut() = None;
+        self.lyric_document = lyrics::Document::parse(&track.metadata.lyrics);
+        self.lyric_converted = false;
+        self.lyric_undo.clear();
+        self.lyric_redo.clear();
+        self.lyric_mode = lyrics::Mode::Preview;
+        self.lyric_calibration.stop();
+        self.lyric_calibration_open = false;
+        self.lyric_structure_node = 0;
+        self.lyric_analysis_cancel.store(true, Ordering::Relaxed);
+        self.lyric_analysis = None;
+        self.lyric_timeline = Default::default();
+        self.lyric_selection.clear();
+        self.lyric_word = 0;
+        self.lyric_output_intent = None;
+        self.lyric_capture_last = None;
+        self.lyric_timing_started = None;
         self.selected_library_path = Some(track.path.clone());
+        let cover_path = track.path.clone();
+        let task = self
+            .runtime
+            .spawn_blocking(move || library::read_cover(&cover_path));
+        let selected = track.path.clone();
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.selected_library_path.as_ref() == Some(&selected)
+                    && this.field_sources[8].is_none()
+                    && this.draft_cover.is_none()
+                {
+                    let cover = result.ok().and_then(Result::ok).flatten();
+                    this.draft_original_cover = cover.clone();
+                    this.set_draft_cover(cover);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
         let metadata = track.metadata;
+        for (input, value) in self
+            .extra_tag_inputs
+            .iter()
+            .zip(library::MetadataField::EXTRA_INPUTS.map(|f| f.value(&metadata).to_owned()))
+        {
+            input.update(cx, |state, cx| state.set_value(value.clone(), window, cx));
+        }
         self.title_input.update(cx, |state, cx| {
             state.set_value(metadata.title, window, cx);
         });
@@ -262,487 +380,9 @@ impl MusicDesk {
         });
         cx.notify();
     }
-
-    fn apply_library_fields(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = self.selected_library_path.clone() else {
-            self.status = "先选择一首本地歌曲".into();
-            cx.notify();
-            return;
-        };
-        let metadata = library::TrackMetadata {
-            title: self.title_input.read(cx).value().to_string(),
-            artist: self.artist_input.read(cx).value().to_string(),
-            album: self.album_input.read(cx).value().to_string(),
-            lyrics: self.lyrics_input.read(cx).value().to_string(),
-            ..Default::default()
-        };
-        let fields = self.library_fields;
-        let target_path = path.clone();
-        let runtime = self.runtime.clone();
-        let task = runtime.spawn_blocking(move || {
-            let fields = [
-                library::MetadataField::Title,
-                library::MetadataField::Artist,
-                library::MetadataField::Album,
-                library::MetadataField::Lyrics,
-            ]
-            .into_iter()
-            .zip(fields)
-            .filter_map(|(field, selected)| selected.then_some(field))
-            .collect::<Vec<_>>();
-            library::write_selected_fields(&path, &metadata, &fields)?;
-            library::read_track(&path)
-        });
-        self.status = "正在写入所选标签…".into();
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
-                match result {
-                    Ok(Ok(updated)) => {
-                        if let Some(track) = this
-                            .library_tracks
-                            .iter_mut()
-                            .find(|track| track.path == target_path)
-                        {
-                            *track = updated;
-                        }
-                        this.status = "所选标签字段已写入音频文件".into();
-                    }
-                    Ok(Err(error)) => this.status = format!("写入标签失败: {error}"),
-                    Err(error) => this.status = format!("标签任务异常退出: {error}"),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
 }
 
 impl MusicDesk {
-    fn render_search(
-        &self,
-        cx: &mut Context<Self>,
-        muted: gpui::Rgba,
-        ink: gpui::Rgba,
-        accent: gpui::Rgba,
-    ) -> impl IntoElement {
-        let results = self
-            .results
-            .iter()
-            .filter(|song| self.source_enabled(song.platform))
-            .cloned()
-            .map(|song| {
-                let download_song = song.clone();
-                let quality = self
-                    .quality_by_song
-                    .get(&song.id)
-                    .cloned()
-                    .unwrap_or_else(|| default_quality(&song).to_owned());
-                let quality_options = song.qualities().iter().map(|option| {
-                    let selected = quality == option.id;
-                    let song_id = song.id.clone();
-                    let quality_id = option.id.to_owned();
-                    div()
-                        .rounded_md()
-                        .px_2()
-                        .py_1()
-                        .text_size(px(11.))
-                        .bg(if selected {
-                            theme_color(0xe3edfd, 0x283244)
-                        } else {
-                            theme_color(0xf7f7f7, 0x242528)
-                        })
-                        .text_color(if selected {
-                            theme_color(0x2f74e0, 0x9cc0fa)
-                        } else {
-                            theme_color(0x737477, 0x9c9fa0)
-                        })
-                        .cursor_pointer()
-                        .id(gpui::ElementId::Name(
-                            format!("quality-{song_id}-{}", option.id).into(),
-                        ))
-                        .child(option.label)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.quality_by_song
-                                .insert(song_id.clone(), quality_id.clone());
-                            cx.notify();
-                        }))
-                });
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_4()
-                    .border_b_1()
-                    .border_color(theme_color(0xeaebeb, 0x3a3b3d))
-                    .py_4()
-                    .child(
-                        div()
-                            .w(px(42.))
-                            .h(px(42.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_md()
-                            .bg(theme_color(0xf1f2f3, 0x2c2c2e))
-                            .text_color(accent)
-                            .child(ui::icon("music-2", 20., accent)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(100.))
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_size(px(14.))
-                                    .text_color(ink)
-                                    .child(song.title.clone()),
-                            )
-                            .child(div().text_size(px(12.)).text_color(muted).child(format!(
-                                "{} · {} · {}",
-                                song.artist, song.album, song.source_name
-                            ))),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(muted)
-                            .child(song.duration_text()),
-                    )
-                    .child(div().flex().gap_1().children(quality_options))
-                    .child(
-                        div()
-                            .rounded_md()
-                            .bg(theme_color(0xe3edfd, 0x283244))
-                            .px_3()
-                            .py_2()
-                            .text_size(px(12.))
-                            .text_color(accent)
-                            .cursor_pointer()
-                            .id(gpui::ElementId::Name(song.id.clone().into()))
-                            .child("下载")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.download_song(download_song.clone(), quality.clone(), cx)
-                            })),
-                    )
-            });
-        div()
-            .flex_1()
-            .h_full()
-            .flex()
-            .flex_col()
-            .p(px(30.))
-            .gap(px(18.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .rounded(px(12.))
-                    .border_1()
-                    .border_color(theme_color(0xeaebeb, 0x3a3b3d))
-                    .bg(theme_color(0xffffff, 0x2c2c2e))
-                    .px_4()
-                    .py_2()
-                    .child(ui::icon("search", 18., muted))
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(TextInput::new(&self.search_input).h(px(36.))),
-                    )
-                    .child(
-                        div()
-                            .rounded_md()
-                            .bg(accent)
-                            .px_4()
-                            .py_2()
-                            .text_color(rgb(0xffffff))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .cursor_pointer()
-                            .id("search-submit")
-                            .child("搜索")
-                            .on_click(cx.listener(|this, _, _, cx| this.search(cx))),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(filter_chip(
-                        "网易云音乐",
-                        self.enabled_sources[0],
-                        "source-netease",
-                        cx.listener(|this, _, _, cx| {
-                            this.toggle_source(0, cx);
-                        }),
-                    ))
-                    .child(filter_chip(
-                        "QQ 音乐",
-                        self.enabled_sources[1],
-                        "source-qq",
-                        cx.listener(|this, _, _, cx| {
-                            this.toggle_source(1, cx);
-                        }),
-                    ))
-                    .child(filter_chip(
-                        "酷狗音乐",
-                        self.enabled_sources[2],
-                        "source-kugou",
-                        cx.listener(|this, _, _, cx| {
-                            this.toggle_source(2, cx);
-                        }),
-                    )),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .scrollable(ScrollbarAxis::Vertical)
-                    .px_2()
-                    .children(results)
-                    .when(self.results.is_empty(), |this| {
-                        this.flex()
-                            .items_center()
-                            .justify_center()
-                            .text_color(muted)
-                            .child(if self.status.is_empty() {
-                                "搜索歌曲、歌手或专辑".to_owned()
-                            } else {
-                                self.status.clone()
-                            })
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .border_t_1()
-                    .border_color(theme_color(0xeaebeb, 0x3a3b3d))
-                    .pt_3()
-                    .text_size(px(12.))
-                    .text_color(muted)
-                    .child(format!("{}  ·  {} 首结果", self.status, self.results.len()))
-                    .child(format!(
-                        "下载目录  ·  {}",
-                        self.settings.download_directory.display()
-                    )),
-            )
-    }
-
-    fn render_queue(&self, muted: gpui::Rgba, ink: gpui::Rgba) -> impl IntoElement {
-        div()
-            .flex_1()
-            .h_full()
-            .flex()
-            .flex_col()
-            .p_8()
-            .gap_5()
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .scrollable(ScrollbarAxis::Vertical)
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(theme_color(0xeaebeb, 0x3a3b3d))
-                    .bg(theme_color(0xfbfbfb, 0x222326))
-                    .px_5()
-                    .children(self.downloads.iter().map(|item| {
-                        div()
-                            .border_b_1()
-                            .border_color(theme_color(0xeaebeb, 0x3a3b3d))
-                            .py_4()
-                            .text_color(ink)
-                            .child(item.clone())
-                    }))
-                    .when(self.downloads.is_empty(), |this| {
-                        this.flex()
-                            .items_center()
-                            .justify_center()
-                            .text_color(muted)
-                            .child("队列为空")
-                    }),
-            )
-    }
-
-    fn render_library(
-        &self,
-        cx: &mut Context<Self>,
-        muted: gpui::Rgba,
-        ink: gpui::Rgba,
-    ) -> impl IntoElement {
-        div()
-            .flex_1()
-            .h_full()
-            .flex()
-            .flex_col()
-            .p_8()
-            .gap_5()
-            .child(
-                div()
-                    .rounded_md()
-                    .bg(theme_color(0x3a85f7, 0x3a85f7))
-                    .px_4()
-                    .py_2()
-                    .text_color(rgb(0xffffff))
-                    .cursor_pointer()
-                    .id("import-library")
-                    .child("选择音乐文件夹")
-                    .on_click(cx.listener(|this, _, _, cx| this.import_library(cx))),
-            )
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(muted)
-                    .child(self.status.clone()),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .scrollable(ScrollbarAxis::Vertical)
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(theme_color(0xeaebeb, 0x3a3b3d))
-                    .bg(theme_color(0xfbfbfb, 0x222326))
-                    .px_5()
-                    .children(self.library_tracks.iter().cloned().map(|track| {
-                        let selected_track = track.clone();
-                        let id =
-                            gpui::ElementId::Name(format!("track-{}", track.path.display()).into());
-                        div()
-                            .id(id)
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.select_library_track(selected_track.clone(), window, cx)
-                            }))
-                            .flex()
-                            .items_center()
-                            .gap_4()
-                            .border_b_1()
-                            .border_color(theme_color(0xeaebeb, 0x3a3b3d))
-                            .py_3()
-                            .child(
-                                div().flex_1().text_color(ink).child(
-                                    track
-                                        .metadata
-                                        .title
-                                        .clone()
-                                        .is_empty()
-                                        .then(|| {
-                                            track
-                                                .path
-                                                .file_name()
-                                                .and_then(|name| name.to_str())
-                                                .unwrap_or("未知文件")
-                                                .to_owned()
-                                        })
-                                        .unwrap_or_else(|| track.metadata.title.clone()),
-                                ),
-                            )
-                            .child(
-                                div()
-                                    .w(px(180.))
-                                    .text_size(px(12.))
-                                    .text_color(muted)
-                                    .child(track.metadata.artist.clone()),
-                            )
-                            .child(div().text_size(px(12.)).text_color(muted).child(
-                                if track.writable {
-                                    "标签可编辑"
-                                } else {
-                                    "无法读取标签"
-                                },
-                            ))
-                    }))
-                    .when(self.library_tracks.is_empty(), |this| {
-                        this.flex()
-                            .items_center()
-                            .justify_center()
-                            .text_color(muted)
-                            .child("选择文件夹以导入本地歌曲")
-                    }),
-            )
-            .child(
-                div()
-                    .text_size(px(16.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("标签编辑"),
-            )
-            .child(field_row("标题", &self.title_input, self.library_fields[0]))
-            .child(field_row(
-                "歌手",
-                &self.artist_input,
-                self.library_fields[1],
-            ))
-            .child(field_row("专辑", &self.album_input, self.library_fields[2]))
-            .child(field_row(
-                "歌词",
-                &self.lyrics_input,
-                self.library_fields[3],
-            ))
-            .child(
-                div()
-                    .flex()
-                    .gap_3()
-                    .child(field_toggle(
-                        "写入标题",
-                        self.library_fields[0],
-                        "field-title",
-                        cx.listener(|this, _, _, cx| {
-                            this.library_fields[0] = !this.library_fields[0];
-                            cx.notify();
-                        }),
-                    ))
-                    .child(field_toggle(
-                        "写入歌手",
-                        self.library_fields[1],
-                        "field-artist",
-                        cx.listener(|this, _, _, cx| {
-                            this.library_fields[1] = !this.library_fields[1];
-                            cx.notify();
-                        }),
-                    ))
-                    .child(field_toggle(
-                        "写入专辑",
-                        self.library_fields[2],
-                        "field-album",
-                        cx.listener(|this, _, _, cx| {
-                            this.library_fields[2] = !this.library_fields[2];
-                            cx.notify();
-                        }),
-                    ))
-                    .child(field_toggle(
-                        "写入歌词",
-                        self.library_fields[3],
-                        "field-lyrics",
-                        cx.listener(|this, _, _, cx| {
-                            this.library_fields[3] = !this.library_fields[3];
-                            cx.notify();
-                        }),
-                    )),
-            )
-            .child(
-                div()
-                    .rounded_md()
-                    .bg(theme_color(0x3a85f7, 0x3a85f7))
-                    .px_4()
-                    .py_2()
-                    .text_color(rgb(0xffffff))
-                    .cursor_pointer()
-                    .id("apply-library-tags")
-                    .child("应用所选字段")
-                    .on_click(cx.listener(|this, _, _, cx| this.apply_library_fields(cx))),
-            )
-    }
-
     fn source_enabled(&self, platform: &str) -> bool {
         match platform {
             "netease" => self.enabled_sources[0],
@@ -754,6 +394,13 @@ impl MusicDesk {
 }
 
 fn default_quality(song: &Song) -> &'static str {
+    if song.provider_id == "lx" {
+        return domain::LX_QUALITIES
+            .iter()
+            .find(|q| plugins::bridge::quality_supported(song, q.id))
+            .map(|q| q.id)
+            .unwrap_or("128k");
+    }
     if song.platform == "netease" {
         "lossless"
     } else {
@@ -761,99 +408,90 @@ fn default_quality(song: &Song) -> &'static str {
     }
 }
 
-fn field_row(label: &'static str, input: &Entity<InputState>, selected: bool) -> impl IntoElement {
-    div()
-        .flex()
-        .items_center()
-        .gap_3()
-        .child(
-            div()
-                .w(px(56.))
-                .text_size(px(12.))
-                .text_color(if selected {
-                    theme_color(0x3a85f7, 0x80aef9)
-                } else {
-                    theme_color(0x737477, 0x9c9fa0)
-                })
-                .child(label),
-        )
-        .child(
-            div()
-                .flex_1()
-                .rounded_md()
-                .border_1()
-                .border_color(theme_color(0xeaebeb, 0x3a3b3d))
-                .bg(theme_color(0xffffff, 0x2c2c2e))
-                .px_3()
-                .py_2()
-                .child(TextInput::new(input).h(px(34.))),
-        )
-}
-
-fn field_toggle(
-    label: &'static str,
-    selected: bool,
-    id: &'static str,
-    click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    div()
-        .rounded_md()
-        .border_1()
-        .border_color(if selected {
-            theme_color(0x9cc0fa, 0x53678d)
-        } else {
-            theme_color(0xeaebeb, 0x3a3b3d)
-        })
-        .bg(if selected {
-            theme_color(0xe3edfd, 0x283244)
-        } else {
-            theme_color(0xfbfbfb, 0x222326)
-        })
-        .px_3()
-        .py_2()
-        .text_size(px(12.))
-        .text_color(if selected {
-            theme_color(0x2f74e0, 0x9cc0fa)
-        } else {
-            theme_color(0x737477, 0x9c9fa0)
-        })
-        .cursor_pointer()
-        .id(id)
-        .child(label)
-        .on_click(click)
-}
-
-fn filter_chip(
-    label: &'static str,
-    active: bool,
-    id: &'static str,
-    click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    let (background, foreground) = if active {
-        (
-            theme_color(0xe3edfd, 0x283244),
-            theme_color(0x2f74e0, 0x9cc0fa),
-        )
-    } else {
-        (
-            theme_color(0xf1f2f3, 0x2c2c2e),
-            theme_color(0x5d6064, 0xb8babc),
-        )
-    };
-    div()
-        .rounded_full()
-        .bg(background)
-        .px_3()
-        .py_2()
-        .text_size(px(12.))
-        .text_color(foreground)
-        .child(label)
-        .cursor_pointer()
-        .id(id)
-        .on_click(click)
-}
-
 fn main() {
+    if std::env::args().any(|arg| arg == "--musicdesk-plugin-host") {
+        let _ = plugins::host_main();
+        return;
+    }
+    #[cfg(debug_assertions)]
+    if std::env::args().nth(1).as_deref() == Some("--musicdesk-source-probe") {
+        smoke::source_probe();
+        return;
+    }
+    #[cfg(debug_assertions)]
+    if std::env::args().nth(1).as_deref() == Some("--musicdesk-lyric-inspect") {
+        let path = std::env::args().nth(2).unwrap_or_default();
+        let value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).expect("lyric fixture"))
+                .expect("lyric JSON");
+        let entries = value.as_array().cloned().unwrap_or_else(|| vec![value]);
+        for value in entries {
+            let text = plugins::bridge::decode_lyrics(&value, &settings::AppSettings::default())
+                .expect("decoded lyric");
+            let d = lyrics::Document::parse(&text);
+            println!(
+                "{}",
+                serde_json::json!({"lines":d.lines.len(), "words":d.lines.iter().map(|l| l.words.len()).sum::<usize>(),"timed":d.lines.iter().filter(|l|l.time_ms.is_some()).count()})
+            );
+        }
+        return;
+    }
+    #[cfg(debug_assertions)]
+    if std::env::args().nth(1).as_deref() == Some("--musicdesk-plugin-import") {
+        let input = std::env::args().nth(2).unwrap_or_default();
+        let runtime = tokio::runtime::Runtime::new().expect("test runtime");
+        let result = runtime.block_on(plugins::import(input));
+        println!(
+            "{}",
+            match result {
+                Ok(n) => serde_json::json!({"imported":n}),
+                Err(e) => serde_json::json!({"error":e.to_string()}),
+            }
+        );
+        return;
+    }
+    #[cfg(debug_assertions)]
+    if std::env::args().nth(1).as_deref() == Some("--musicdesk-plugin-update") {
+        let runtime = tokio::runtime::Runtime::new().expect("test runtime");
+        let result = runtime.block_on(async {
+            if let Some(id) = std::env::args().nth(2) {
+                plugins::update_selected(vec![id]).await
+            } else {
+                plugins::update_due(true).await
+            }
+        });
+        println!(
+            "{}",
+            match result {
+                Ok(n) => serde_json::json!({"updated":n}),
+                Err(_) => serde_json::json!({"error":"update failed"}),
+            }
+        );
+        return;
+    }
+    #[cfg(target_os = "windows")]
+    if let Some(code) = file_actions::helper_entry() {
+        std::process::exit(code);
+    }
+    std::panic::set_hook(Box::new(|info| {
+        let path = settings::settings_path().with_file_name("crash.log");
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        use std::io::Write;
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = writeln!(
+                file,
+                "MusicDesk {}\n{info}\n{}\n",
+                env!("CARGO_PKG_VERSION"),
+                std::backtrace::Backtrace::force_capture()
+            );
+        }
+    }));
     Application::new()
         .with_assets(ui::Assets)
         .run(|cx: &mut App| {
@@ -862,14 +500,34 @@ fn main() {
             cx.bind_keys([
                 gpui::KeyBinding::new("ctrl-\\", layout::ToggleSidebar, Some("MusicDesk")),
                 gpui::KeyBinding::new("escape", layout::CloseSettings, Some("MusicDesk")),
+                gpui::KeyBinding::new("ctrl-a", layout::SelectLibraryAll, Some("MusicDesk")),
+                gpui::KeyBinding::new("cmd-a", layout::SelectLibraryAll, Some("MusicDesk")),
             ]);
             let runtime = Arc::new(
                 tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
                     .enable_all()
                     .build()
                     .expect("Tokio runtime should start"),
             );
-            let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
+            runtime.spawn(async {
+                loop {
+                    let _ = plugins::update_due(false).await;
+                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                }
+            });
+            let initial_size = size(px(1180.), px(760.));
+            #[cfg(debug_assertions)]
+            let initial_size = std::env::var("MUSICDESK_TEST_WINDOW_SIZE")
+                .ok()
+                .and_then(|v| {
+                    v.split_once('x')
+                        .and_then(|(w, h)| Some((w.parse::<f32>().ok()?, h.parse::<f32>().ok()?)))
+                })
+                .filter(|(w, h)| *w >= 820. && *h >= 560. && *w <= 4096. && *h <= 2160.)
+                .map(|(w, h)| size(px(w), px(h)))
+                .unwrap_or(initial_size);
+            let bounds = Bounds::centered(None, initial_size, cx);
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -908,9 +566,33 @@ fn main() {
                             },
                         );
                         MusicDesk {
+                            #[cfg(target_os = "windows")]
+                            tray: None,
                             focus_handle: cx.focus_handle(),
                             search_input,
                             key_input,
+                            plugin_input: cx.new(|cx| {
+                                InputState::new(window, cx)
+                                    .multi_line()
+                                    .placeholder("订阅地址（每行一个） / LX 脚本")
+                            }),
+                            plugin_config: cx.new(|cx| {
+                                InputState::new(window, cx).multi_line().placeholder("{}")
+                            }),
+                            plugin_interval: cx
+                                .new(|cx| InputState::new(window, cx).default_value("24")),
+                            plugin_subscription: cx
+                                .new(|cx| InputState::new(window, cx).placeholder("https://…")),
+                            plugin_busy: false,
+                            plugin_downgrade_pending: Vec::new(),
+                            plugin_downgrade_message: String::new(),
+                            plugin_selected_group: None,
+                            plugin_selected: None,
+                            lrcshare_input: cx.new(|cx| {
+                                InputState::new(window, cx)
+                                    .placeholder("LrcShare API Key")
+                                    .masked(true)
+                            }),
                             title_input,
                             artist_input,
                             album_input,
@@ -922,9 +604,167 @@ fn main() {
                             enabled_sources: settings.enabled_sources,
                             quality_by_song: HashMap::new(),
                             library_tracks: Vec::new(),
+                            workbench_state: workbench::load_state(),
+                            workbench_selected: None,
+                            workbench_selected_step: None,
+                            workbench_selected_assets: Default::default(),
+                            workbench_selection_anchor: None,
+                            workbench_sort_by_format: false,
+                            workbench_collapsed_groups: Default::default(),
+                            workbench_editor_open: false,
+                            workbench_name_input: cx
+                                .new(|cx| InputState::new(window, cx).placeholder("流程名称")),
+                            workbench_parallelism_input: cx
+                                .new(|cx| InputState::new(window, cx).placeholder("并行度")),
+                            workbench_parameter_input: cx
+                                .new(|cx| InputState::new(window, cx).placeholder("参数")),
+                            workbench_preview: Vec::new(),
+                            workbench_busy: false,
+                            workbench_running_actions: Default::default(),
+                            workbench_pending_run: None,
                             selected_library_path: None,
-                            library_fields: [true, true, true, false],
+                            library_fields: [false; 22],
+                            extra_tag_inputs: [
+                                "专辑歌手",
+                                "流派",
+                                "年份",
+                                "音轨序号",
+                                "作曲",
+                                "作词",
+                                "备注",
+                                "版权",
+                                "发行方",
+                                "语言",
+                                "碟号",
+                                "总碟数",
+                                "总曲数",
+                                "BPM",
+                                "指挥",
+                                "ISRC",
+                                "发行日期",
+                            ]
+                            .map(|name| cx.new(|cx| InputState::new(window, cx).placeholder(name))),
                             downloads: Vec::new(),
+                            download_manager: Arc::new(
+                                download::DownloadManager::new(3).expect("download client"),
+                            ),
+                            selected_search: None,
+                            scrollers: Default::default(),
+                            previews: HashMap::new(),
+                            search_busy: false,
+                            search_generation: 0,
+                            search_query: String::new(),
+                            selection_anchor: None,
+                            match_picker_open: false,
+                            cover_viewer: false,
+                            cover_zoom: 1.,
+                            cover_scroll: gpui::ScrollHandle::new(),
+                            thumbnail_cache: Default::default(),
+                            thumbnail_dimensions: Default::default(),
+                            thumbnail_loading: Default::default(),
+                            selected_paths: Default::default(),
+                            library_filter: cx.new(|cx| {
+                                InputState::new(window, cx).placeholder("筛选标题、歌手或文件名")
+                            }),
+                            library_busy: false,
+                            folder_dialog_open: false,
+                            directory_watch: Default::default(),
+                            library_scanner: Arc::new(std::sync::Mutex::new(
+                                watcher::Scanner::default(),
+                            )),
+                            matching_busy: false,
+                            candidate_searching: false,
+                            candidate_generation: 0,
+                            match_cancel: Arc::new(AtomicBool::new(false)),
+                            match_candidates: Vec::new(),
+                            candidate_path: None,
+                            match_query: cx.new(|cx| {
+                                InputState::new(window, cx).placeholder("歌名 歌手，修改后重新查找")
+                            }),
+                            editor_open: false,
+                            editor_matching: false,
+                            match_scope: workspace::MatchScope::Configured,
+                            chosen_candidate: None,
+                            field_sources: std::array::from_fn(|_| None),
+                            draft_matched_values: std::array::from_fn(|_| None),
+                            draft_force_fields: [false; 22],
+                            draft_cover: None,
+                            draft_original_cover: None,
+                            draft_cover_dimensions: None,
+                            draft_cover_image: None,
+                            library_batch: false,
+                            library_collapsed_folders: Default::default(),
+                            library_menu: None,
+                            workspace_width: 800.,
+                            workspace_height: 712.,
+                            sidebar_drag: false,
+                            sidebar_actual_width: 240.,
+                            compact_layout: false,
+                            show_candidates: true,
+                            lyric_structure_inputs: std::array::from_fn(|i| {
+                                cx.new(|cx| {
+                                    InputState::new(window, cx).placeholder(ttml_editor::LABELS[i])
+                                })
+                            }),
+                            lyric_structure_node: 0,
+                            lyric_calibration: Default::default(),
+                            lyric_mode: lyrics::Mode::Preview,
+                            lyric_editor_open: false,
+                            _input_subscriptions: Vec::new(),
+                            lyric_document: Default::default(),
+                            lyric_line: 0,
+                            lyric_text: cx
+                                .new(|cx| InputState::new(window, cx).placeholder("当前句歌词")),
+                            lyric_time: cx
+                                .new(|cx| InputState::new(window, cx).placeholder("00:00.000")),
+                            lyric_end: cx
+                                .new(|cx| InputState::new(window, cx).placeholder("句末时间")),
+                            lyric_translation: cx
+                                .new(|cx| InputState::new(window, cx).placeholder("翻译")),
+                            lyric_romanization: cx
+                                .new(|cx| InputState::new(window, cx).placeholder("音译 / 罗马音")),
+                            lyric_voice: cx.new(|cx| {
+                                InputState::new(window, cx).placeholder("声部，例如 v1 / v2")
+                            }),
+                            lyric_word_start: cx
+                                .new(|cx| InputState::new(window, cx).placeholder("词首时间")),
+                            lyric_word_end: cx
+                                .new(|cx| InputState::new(window, cx).placeholder("词末时间")),
+                            lyric_word_text: cx
+                                .new(|cx| InputState::new(window, cx).placeholder("当前词")),
+                            lyric_offset: cx.new(|cx| {
+                                let mut state = InputState::new(window, cx).placeholder("毫秒");
+                                state.set_value("100", window, cx);
+                                state
+                            }),
+                            lyric_word: 0,
+                            lyric_selection: Default::default(),
+                            lyric_output: lyrics::Output::Ttml,
+                            lyric_speed: 1.,
+                            lyric_latency: settings.lyric_input_latency_ms,
+                            lyric_word_capture: false,
+                            lyric_converting: false,
+                            lyric_capture_last: None,
+                            lyric_timing_started: None,
+                            lyric_output_intent: None,
+                            lyric_calibration_open: false,
+                            lyric_analysis: None,
+                            lyric_timeline: Default::default(),
+                            lyric_analysis_busy: false,
+                            lyric_analysis_cancel: Arc::new(AtomicBool::new(false)),
+                            lyric_audio_duration: 0,
+                            lyric_converted: false,
+                            lyric_undo: Vec::new(),
+                            lyric_redo: Vec::new(),
+                            playback: None,
+                            watch_attempts: HashMap::new(),
+                            watch_report: String::new(),
+                            background_mode: false,
+                            toast: None,
+                            toast_error: false,
+                            toast_started: std::time::Instant::now(),
+                            toast_generation: 0,
+                            settings_status: String::new(),
                             status: String::new(),
                             settings,
                             dark_mode,
@@ -936,8 +776,142 @@ fn main() {
                     });
                     view.update(cx, |this, cx| {
                         this.sync_appearance(window, cx);
+                        let query_subscription =
+                            cx.subscribe(&this.search_input, |this, _, event, cx| {
+                                if matches!(
+                                    event,
+                                    gpui_component::input::InputEvent::PressEnter { .. }
+                                ) && !this.search_busy
+                                {
+                                    this.search(cx);
+                                }
+                            });
+                        let filter_subscription = cx.subscribe(
+                            &this.library_filter,
+                            |_, _, _: &gpui_component::input::InputEvent, cx| cx.notify(),
+                        );
+                        this._input_subscriptions = vec![query_subscription, filter_subscription];
+                        for input in [
+                            this.title_input.clone(),
+                            this.artist_input.clone(),
+                            this.album_input.clone(),
+                            this.lyrics_input.clone(),
+                            this.lyric_text.clone(),
+                            this.lyric_time.clone(),
+                            this.lyric_end.clone(),
+                            this.lyric_word_start.clone(),
+                            this.lyric_word_end.clone(),
+                            this.lyric_word_text.clone(),
+                            this.lyric_translation.clone(),
+                            this.lyric_romanization.clone(),
+                            this.lyric_voice.clone(),
+                        ]
+                        .into_iter()
+                        .chain(this.extra_tag_inputs.clone())
+                        {
+                            this._input_subscriptions.push(cx.subscribe(
+                                &input,
+                                |_, _, _: &gpui_component::input::InputEvent, cx| cx.notify(),
+                            ));
+                        }
+                        this._input_subscriptions.push(cx.subscribe(
+                            &this.match_query,
+                            |this, _, event, cx| {
+                                if matches!(
+                                    event,
+                                    gpui_component::input::InputEvent::PressEnter { .. }
+                                ) {
+                                    this.find_candidates(cx);
+                                }
+                            },
+                        ));
                         this.focus_handle.focus(window);
+                        #[cfg(debug_assertions)]
+                        this.seed_ui_fixture(window, cx);
                     });
+                    #[cfg(target_os = "windows")]
+                    {
+                        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                        let hwnd = match HasWindowHandle::window_handle(window).map(|h| h.as_raw())
+                        {
+                            Ok(RawWindowHandle::Win32(handle)) => handle.hwnd.get() as usize,
+                            _ => 0,
+                        };
+                        if hwnd != 0 {
+                            match tray::Tray::new() {
+                                Ok((tray, mut events)) => {
+                                    view.update(cx, |this, _| this.tray = Some(tray));
+                                    let weak = view.downgrade();
+                                    cx.spawn(async move |cx| {
+                                        while let Some(event) = events.recv().await {
+                                            if weak
+                                                .update(cx, |this, cx| match event {
+                                                    tray::Event::Show => {
+                                                        this.background_mode = false;
+                                                        tray::set_visible(hwnd, true);
+                                                        cx.notify();
+                                                    }
+                                                    tray::Event::Quit => {
+                                                        this.match_cancel
+                                                            .store(true, Ordering::Relaxed);
+                                                        for item in &this.downloads {
+                                                            item.cancel
+                                                                .store(true, Ordering::Relaxed);
+                                                        }
+                                                        this.tray = None;
+                                                        cx.quit();
+                                                    }
+                                                })
+                                                .is_err()
+                                            {
+                                                break;
+                                            }
+                                        }
+                                    })
+                                    .detach();
+                                }
+                                Err(error) => view.update(cx, |this, _| {
+                                    this.status = format!("托盘初始化失败：{error}")
+                                }),
+                            }
+                            let weak = view.downgrade();
+                            window.on_window_should_close(cx, move |_, cx| {
+                                let hidden = weak
+                                    .update(cx, |this, _| {
+                                        if this.settings.close_to_tray && this.tray.is_some() {
+                                            this.background_mode = true;
+                                            if let Some(playback) = &this.playback {
+                                                playback.sink.pause();
+                                            }
+                                            tray::set_visible(hwnd, false);
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    })
+                                    .unwrap_or(false);
+                                if !hidden {
+                                    cx.quit();
+                                }
+                                !hidden
+                            });
+                        }
+                    }
+                    #[cfg(debug_assertions)]
+                    if std::env::var_os("MUSICDESK_TEST_PICKER").is_some() {
+                        let handle = window.window_handle();
+                        let view = view.clone();
+                        cx.spawn(async move |cx| {
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_secs(2))
+                                .await;
+                            let _ = handle.update(cx, |_, window, cx| {
+                                view.update(cx, |this, cx| this.import_library(window, cx))
+                            });
+                        })
+                        .detach();
+                    }
+                    view.update(cx, |this, cx| this.start_library_watch(cx));
                     cx.new(|cx| gpui_component::Root::new(view.into(), window, cx))
                 },
             )

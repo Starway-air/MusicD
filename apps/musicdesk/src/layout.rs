@@ -8,7 +8,7 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 
-actions!(musicdesk, [ToggleSidebar, CloseSettings]);
+actions!(musicdesk, [ToggleSidebar, CloseSettings, SelectLibraryAll]);
 
 impl Render for MusicDesk {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -16,12 +16,23 @@ impl Render for MusicDesk {
         let muted = theme_color(0x85878c, 0x929599);
         let ink = theme_color(0x25272b, 0xf1f2f3);
         let accent = theme_color(0x3a85f7, 0x80aef9);
+        let width = f32::from(window.bounds().size.width);
+        let sidebar_width = if self.settings.sidebar_open {
+            crate::settings::sidebar_width(self.settings.sidebar_width, width)
+        } else {
+            0.
+        };
+        self.sidebar_actual_width = sidebar_width;
+        self.workspace_width = width - sidebar_width;
+        self.workspace_height = f32::from(window.bounds().size.height) - ui::HEADER_H;
+        self.compact_layout = self.workspace_width < 760.;
         let main = match self.page {
             Page::Search => self
                 .render_search(cx, muted, ink, accent)
                 .into_any_element(),
-            Page::Queue => self.render_queue(muted, ink).into_any_element(),
+            Page::Queue => self.render_queue(cx, muted, ink).into_any_element(),
             Page::Library => self.render_library(cx, muted, ink).into_any_element(),
+            Page::Workbench => self.render_workbench(cx).into_any_element(),
             Page::Settings => self.render_preferences(cx).into_any_element(),
         };
         div()
@@ -40,12 +51,105 @@ impl Render for MusicDesk {
             } else {
                 theme_rgba(0xedeef0ff, 0x252629ff)
             })
+            .on_key_up(cx.listener(|this, event: &KeyUpEvent, window, cx| {
+                if this.lyric_editor_open
+                    && this.lyric_calibration_open
+                    && matches!(event.keystroke.key.as_str(), "space" | "g")
+                {
+                    this.lyric_calibration.release();
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+                if event.keystroke.key == "f8" {
+                    this.finish_lyric_capture(window, cx);
+                }
+            }))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                this.lyric_timeline_move(event, cx)
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.lyric_timeline_release(window, cx);
+                    if this.lyric_calibration_open {
+                        this.lyric_calibration.release();
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| this.lyric_timeline_release(window, cx)),
+            )
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                this.lyric_key(event, window, cx);
+                this.library_menu_key(event, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SelectLibraryAll, window, cx| {
+                this.select_all_library(window, cx)
+            }))
+            .on_action(cx.listener(
+                |this, action: &crate::library_workspace::LibraryCommand, window, cx| {
+                    this.library_command(action, window, cx)
+                },
+            ))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(cx.listener(|this, _: &CloseSettings, _, cx| {
-                if this.page == Page::Settings {
+                if this.cover_viewer {
+                    this.cover_viewer = false;
+                    cx.notify();
+                } else if this.lyric_calibration_open {
+                    this.close_lyric_calibration(cx);
+                } else if this.lyric_output_intent.take().is_some() || this.cancel_timeline_drag() {
+                    cx.notify();
+                } else if this.library_menu.is_some() {
+                    this.library_menu = None;
+                    cx.notify();
+                } else if this.sidebar_drag {
+                    this.sidebar_drag = false;
+                    this.persist_preferences(cx);
+                } else if this.page == Page::Settings
+                    && this.settings_page.parent() != this.settings_page
+                {
+                    this.navigate_settings(this.settings_page.parent(), cx);
+                } else if this.match_picker_open {
+                    this.match_picker_open = false;
+                    cx.notify();
+                } else if this.page == Page::Library
+                    && !this.editor_open
+                    && !this.lyric_editor_open
+                    && !this.matching_busy
+                {
+                    this.library_batch = false;
+                    this.selected_paths.clear();
+                    cx.notify();
+                } else if this.page == Page::Workbench && !this.workbench_selected_assets.is_empty()
+                {
+                    this.workbench_selected_assets.clear();
+                    this.workbench_selection_anchor = None;
+                    cx.notify();
+                } else if this.page == Page::Settings {
                     this.close_settings(cx);
                 }
             }))
+            .on_action(cx.listener(
+                |this, event: &crate::workbench::WorkbenchAddAction, _, cx| {
+                    this.workbench_add_selected_action(event.index, cx)
+                },
+            ))
+            .on_action(
+                cx.listener(|this, event: &crate::workspace::LibraryOrdering, _, cx| {
+                    match event.index {
+                        0..=6 => {
+                            this.settings.library_sort =
+                                crate::settings::LibrarySort::ALL[event.index].0
+                        }
+                        7 => this.settings.library_sort_descending = false,
+                        8 => this.settings.library_sort_descending = true,
+                        _ => {}
+                    }
+                    this.persist_preferences(cx);
+                }),
+            )
             .when(self.settings.sidebar_open, |d| {
                 d.child(self.workspace_sidebar(cx))
             })
@@ -69,12 +173,95 @@ impl Render for MusicDesk {
                             .child(main),
                     ),
             )
+            .children(ui::layout_probe("window"))
             // Same top edge as the page and sidebar, without an additional title bar.
             .children(ui::window_controls(window))
+            .when(self.settings.sidebar_open, |d| {
+                d.child(self.sidebar_resize_handle(sidebar_width, cx))
+            })
+            .when(self.sidebar_drag, |d| {
+                d.child(self.sidebar_resize_overlay(cx))
+            })
+            .children(self.render_library_menu(cx))
+            .children(self.toast.as_ref().and_then(|text| {
+                ui::toast(
+                    text.clone().into(),
+                    self.toast_error,
+                    self.toast_started,
+                    window,
+                )
+            }))
     }
 }
 
 impl MusicDesk {
+    fn sidebar_resize_handle(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("sidebar-resize")
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(px(width - 4.))
+            .w(px(8.))
+            .cursor(CursorStyle::ResizeLeftRight)
+            .group("sidebar-resize")
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(3.))
+                    .w(px(2.))
+                    .group_hover("sidebar-resize", |s| {
+                        s.bg(theme_rgba(0x3a85f766, 0x80aef966))
+                    }),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.sidebar_drag = true;
+                    cx.notify();
+                }),
+            )
+    }
+    fn sidebar_resize_overlay(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        deferred(
+            div()
+                .id("sidebar-resize-overlay")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .cursor(CursorStyle::ResizeLeftRight)
+                .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                    if event.pressed_button != Some(MouseButton::Left) {
+                        this.sidebar_drag = false;
+                        this.persist_preferences(cx);
+                        return;
+                    }
+                    this.settings.sidebar_width = crate::settings::sidebar_width(
+                        f32::from(event.position.x),
+                        f32::from(window.bounds().size.width),
+                    );
+                    cx.notify();
+                }))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.sidebar_drag = false;
+                        this.persist_preferences(cx);
+                    }),
+                )
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.sidebar_drag = false;
+                        this.persist_preferences(cx);
+                    }),
+                ),
+        )
+        .with_priority(4)
+    }
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.settings.sidebar_open = !self.settings.sidebar_open;
         if let Err(error) = crate::settings::save_settings(&self.settings) {
@@ -105,14 +292,16 @@ impl MusicDesk {
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
             )
-            .child(
-                ui::icon_button("go-home", "home", "返回音乐搜索").on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.page = Page::Search;
-                        cx.notify();
-                    },
-                )),
-            )
+            .when(!open, |d| {
+                d.child(
+                    ui::icon_button("go-home", "home", "返回音乐搜索").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.page = Page::Search;
+                            cx.notify();
+                        },
+                    )),
+                )
+            })
     }
 
     fn page_header(&self, cx: &mut Context<Self>) -> Div {
@@ -137,6 +326,7 @@ impl MusicDesk {
                             Page::Search => "音乐搜索",
                             Page::Queue => "下载队列",
                             Page::Library => "本地曲库",
+                            Page::Workbench => "工作台",
                             Page::Settings => "设置",
                         }),
                 )
@@ -165,7 +355,7 @@ impl MusicDesk {
     fn workspace_sidebar(&self, cx: &mut Context<Self>) -> Div {
         let settings = self.page == Page::Settings;
         let sidebar = div()
-            .w(px(ui::SIDEBAR_W))
+            .w(px(self.sidebar_actual_width))
             .flex_none()
             .h_full()
             .flex()
@@ -204,29 +394,20 @@ impl MusicDesk {
                                 page.title(),
                                 page.icon(),
                                 page.title(),
-                                self.settings_page == page,
+                                self.settings_page.parent() == page,
                             )
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
-                                    this.settings_page = page;
-                                    cx.notify();
+                                    this.navigate_settings(page, cx);
                                 },
                             ))
                         }))
                     })
                     .when(!settings, |d| {
                         d.child(
-                            ui::nav_item("sidebar-home", "home", "MusicDesk", false).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.page = Page::Search;
-                                    cx.notify();
-                                }),
-                            ),
-                        )
-                        .child(
                             div()
-                                .h(px(44.))
-                                .pt(px(10.))
+                                .h(px(34.))
+                                .pt(px(6.))
                                 .px(px(10.))
                                 .flex()
                                 .items_center()
@@ -240,20 +421,31 @@ impl MusicDesk {
                                 (Page::Search, "search", "音乐搜索"),
                                 (Page::Queue, "download", "下载队列"),
                                 (Page::Library, "library", "本地曲库"),
+                                (Page::Workbench, "blocks", "工作台"),
                             ]
                             .into_iter()
                             .map(|(page, icon, label)| {
                                 ui::nav_item(label, icon, label, self.page == page)
-                                    .when(page == Page::Queue && !self.downloads.is_empty(), |d| {
-                                        d.child(div().flex_1()).child(
-                                            div()
-                                                .mr(px(6.))
-                                                .text_size(px(11.))
-                                                .text_color(theme_color(0x85878c, 0x929599))
-                                                .child(self.downloads.len().to_string()),
-                                        )
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                    .when(
+                                        page == Page::Queue
+                                            && crate::download::active_count(&self.downloads) > 0,
+                                        |d| {
+                                            d.child(div().flex_1()).child(
+                                                div()
+                                                    .mr(px(6.))
+                                                    .text_size(px(11.))
+                                                    .text_color(theme_color(0x85878c, 0x929599))
+                                                    .child(
+                                                        crate::download::active_count(
+                                                            &self.downloads,
+                                                        )
+                                                        .to_string(),
+                                                    ),
+                                            )
+                                        },
+                                    )
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.focus_handle.focus(window);
                                         this.page = page;
                                         cx.notify();
                                     }))
