@@ -19,6 +19,12 @@ pub const LABELS: [&str; 9] = [
 #[derive(Clone, Debug)]
 pub struct Entry {
     pub id: usize,
+    /// Content-derived identity: survives moves and follows the node across a
+    /// reparse; falls back to `path` when the node's own text/time changed.
+    pub key: String,
+    /// Structural position (element-child indices from the body) used as the
+    /// secondary identity when `key` changed because the node itself was edited.
+    pub path: String,
     pub depth: usize,
     pub kind: String,
     pub text: String,
@@ -51,8 +57,46 @@ fn text(n: Node<'_, '_>) -> String {
         .filter_map(|x| x.text())
         .collect()
 }
+fn node_path(n: Node<'_, '_>) -> String {
+    let mut parts = Vec::new();
+    let mut current = Some(n);
+    while let Some(node) = current {
+        if node.has_tag_name("body") {
+            break;
+        }
+        let mut index = 0;
+        let mut sibling = node.prev_sibling();
+        while let Some(previous) = sibling {
+            if previous.is_element() {
+                index += 1;
+            }
+            sibling = previous.prev_sibling();
+        }
+        parts.push(index);
+        current = node.parent_element();
+    }
+    parts.reverse();
+    parts
+        .iter()
+        .map(|index| index.to_string())
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+/// Appends a suffix when several nodes share the same kind/time/text.
+fn unique_key(base: String, seen: &mut std::collections::HashMap<String, usize>) -> String {
+    let count = seen.entry(base.clone()).or_insert(0);
+    *count += 1;
+    if *count == 1 {
+        base
+    } else {
+        format!("{base}#{count}")
+    }
+}
+
 pub fn entries(source: &str) -> Result<Vec<Entry>> {
     let d = Document::parse(source)?;
+    let mut seen = std::collections::HashMap::new();
     Ok(nodes(&d)
         .into_iter()
         .enumerate()
@@ -61,8 +105,20 @@ pub fn entries(source: &str) -> Result<Vec<Entry>> {
             let editable_text = n.has_tag_name("span") && !n.children().any(|c| c.is_element());
             let base = n.descendants().find(|x| role(*x, "base"));
             let reading = n.descendants().find(|x| role(*x, "text"));
+            let kind = n.tag_name().name().to_string();
+            let key = unique_key(
+                format!(
+                    "{kind}|{}|{}|{}",
+                    attribute(n, "begin"),
+                    attribute(n, "end"),
+                    text(n).chars().take(40).collect::<String>()
+                ),
+                &mut seen,
+            );
             Entry {
                 id,
+                key,
+                path: node_path(n),
                 depth: n
                     .ancestors()
                     .filter(|a| matches!(a.tag_name().name(), "div" | "p" | "span"))
@@ -479,6 +535,43 @@ mod tests {
         let clear = action(&edited, ruby.id, Action::RemoveRuby).unwrap();
         assert!(!clear.contains("ruby=\"container\""));
         assert!(clear.contains(">Hello</span>"));
+    }
+    #[test]
+    fn node_identity_follows_a_moved_node_and_keeps_a_path_for_edits() {
+        let source = r#"<tt xmlns="http://www.w3.org/ns/ttml"><body><div><p begin="1s" end="2s">甲</p><p begin="3s" end="4s">乙</p></div></body></tt>"#;
+        let before = entries(source).unwrap();
+        let second = before.iter().find(|entry| entry.text == "乙").unwrap();
+        let moved = action(source, second.id, Action::Previous).unwrap();
+        let after = entries(&moved).unwrap();
+        let followed = after
+            .iter()
+            .find(|entry| entry.key == second.key)
+            .expect("the moved node keeps its identity");
+        assert_eq!(followed.text, "乙");
+        assert_ne!(followed.path, second.path, "the structural path changed");
+
+        let edited = apply(
+            source,
+            second.id,
+            &[
+                "5s".into(),
+                "6s".into(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+                "乙".into(),
+                String::new(),
+                String::new(),
+            ],
+        )
+        .unwrap();
+        let after_edit = entries(&edited).unwrap();
+        let same_path = after_edit
+            .iter()
+            .find(|entry| entry.path == second.path)
+            .expect("a time edit keeps the structural path");
+        assert_eq!(same_path.text, "乙");
     }
     #[test]
     fn invalid_time_and_group_operations_do_not_produce_invalid_xml() {

@@ -31,6 +31,33 @@ impl MusicDesk {
         }
         cx.notify();
     }
+    /// Restores the structure selection after a reparse using the node identity
+    /// captured before the edit: exact key first, structural path second.
+    fn lyric_structure_reselect(
+        &mut self,
+        anchor: Option<(String, String)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let source = self.lyric_document.render(lyrics::Output::Ttml);
+        let Ok(entries) = ttml_editor::entries(&source) else {
+            return;
+        };
+        let index = anchor
+            .as_ref()
+            .and_then(|(key, path)| {
+                entries
+                    .iter()
+                    .find(|entry| entry.key == *key)
+                    .or_else(|| entries.iter().find(|entry| entry.path == *path))
+                    .map(|entry| entry.id)
+            })
+            .unwrap_or_else(|| {
+                self.lyric_structure_node
+                    .min(entries.len().saturating_sub(1))
+            });
+        self.lyric_structure_select(index, window, cx);
+    }
     pub(crate) fn flush_lyric_structure(
         &mut self,
         window: &mut Window,
@@ -46,10 +73,16 @@ impl MusicDesk {
         {
             return true;
         }
+        let anchor = ttml_editor::entries(&source).ok().and_then(|entries| {
+            entries
+                .get(self.lyric_structure_node)
+                .map(|entry| (entry.key.clone(), entry.path.clone()))
+        });
         match ttml_editor::apply(&source, self.lyric_structure_node, &fields) {
             Ok(text) => {
                 self.lyric_document = lyrics::Document::parse(&text);
                 self.replace_lyric_source(text, window, cx);
+                self.lyric_structure_reselect(anchor, window, cx);
                 self.status = "分组与注音草稿已更新".into();
                 cx.notify();
                 true
@@ -71,11 +104,16 @@ impl MusicDesk {
             return;
         }
         let source = self.lyric_document.render(lyrics::Output::Ttml);
+        let anchor = ttml_editor::entries(&source).ok().and_then(|entries| {
+            entries
+                .get(self.lyric_structure_node)
+                .map(|entry| (entry.key.clone(), entry.path.clone()))
+        });
         match ttml_editor::action(&source, self.lyric_structure_node, action) {
             Ok(text) => {
                 self.lyric_document = lyrics::Document::parse(&text);
                 self.replace_lyric_source(text, window, cx);
-                self.lyric_structure_select(self.lyric_structure_node, window, cx);
+                self.lyric_structure_reselect(anchor, window, cx);
                 self.status = "结构草稿已更新，可撤销后重做".into();
             }
             Err(e) => self.status = e.to_string(),
