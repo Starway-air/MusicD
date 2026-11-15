@@ -42,7 +42,7 @@
 
 截图来自隔离测试数据目录（`MUSICDESK_TEST_DATA_DIR` + `MUSICDESK_TEST_PAGE`），不访问真实音乐目录或在线来源。布局探针与截图都只能证明所渲染的几何和外观，不代替真实鼠标操作、真实用户目录或第三方服务验证。
 
-隔离 Windows Release 产物（本轮 UI 改动之后构建）：`target/release/musicdesk.exe`，42,418,176 bytes，SHA256 `48771022B0DAD58755557D56813A3BB7CC58B20D5B0B9A4476171FCECDB5844B`。此前记录的 `target/workbench-redesign-release/release/musicdesk.exe`（SHA256 `8EC0F7B5…0807`）早于本轮界面改动，只作为旧基线保留。产物位于 Git 忽略目录，不随仓库克隆或提交传递。Release 构建不含 debug fixture，因此截图与隔离数据验收都用 debug 构建；Release 只验证了构建成功与启动后空状态渲染。
+隔离 Windows Release 产物（本轮 UI 改动之后构建）：`target/release/musicdesk.exe`，42,417,664 bytes，SHA256 `4750B4AA64DCD828C62B752B063D59A0EB7AB3361409886A1F3FE9200A504284`。此前记录的 `target/workbench-redesign-release/release/musicdesk.exe`（SHA256 `8EC0F7B5…0807`）早于本轮界面改动，只作为旧基线保留。产物位于 Git 忽略目录，不随仓库克隆或提交传递。Release 构建不含 debug fixture，因此截图与隔离数据验收都用 debug 构建；Release 只验证了构建成功与启动后空状态渲染。
 
 `AGENTS.md`、`README.md` 与 `docs/*.md` 仍有未提交修改（上一轮文档清理 + 本轮 UI 说明）；应用源码 8 个文件与 3 个新增 SVG 图标同样未提交。
 
@@ -53,3 +53,22 @@
 3. 补足真实 UI 验收：流程列表滚动至末项、整行拖动命中、动作顺序保存、预览长路径、动作编辑/恢复，以及 TTML 文字垂直视觉位置。
 4. 视觉层后续改动请继续走 `ui::tokens` / `ui::metrics` 和共享页面组件，不要在页面里新增十六进制颜色或另一套控件高度；新增图标必须同时加入 `assets/icons/` 与 `ui.rs` 的嵌入清单。
 5. 有代码修改时按 `AGENTS.md` 更新本页、运行与改动相称的检查，并明确本机和 CI 分别验证了什么。
+
+## P0–P2 收尾状态（2026-11-15）
+
+| 计划项 | 状态 | 提交 |
+| --- | --- | --- |
+| P0.1 浮层栈 | 完成 | `3ed0cef`、`d116e4a` |
+| P0.2 `ui::list_viewport` | 完成（候选列表保留组件滚动条） | `0446b8d`、`ffdc054` |
+| P0.3 `TaskScope` | 完成（批量匹配仍用独立 cancel） | `96e9240` |
+| P1.1 来源注册表 | 完成（下载 3 + 标签/歌词 11） | `37c71ad`、`9463760` |
+| P1.2 曲库 SQLite 索引 | 完成（标签缓存；分页/FTS 未做） | `0df4f15` |
+| P2.1 歌词 AST | **部分**：撤销改区间日志、行/词稳定 ID；结构化 AST 与 TTML 节点身份未做 | `e7284d2`、`b30c7fb`、`384017b` |
+| P2.2 动作执行器注册表 | 完成 | `b8d3436` |
+
+未完成项（需单独排期，不应视作已交付）：
+1. 结构化歌词 AST：编辑不再全量重解析、`Op::Line{…}` 结构化撤销；
+2. TTML 节点稳定身份：目前仍按原文区间补丁；
+3. 曲库列表分页查询与 FTS 搜索；
+4. 设置-插件页没有 `settings-control:*` 对齐探针；
+5. 端到端交互验收（真实鼠标拖拽、连按 Escape 关闭多层）仍是几何/单测证据，未做真实设备验收。
