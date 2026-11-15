@@ -20,7 +20,6 @@ pub enum SettingsPage {
     Plugins,
     PluginDetails,
     PluginGroup,
-    LibraryFolders,
 }
 
 impl SettingsPage {
@@ -39,7 +38,6 @@ impl SettingsPage {
             Self::LyricSources | Self::TagSources | Self::CoverSources => Self::Tags,
             Self::DownloadSources => Self::Sources,
             Self::PluginDetails | Self::PluginGroup => Self::Plugins,
-            Self::LibraryFolders => Self::General,
             other => other,
         }
     }
@@ -58,7 +56,6 @@ impl SettingsPage {
             Self::Plugins => "插件",
             Self::PluginDetails => "插件设置",
             Self::PluginGroup => "导入包设置",
-            Self::LibraryFolders => "音乐文件夹",
         }
     }
 
@@ -74,7 +71,6 @@ impl SettingsPage {
                 "plug"
             }
             Self::Plugins | Self::PluginDetails | Self::PluginGroup => "blocks",
-            Self::LibraryFolders => "folder-open",
         }
     }
 }
@@ -215,7 +211,6 @@ impl MusicDesk {
             SettingsPage::Plugins => self.render_plugin_preferences(cx),
             SettingsPage::PluginDetails => self.render_plugin_details(cx),
             SettingsPage::PluginGroup => self.render_plugin_group(cx),
-            SettingsPage::LibraryFolders => self.library_folder_preferences(cx),
         };
         div()
             .id("settings-content")
@@ -402,15 +397,6 @@ impl MusicDesk {
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.navigate_settings(SettingsPage::Sources, cx);
-                    }))
-                    .into_any_element(),
-                    ui::navigation_row(
-                        "general-library-folders",
-                        "音乐文件夹",
-                        Some(format!("{} 个文件夹", self.settings.library_folders.len())),
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.navigate_settings(SettingsPage::LibraryFolders, cx);
                     }))
                     .into_any_element(),
                 ],
@@ -1002,7 +988,7 @@ impl MusicDesk {
             })
     }
 
-    fn library_folder_preferences(&self, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn library_folder_preferences(&self, cx: &mut Context<Self>) -> Div {
         let mut rows: Vec<AnyElement> = Vec::new();
         for (index, folder) in self.settings.library_folders.iter().enumerate() {
             let folder_name = folder
@@ -1086,7 +1072,7 @@ impl MusicDesk {
             .gap_3()
             .child(ui::group(Some("目录"), rows))
             .child(
-                ui::button("add-library-folder", "添加文件夹")
+                ui::button("add-library-folder", "添加音乐文件夹")
                     .on_click(cx.listener(|this, _, window, cx| this.import_library(window, cx))),
             )
     }

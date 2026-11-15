@@ -115,12 +115,29 @@ struct MusicDesk {
     workbench_selected_step: Option<String>,
     workbench_selected_assets: std::collections::HashSet<std::path::PathBuf>,
     workbench_selection_anchor: Option<std::path::PathBuf>,
-    workbench_sort_by_format: bool,
+    workbench_asset_sort: workbench::WorkbenchAssetSort,
+    workbench_asset_sort_descending: bool,
+    workbench_asset_metadata: HashMap<std::path::PathBuf, (u64, u64)>,
+    workbench_metadata_loading: bool,
+    workbench_metadata_refresh_pending: bool,
     workbench_collapsed_groups: std::collections::HashSet<String>,
     workbench_editor_open: bool,
+    workbench_action_editor_open: bool,
+    workbench_pending_action_import: Option<workbench::CustomAction>,
+    workbench_pending_flow_import: Option<workbench::WorkflowBundle>,
+    workbench_action_selected_id: Option<String>,
+    workbench_action_target: workbench::ActionTarget,
+    workbench_action_name_input: Entity<InputState>,
+    workbench_action_input_rows: Vec<workbench::ActionInputEditor>,
     workbench_name_input: Entity<InputState>,
     workbench_parallelism_input: Entity<InputState>,
     workbench_parameter_input: Entity<InputState>,
+    workbench_parameter_inputs: HashMap<String, Entity<InputState>>,
+    workbench_action_manifest_input: Entity<InputState>,
+    workbench_action_code_input: Entity<InputState>,
+    workbench_action_sample_input: Entity<InputState>,
+    workbench_action_test_result: String,
+    workbench_action_test_busy: bool,
     workbench_preview: Vec<workbench::PreviewRow>,
     workbench_busy: bool,
     workbench_running_actions: HashMap<
@@ -153,6 +170,7 @@ struct MusicDesk {
     selected_paths: std::collections::HashSet<std::path::PathBuf>,
     library_filter: Entity<InputState>,
     library_busy: bool,
+    library_folders_dialog_open: bool,
     folder_dialog_open: bool,
     directory_watch: HashMap<std::path::PathBuf, watcher::DirectoryWatch>,
     library_scanner: Arc<std::sync::Mutex<watcher::Scanner>>,
@@ -409,6 +427,15 @@ fn default_quality(song: &Song) -> &'static str {
 }
 
 fn main() {
+    #[cfg(debug_assertions)]
+    if std::env::args().nth(1).as_deref() == Some("--musicdesk-workbench-action-sample-probe") {
+        let _ = workbench::action_sample_probe_main();
+        return;
+    }
+    if std::env::args().any(|arg| arg == "--musicdesk-workbench-action-host") {
+        let _ = workbench::action_worker_main();
+        return;
+    }
     if std::env::args().any(|arg| arg == "--musicdesk-plugin-host") {
         let _ = plugins::host_main();
         return;
@@ -609,15 +636,48 @@ fn main() {
                             workbench_selected_step: None,
                             workbench_selected_assets: Default::default(),
                             workbench_selection_anchor: None,
-                            workbench_sort_by_format: false,
+                            workbench_asset_sort: workbench::WorkbenchAssetSort::Path,
+                            workbench_asset_sort_descending: false,
+                            workbench_asset_metadata: HashMap::new(),
+                            workbench_metadata_loading: false,
+                            workbench_metadata_refresh_pending: false,
                             workbench_collapsed_groups: Default::default(),
                             workbench_editor_open: false,
+                            workbench_action_editor_open: false,
+                            workbench_pending_action_import: None,
+                            workbench_pending_flow_import: None,
+                            workbench_action_selected_id: None,
+                            workbench_action_target: workbench::ActionTarget::AudioFile,
+                            workbench_action_name_input: cx
+                                .new(|cx| InputState::new(window, cx).placeholder("动作名称")),
+                            workbench_action_input_rows: Vec::new(),
                             workbench_name_input: cx
                                 .new(|cx| InputState::new(window, cx).placeholder("流程名称")),
                             workbench_parallelism_input: cx
                                 .new(|cx| InputState::new(window, cx).placeholder("并行度")),
-                            workbench_parameter_input: cx
-                                .new(|cx| InputState::new(window, cx).placeholder("参数")),
+                            workbench_parameter_input: cx.new(|cx| {
+                                InputState::new(window, cx)
+                                    .code_editor("json")
+                                    .placeholder("步骤参数 JSON")
+                            }),
+                            workbench_parameter_inputs: HashMap::new(),
+                            workbench_action_manifest_input: cx.new(|cx| {
+                                InputState::new(window, cx)
+                                    .code_editor("json")
+                                    .placeholder("动作定义 JSON")
+                            }),
+                            workbench_action_code_input: cx.new(|cx| {
+                                InputState::new(window, cx)
+                                    .code_editor("javascript")
+                                    .placeholder("动作源码")
+                            }),
+                            workbench_action_sample_input: cx.new(|cx| {
+                                InputState::new(window, cx)
+                                    .code_editor("json")
+                                    .placeholder("样例输入 JSON")
+                            }),
+                            workbench_action_test_result: String::new(),
+                            workbench_action_test_busy: false,
                             workbench_preview: Vec::new(),
                             workbench_busy: false,
                             workbench_running_actions: Default::default(),
@@ -667,6 +727,7 @@ fn main() {
                                 InputState::new(window, cx).placeholder("筛选标题、歌手或文件名")
                             }),
                             library_busy: false,
+                            library_folders_dialog_open: false,
                             folder_dialog_open: false,
                             directory_watch: Default::default(),
                             library_scanner: Arc::new(std::sync::Mutex::new(

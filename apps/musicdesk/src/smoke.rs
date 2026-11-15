@@ -100,10 +100,22 @@ impl MusicDesk {
         }
         self.selected_search = Some(0);
         match std::env::var("MUSICDESK_TEST_PAGE").as_deref() {
-            Ok("workbench" | "workbench-editor") => {
+            Ok(
+                "workbench"
+                | "workbench-editor"
+                | "workbench-actions"
+                | "workbench-action-review"
+                | "workbench-flow-review"
+                | "workbench-controls"
+                | "workbench-scroll",
+            ) => {
                 self.page = Page::Workbench;
                 self.workbench_editor_open =
                     std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("workbench-editor");
+                self.workbench_action_editor_open = matches!(
+                    std::env::var("MUSICDESK_TEST_PAGE").as_deref(),
+                    Ok("workbench-actions" | "workbench-action-review")
+                );
                 self.workbench_state.folders = self
                     .library_tracks
                     .first()
@@ -148,6 +160,99 @@ impl MusicDesk {
                 self.workbench_selected = Some(flow.id.clone());
                 self.workbench_selected_step = Some(flow.steps[0].id.clone());
                 self.workbench_state.workflows = vec![flow];
+                if std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("workbench-scroll") {
+                    let template = self.workbench_state.workflows[0].clone();
+                    self.workbench_state.workflows = (0..32)
+                        .map(|index| {
+                            let mut flow = template.clone();
+                            flow.id = format!("smoke-flow-{index:02}");
+                            flow.name = format!("示例流程 {index:02}");
+                            flow
+                        })
+                        .collect();
+                }
+                let selected_step = self.workbench_selected_step.clone().unwrap();
+                self.workbench_select_step(&selected_step, window, cx);
+                if matches!(
+                    std::env::var("MUSICDESK_TEST_PAGE").as_deref(),
+                    Ok("workbench-actions" | "workbench-action-review" | "workbench-flow-review")
+                ) {
+                    self.workbench_state.custom_actions = vec![workbench::CustomAction {
+                        id: "smoke.rename".into(),
+                        name: "样例整理动作".into(),
+                        version: "1.0.0".into(),
+                        description: "布局验收用样例定义".into(),
+                        target: workbench::ActionTarget::AudioFile,
+                        license: "MIT".into(),
+                        category: workbench::ActionCategory::ObjectAction,
+                        inputs: vec![
+                            workbench::ActionInput {
+                                id: "suffix".into(),
+                                label: "后缀".into(),
+                                kind: workbench::InputKind::Text,
+                                required: true,
+                                default_value: Some("live".into()),
+                                placeholder: Some("例如：附加到文件名末尾".into()),
+                                choices: Vec::new(),
+                            },
+                            workbench::ActionInput {
+                                id: "mode".into(),
+                                label: "整理方式".into(),
+                                kind: workbench::InputKind::Choice,
+                                required: true,
+                                default_value: Some("copy".into()),
+                                placeholder: None,
+                                choices: vec!["copy".into(), "move".into()],
+                            },
+                        ],
+                        outputs: Vec::new(),
+                        resource_scope: workbench::ResourceScope::PerFile,
+                        concurrency_policy: workbench::ConcurrencyPolicy::SerializeByResource,
+                        idempotent: false,
+                        error_policy: workbench::ErrorPolicy::Stop,
+                        permissions: vec![workbench::ActionPermission::FileRead],
+                        implementation_hash: String::new(),
+                        code: "export async function run(ctx, item, input) { return {}; }".into(),
+                    }];
+                    self.workbench_action_selected_id = Some("smoke.rename".into());
+                    let manifest = workbench::CustomAction {
+                        code: String::new(),
+                        ..self.workbench_state.custom_actions[0].clone()
+                    };
+                    self.workbench_action_manifest_input
+                        .update(cx, |input, cx| {
+                            input.set_value(
+                                serde_json::to_string_pretty(&manifest).unwrap(),
+                                window,
+                                cx,
+                            )
+                        });
+                    self.workbench_action_code_input.update(cx, |input, cx| {
+                        input.set_value(
+                            self.workbench_state.custom_actions[0].code.clone(),
+                            window,
+                            cx,
+                        )
+                    });
+                    self.workbench_select_action("smoke.rename", window, cx);
+                    if std::env::var("MUSICDESK_TEST_PAGE").as_deref()
+                        == Ok("workbench-action-review")
+                    {
+                        let mut update = self.workbench_state.custom_actions[0].clone();
+                        update.version = "1.1.0".into();
+                        update
+                            .permissions
+                            .push(workbench::ActionPermission::Network);
+                        self.workbench_pending_action_import = Some(update);
+                    }
+                }
+                if std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("workbench-flow-review") {
+                    self.workbench_pending_flow_import = Some(workbench::WorkflowBundle {
+                        format_version: 1,
+                        workflows: self.workbench_state.workflows.clone(),
+                        custom_actions: self.workbench_state.custom_actions.clone(),
+                    });
+                }
                 self.workbench_name_input.update(cx, |input, cx| {
                     input.set_value("批量重命名示例", window, cx)
                 });
@@ -191,14 +296,22 @@ impl MusicDesk {
                 | "library-multi"
                 | "library-list"
                 | "library-wide-sidebar"
-                | "library-menu",
+                | "library-menu"
+                | "library-folders-dialog",
             ) => {
                 self.page = Page::Library;
+                self.library_folders_dialog_open =
+                    std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("library-folders-dialog");
                 self.settings.library_grid = std::env::var("MUSICDESK_TEST_PAGE").as_deref()
                     != Ok("library-list")
                     && std::env::var("MUSICDESK_TEST_PAGE").as_deref() != Ok("library-grouped");
                 self.settings.library_group_by_folder =
                     std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("library-grouped");
+                if self.settings.library_group_by_folder {
+                    self.scrollers
+                        .library
+                        .scroll_to_item(3, gpui::ScrollStrategy::Top);
+                }
                 if std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("library-wide-sidebar") {
                     self.settings.sidebar_width = 360.;
                 }

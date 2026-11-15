@@ -119,25 +119,49 @@ impl MusicDesk {
                             .child(
                                 div()
                                     .flex_1()
+                                    .h(px(48.))
                                     .min_w_0()
                                     .flex()
                                     .flex_col()
+                                    .justify_center()
+                                    .children(ui::layout_probe("ttml-tree-row-content"))
                                     .when(e.ruby, |d| {
                                         d.when(e.fields[5] != "after", |d| {
-                                            d.child(label(e.fields[7].clone()).text_size(px(11.)))
+                                            d.child(
+                                                label(e.fields[7].clone())
+                                                    .w_full()
+                                                    .text_center()
+                                                    .text_size(px(11.)),
+                                            )
                                         })
-                                        .child(div().truncate().child(e.fields[6].clone()))
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .truncate()
+                                                .text_center()
+                                                .child(e.fields[6].clone()),
+                                        )
                                         .when(
                                             e.fields[5] == "after",
                                             |d| {
                                                 d.child(
-                                                    label(e.fields[7].clone()).text_size(px(11.)),
+                                                    label(e.fields[7].clone())
+                                                        .w_full()
+                                                        .text_center()
+                                                        .text_size(px(11.)),
                                                 )
                                             },
                                         )
                                     })
                                     .when(!e.ruby, |d| {
-                                        d.child(div().truncate().child(e.text.clone())).child(
+                                        d.child(
+                                            div()
+                                                .w_full()
+                                                .truncate()
+                                                .text_center()
+                                                .child(e.text.clone()),
+                                        )
+                                        .child(
                                             label(
                                                 [
                                                     e.fields[4].as_str(),
@@ -149,11 +173,13 @@ impl MusicDesk {
                                                 .collect::<Vec<_>>()
                                                 .join(" · "),
                                             )
+                                            .w_full()
                                             .truncate(),
                                         )
                                     }),
                             )
                             .child(label(e.fields[0].clone()).w(px(85.)).truncate())
+                            .children(ui::layout_probe("ttml-tree-row"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if this.flush_lyric_structure(window, cx) {
                                     this.lyric_structure_select(index, window, cx);

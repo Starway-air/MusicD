@@ -530,23 +530,23 @@ impl MusicDesk {
         let selected = self.selected_library_path.clone();
         let text = self.lyrics_input.read(cx).value().to_string();
         let format = self.lyric_output;
+        let extension = match format {
+            lyrics::Output::Ttml => "ttml",
+            lyrics::Output::Spl => "spl",
+            lyrics::Output::Enhanced => "elrc",
+            lyrics::Output::Lrc => "lrc",
+        };
+        let default_name = selected
+            .as_deref()
+            .and_then(|path| path.file_stem())
+            .map(|stem| format!("{}.{}", stem.to_string_lossy(), extension))
+            .unwrap_or_else(|| format!("lyrics.{extension}"));
         let runtime = self.runtime.clone();
         cx.spawn_in(window, async move |this, cx| {
             let picked = if import {
                 dialog.pick_file().await
             } else {
-                dialog
-                    .set_file_name(if format == lyrics::Output::Ttml {
-                        "lyrics.ttml"
-                    } else {
-                        match format {
-                            lyrics::Output::Spl => "lyrics.spl",
-                            lyrics::Output::Enhanced => "lyrics.elrc",
-                            _ => "lyrics.lrc",
-                        }
-                    })
-                    .save_file()
-                    .await
+                dialog.set_file_name(default_name).save_file().await
             };
             let result = if let Some(file) = picked {
                 Some(

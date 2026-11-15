@@ -52,9 +52,17 @@ try {
                 'cover-candidates'{@('match-dialog','candidate-list','cover-candidate','tag-footer','save-tag-button')}
                 'library-menu'{@('library-list','library-footer','library-context-menu')}
                 'settings'{@('match-field-grid')}
-                'workbench-editor'{@('workbench-root','workbench-editor-modal','workbench-editor-footer')}
+                'workbench-editor'{@('workbench-root','workbench-editor-modal','workbench-editor-footer','workbench-editor-step-list','workbench-editor-parameter-panel')}
+                'workbench-actions'{@('workbench-root','workbench-action-library','workbench-action-list','workbench-action-editor','workbench-action-scroll')}
+                'workbench-action-review'{@('workbench-root','workbench-action-library','workbench-action-import-review')}
+                'workbench-flow-review'{@('workbench-root','workbench-flow-import-review')}
+                'workbench-controls'{@('workbench-root','workbench-files-header','workbench-flow-header')}
+                'workbench-scroll'{@('workbench-root','workbench-files-panel','workbench-flow-panel','workbench-flow-list','workbench-flow-item','workbench-assets-viewport','workbench-sticky-group')}
+                'library-folders-dialog'{@('library-list','library-folders-dialog','library-folders-panel')}
+                'library-grouped'{@('library-list','library-footer','library-grouped-track','library-sticky-folder-group');break}
                 'library*'{@('library-list','library-footer','library-item')}
                 'lyrics*'{@('lyric-workspace','lyric-scroll','lyric-footer')}
+                'lyrics-structure'{@('lyric-workspace','lyric-scroll','lyric-footer','ttml-tree-row-content')}
                 'workbench*'{@('workbench-root','workbench-files-panel','workbench-flow-panel')}
                 'tags*'{@('tag-draft','tag-footer','save-tag-button')}
                 'draft'{@('tag-draft','tag-footer','save-tag-button')}
@@ -68,10 +76,43 @@ try {
             if($pageName -eq 'workbench-editor'){
                 $dialog=$bounds.'workbench-editor-modal';$footer=$bounds.'workbench-editor-footer'
                 if($footer.y -lt $dialog.y -or ($footer.y+$footer.height) -gt ($dialog.y+$dialog.height+1)){throw 'Workflow editor footer must stay inside the modal'}
+                $stepList=$bounds.'workbench-editor-step-list';$parameterPanel=$bounds.'workbench-editor-parameter-panel'
+                if($null -eq $stepList -or $stepList.height -lt 100){throw 'Workflow editor must keep a bounded, usable step list'}
+                if($null -ne $parameterPanel -and ($parameterPanel.x -lt $dialog.x -or ($parameterPanel.x+$parameterPanel.width) -gt ($dialog.x+$dialog.width+1))){throw 'Selected action parameters must remain inside the workflow editor'}
+            }
+            if($pageName -eq 'workbench-scroll'){
+                $panel=$bounds.'workbench-flow-panel';$list=$bounds.'workbench-flow-list'
+                if($null -eq $list -or $list.height -lt 100 -or $list.height -gt ($panel.height-30)){throw 'Workflow list must have its own bounded scroll viewport'}
+                $flowItem=$bounds.'workbench-flow-item'
+                if($null -eq $flowItem -or [math]::Abs($flowItem.height-40) -gt 2){throw 'Workflow rows must remain compact and fill the scroll viewport'}
+                $files=$bounds.'workbench-assets-viewport';$sticky=$bounds.'workbench-sticky-group'
+                $folder=$bounds.'workbench-folder-row';$asset=$bounds.'workbench-grouped-asset';$assetContent=$bounds.'workbench-grouped-asset-content'
+                if($null -eq $sticky -or [math]::Abs($sticky.height-40) -gt 2 -or $sticky.y -lt $files.y -or ($sticky.y+$sticky.height) -gt ($files.y+$files.height+1)){throw 'Workbench folder heading must stay pinned at the compact row height'}
+                if($null -eq $folder -or $null -eq $asset -or [math]::Abs($folder.height-40) -gt 2 -or [math]::Abs($asset.height-40) -gt 2){throw 'Workbench folder and file rows must remain compact'}
+                if($null -eq $assetContent -or $assetContent.x -lt ($folder.x+20)){throw 'Workbench file content must be indented beneath its folder heading'}
+            }
+            if($pageName -eq 'workbench-actions'){
+                $dialog=$bounds.'workbench-action-library';$list=$bounds.'workbench-action-list';$editor=$bounds.'workbench-action-editor'
+                if($null -eq $dialog -or $null -eq $list -or $null -eq $editor){throw 'Action library probes are missing'}
+                $minimumDialogWidth=[math]::Min(700,$bounds.window.width-300)
+                if($dialog.width -lt $minimumDialogWidth -or $dialog.height -lt 480){throw 'Action library dialog must provide a wider, taller editing area'}
+                $scroll=$bounds.'workbench-action-scroll'
+                if($null -eq $scroll -or $scroll.height -lt 120 -or $scroll.y -lt $dialog.y -or ($scroll.y+$scroll.height) -gt ($dialog.y+$dialog.height+1)){throw 'Action editor must have a visible, independently scrollable content area'}
+                $overlapX=($list.x -lt ($editor.x+$editor.width-1)) -and ($editor.x -lt ($list.x+$list.width-1))
+                $overlapY=($list.y -lt ($editor.y+$editor.height-1)) -and ($editor.y -lt ($list.y+$list.height-1))
+                if($overlapX -and $overlapY){throw 'Action library list and editor overlap'}
             }
             if($pageName -like 'library*'){
-                $item=$bounds.'library-item';$viewport=$bounds.'library-list'
-                if(($item.y+$item.height) -gt ($viewport.y+$viewport.height+1)){throw "First music card clipped by footer: $pageName"}
+                $item=if($pageName -eq 'library-grouped'){$bounds.'library-grouped-track'}else{$bounds.'library-item'}
+                $viewport=$bounds.'library-list'
+                if($pageName -ne 'library-grouped' -and $null -ne $item -and ($item.y+$item.height) -gt ($viewport.y+$viewport.height+1)){throw "First music card clipped by footer: $pageName"}
+                if($pageName -eq 'library-grouped'){
+                    $sticky=$bounds.'library-sticky-folder-group'
+                    $groupedItem=$bounds.'library-grouped-track'
+                    if($null -eq $sticky -or $sticky.height -lt 77){throw 'Sticky folder heading must match the taller grouped row height'}
+                    if($sticky.y -lt $viewport.y -or ($sticky.y+$sticky.height) -gt ($viewport.y+$viewport.height+1)){throw 'Sticky folder heading must stay inside the library viewport'}
+                    if($null -eq $groupedItem -or $groupedItem.x -lt ($viewport.x+40)){throw 'Grouped music cards must be indented from folder headings'}
+                }
             }
             if($pageName -like 'lyrics*'){
                 $viewport=$bounds.'lyric-scroll';$footer=$bounds.'lyric-footer'
@@ -97,6 +138,12 @@ try {
                 }
                 if($pageName -eq 'lyrics-calibration'){
                     $dialog=$bounds.'calibration-dialog';if($null -eq $dialog -or $dialog.height -le 0 -or ($dialog.y+$dialog.height) -gt $bounds.window.height){throw 'Calibration dialog outside window'}
+                }
+                if($pageName -eq 'lyrics-structure'){
+                    $row=$bounds.'ttml-tree-row'
+                    $content=$bounds.'ttml-tree-row-content'
+                    if($null -eq $row -or $null -eq $content -or $row.height -le 0 -or [math]::Abs($row.height-$content.height) -gt 1){throw 'TTML tree text column must fill its row height'}
+                    if([math]::Abs(($row.y+$row.height/2)-($content.y+$content.height/2)) -gt 1){throw 'TTML tree text column must be vertically centered in its row'}
                 }
                 if($pageName -notin @('lyrics-raw','lyrics-confirm','lyrics-preview','lyrics-center','lyrics-calibration')){
                     $controls=$bounds.'lyric-controls'

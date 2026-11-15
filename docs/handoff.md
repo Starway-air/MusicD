@@ -1,25 +1,93 @@
 # MusicDesk 最新交接状态
 
-最后更新：2026-11-15。规则入口：[AGENTS.md](../AGENTS.md)；模块与数据流：[architecture.md](architecture.md)。工作台文件区、流程并行冲突提示及此前积累的 Rust/GPUI 改动已提交并推送；没有生成新 EXE。Git 快照：分支 `main`、HEAD `7e0191c`，工作区干净。该提交满足 Windows Actions 的 push 触发条件，运行结果待核查：[GitHub Actions](https://github.com/Starway-air/MusicD/actions)。
+最后更新：2026-11-15。规则入口：[AGENTS.md](../AGENTS.md)；模块与数据流：[architecture.md](architecture.md)。本轮修正 TTML 结构树文字列高度约束，并扩充探针检查文字列与整行的垂直中心；已完成工作台/动作库界面重排与开源交互参考核对。格式、测试、Clippy、Debug/Release build 和两个尺寸的相关布局探针均通过。真实鼠标验收未完成。动作库仍不能修改内置动作的 Rust 执行实现，自定义源码也只可跑无文件/网络能力的 JSON 样例，工作流执行代码尚未完全可编辑/扩展。当前 Git 状态及提交基线以本节“Git 与移机状态”和实时命令为准；Windows Actions 未触发。
+
+## 2026-11-15 TTML 文字垂直对齐探针修正与工作台重设计交接
+
+- TTML 结构树主歌词/注音居中内容列从继承父行 `h_full()` 改为明确 `48px`；新增整行探针，布局脚本现在同时核对行、内容列高度及两者垂直中心。该探针验证的是布局几何，不代表真实文字字形基线或视觉截图已经验收。
+- 工作台本轮实现文件区紧凑 40px 行高、分组缩进/固定标题、完整排序选择、两行工具栏、独立流程滚动、流程及步骤整行拖动、双击编辑、步骤前后插入、schema 参数控件、预览扩展和动作库编辑/复原。参考 Node-RED、n8n、Picard 与 beets 的公开交互文档；具体来源见 `workbench-scripts.md`。采用线性步骤列表与选中步骤配置面板，以匹配当前逐文件顺序执行模型。
+- 重要未完成项：内置动作的执行逻辑由 Rust 固定，动作库不提供源码编辑；其参数 ID/类型也被执行器约束。自定义动作源码仅可在隔离 QuickJS worker 中运行无文件/网络能力的 JSON 样例，不能在生产工作流执行。不得将源码字段/样例测试描述成已支持生产脚本执行。
+- 尚未完成真实鼠标/截图验收。布局探针只覆盖报告中的边界/尺寸/垂直几何，不验证拖动命中、流程滚动末项、完整预览交互、动作库逐项编辑与恢复行为。
+- 验证通过：`cargo fmt --all -- --check`、`cargo test -p musicdesk --locked`（144 通过、0 失败、4 忽略）、`cargo clippy -p musicdesk --all-targets --locked -- -D warnings`、Debug 与隔离 Release build、`git diff --check`。`lyrics-structure`、`workbench-scroll`、`workbench-actions`、`workbench-editor` 布局探针在 `820x560`/侧栏240和 `1280x800`/侧栏360均通过，证据位于 `target/ui-layout-acceptance/final-redesign-820/` 与 `final-redesign-1280/`。TTML 探针测得窗口内容列中心与整行中心偏差不超过 1px。
+- 隔离 Release 产物：`target/workbench-redesign-release/release/musicdesk.exe`，40,744,448 bytes，SHA256 `8EC0F7B53438D7BF276F96E4E4C58977CFD90B61D50CFAA2AAE69931D6DE0807`。产物留在 `target/`，未复制到 `dist/`；没有提交、推送或触发远端 CI。工作区修改必须保留。
+
+## 2026-11-15 工作台紧凑行高与动作库滚动复验
+
+- 工作台目录行、文件行和固定分组标题改为 40px；文件内容相对目录标题缩进 28px。曲库带封面的分组行仍为 80px。流程列表使用独立虚拟滚动视口；文件预览渲染全部结果与完整可换行路径；流程/步骤整行注册拖动，执行/删除/步骤操作按钮阻止拖动事件。
+- 动作库含内置与自定义动作；内置动作支持改名称、目标、参数定义，保存覆盖并可恢复默认。内置参数 ID 和类型仍受 Rust 执行器约束；内置脚本编辑与自定义脚本的生产执行均未接入，不能把样例运行描述为工作流执行。
+- 验证：`cargo fmt --all -- --check`、`cargo test -p musicdesk --locked`（143 通过、0 失败、4 忽略）、`cargo clippy -p musicdesk --all-targets --locked -- -D warnings`、Debug `cargo build -p musicdesk --locked`、隔离 Release build 均通过。布局探针 `workbench-scroll` 与 `workbench-actions` 在 `820x560`/侧栏240及 `1280x800`/侧栏360均通过；证据位于 `target/ui-layout-acceptance/workbench-usability-820/` 与 `workbench-usability-1280/`。动作库滚动视口改为独立几何检查，尺寸阈值兼容紧凑窗口；脚本不再把被滚动裁切的列表子行误判为窗口外控件。
+- 布局脚本只检查边界、行高、缩进和动作库视口尺寸，不验证流程滚动到末项、整行拖动命中区、完整预览交互、内置动作复原或动作参数逐项编辑；这些仍待真实界面验收。本轮未关闭 PID 53184 的 `target/release/musicdesk.exe` 或 PID 33420 的 `target/workbench-release/release/musicdesk.exe`。
+- 新 Release 产物：`target/workbench-usability-release/release/musicdesk.exe`，40,666,112 bytes，SHA256 `9BDF62BFFFB964BABD50C62F5AD2056FB7B5A1EE6AD7B5EFF15961FFA65A39D0`；保留在 `target/`，未复制到 `dist/`。
+- 受影响文件：`apps/musicdesk/src/workbench.rs`、`apps/musicdesk/src/workspace.rs`、`scripts/verify-ui-layout.ps1`、`docs/architecture.md`、`docs/ui-workflows.md`、`docs/handoff.md`。Git 修改未提交/推送。
+
+## 2026-11-15 歌词导出名称与 TTML 树文字对齐
+
+- 歌词工作台导出默认文件名使用选中歌曲文件名主体，并按所选格式添加 `.lrc`、`.elrc`、`.ttml` 或 `.spl`；无选中歌曲时仍用 `lyrics.*`。TTML 分组/注音树的主歌词与注音文字在内容列内居中，属性列和树形层级不变。
+- 验证：`cargo fmt --all -- --check`、`cargo test -p musicdesk --locked`（142 通过、0 失败、4 忽略）、`cargo clippy -p musicdesk --all-targets --locked -- -D warnings`、`git diff --check` 均通过。未做真实 Windows 保存对话框鼠标验收或截图视觉验收。
+- 影响文件：`apps/musicdesk/src/lyric_workspace.rs`、`apps/musicdesk/src/lyric_advanced.rs`、`docs/ui-workflows.md`、`docs/handoff.md`。工作区其余既有未提交修改保留。
+
+## 2026-11-15 工作台文件排序、流程滚动与拖动重排（早期记录，行高结论已被后续取代）
+
+- 当时版本的工作台文件和目录行曾统一为 80px；后续复核按用户要求恢复为 40px，只有曲库含封面的分组行保留 80px。文件内容缩进、固定组标题、排序下拉和后台元数据读取行为继续有效。
+- 自动化流程列表有独立固定高度的滚动视口；单击流程只选择，双击打开编辑弹窗。流程柄拖动到另一行可调整流程顺序，编辑器内动作柄拖动可调整步骤顺序；拖动顺序作为工作流保存与执行顺序。`MUSICDESK_TEST_DATA_DIR` 同时隔离工作台测试状态文件。
+- 验证通过：`cargo fmt --all -- --check`、`cargo test -p musicdesk --locked`（142 通过、0 失败、4 忽略）、`cargo clippy -p musicdesk --all-targets --locked -- -D warnings`、Debug build、隔离 Release build、`git diff --check`。布局探针 `workbench-scroll` 在 `820x560` / 侧栏 240 与 `1280x800` / 侧栏 360 均通过；报告位于 `target/ui-layout-acceptance/workbench-scroll-820/` 和 `workbench-scroll-1280/`。
+- 真实 Debug 窗口验收：32 个流程滚动到第 6 项；流程重排后前四项为“示例流程 01、02、00、03”；双击“示例流程 02”打开编辑弹窗；添加复制动作并拖动后，顺序从重命名/复制变为复制/重命名。验收数据位于 `target/ui-layout-acceptance/workbench-scroll-820/`。应用测试入口已将工作台 JSON 写入此隔离目录；真实用户配置 `C:\Users\rigone\AppData\Local\MusicDesk\MusicDesk\data\workbench.json` 与 `actions.json` 的时间戳未变化。用户运行的 `target/release/musicdesk.exe` 未触碰。
+- Release 产物：`target/workbench-release/release/musicdesk.exe`，40,591,872 bytes，SHA256 `420CC5FD7C451801061C32F69405DA11123082AFFE6578E9D33ACA5EED55AAEE`；未复制到 `dist/`，Windows Actions 未触发。
+- 受影响文件：`apps/musicdesk/src/{workbench,main,layout,smoke}.rs`、`scripts/verify-ui-layout.ps1`、`README.md`、`docs/{architecture,ui-workflows,handoff}.md`。保持当前未提交工作区，未提交或推送。
 
 ## 2026-11-15 工作台分组、流程冲突与设置滚动
 
-- 工作台按导入目录分组、文件类型排序、拖放导入和选择集执行；曲库目录分组支持展开/收起。新建或点击流程列表项会打开流程编辑弹窗，含名称/并行度、步骤顺序、动作菜单、参数与目标文件夹；步骤体滚动、底部保存区固定。自动触发器、动作设计器、动作包独立导入/导出、参数 schema 表单仍未实现。
+- 工作台按导入目录分组、文件类型排序、拖放导入和选择集执行；曲库目录分组支持展开/收起。新建或点击流程列表项会打开流程编辑弹窗，含名称/并行度、步骤顺序、动作菜单、参数与目标文件夹；步骤体滚动、底部保存区固定。此记录建立时动作设计器等能力尚未实现，后续状态见本节“动作编辑器与步骤插入”及“动作库与流程 schema”。
 - 多流程可并行；仅当两流程含相同动作 ID 且规范化文件对象有交集时询问是否继续。路径键统一分隔符、Windows 忽略大小写，以哈希集合比较；不同动作或不同文件不弹窗。实际写入仍用独占创建拒绝既存目标。未来动作需声明资源范围和并发策略，后台触发策略见 architecture.md。
 - 验证：`cargo fmt --all -- --check` 通过；`cargo test --workspace --locked` 130 通过、0 失败、4 忽略；`cargo clippy --workspace --all-targets --locked -- -D warnings` 通过；`git diff --cached --check` 通过。Windows Release 构建交由本次推送触发的 Actions 验证，尚无结果。
 - 工作流编辑器布局探针在 `820x560` 和 `1280x800` 均通过，包含 19 个步骤的长列表；证据 `target/ui-layout-acceptance/results-820x560-sidebar240-workbench-editor.json` 与 `results-1280x800-sidebar240-workbench-editor.json`。本轮真实 Windows 窗口已检查打开、选中步骤、弹窗内滚动及取消；未保存截图文件。调试构建通过；本轮没有生成/交付新版 EXE。
 - 本次积累的 Rust/GPUI 实现、旧网页与 Avalonia 原型删除记录均已包含在提交 `7e0191c` 并推送到 `origin/main`；没有生成或交付新版 EXE。
 - 本轮工作台代码主要在 `apps/musicdesk/src/workbench.rs`，应用状态/接线在 `apps/musicdesk/src/main.rs`，曲库分组切换在 `apps/musicdesk/src/library_workspace.rs`；本次文档同步涉及 `AGENTS.md`、`README.md`、`docs/architecture.md`、`docs/handoff.md`、`docs/ui-workflows.md`。
 
+## 2026-11-15 工作台控制分组与曲库文件夹弹窗（本地未提交）
+
+- 工作台不再把导入、排序、流程管理和执行操作堆在顶部工具栏：文件导入与排序下拉移到“工作文件”标题行，流程新建/导入/导出、动作库和预览移到“自动化流程”标题行；每条流程提供独立执行按钮，位于删除左侧。排序下拉保留现有“文件类型 / 路径”两种工作区排序。
+- 曲库标题栏移除了独立的添加文件夹按钮；“管理音乐文件夹”在曲库页内打开弹窗，添加入口及已有的移除、自动扫描、自动匹配设置都集中在弹窗中。设置页不再包含音乐文件夹入口；Esc 可关闭弹窗。
+- 验证：`cargo fmt --all -- --check`、`cargo clippy -p musicdesk --all-targets --locked -- -D warnings`、`cargo test -p musicdesk --locked`（137 通过、0 失败、4 忽略）、`cargo build -p musicdesk --locked`、`git diff --check` 通过。布局探针 `workbench-controls` 与 `library-folders-dialog` 在 `820x560` / `1280x800`、侧栏请求 360 均通过；证据位于 `target/ui-layout-acceptance/workbench-library-controls-820/` 与 `target/ui-layout-acceptance/workbench-library-controls-1280/`。没有做真实鼠标截图验收。
+- 受影响文件：`apps/musicdesk/src/workbench.rs`、`apps/musicdesk/src/library_workspace.rs`、`apps/musicdesk/src/preferences.rs`、`apps/musicdesk/src/layout.rs`、`apps/musicdesk/src/main.rs`、`apps/musicdesk/src/smoke.rs`、`scripts/verify-ui-layout.ps1`、`docs/architecture.md`、`docs/ui-workflows.md`、`docs/handoff.md`。所有修改保留在当前未提交工作区，没有生成 release EXE。
+
+## 2026-11-15 曲库分组标题固定与缩进（本地未提交）
+
+- 分组模式文件夹行与歌曲行统一为 80px，歌曲项左侧额外缩进 28px。列表顶端固定显示当前最上方行所属分组；滚动时切换，固定标题仍可点击折叠分组。固定状态依据等高虚拟列表滚动偏移在行渲染闭包外计算。
+- 新增分组归属映射回归测试及 `library-grouped` 布局探针检查：固定标题高度和视口边界、歌曲相对列表左侧的缩进。验证通过：`cargo fmt --all -- --check`、`cargo test -p musicdesk --locked`（138 通过、0 失败、4 忽略）、`cargo clippy -p musicdesk --all-targets --locked -- -D warnings`、`cargo build -p musicdesk --locked`；布局探针在 `820x560` / `1280x800`、侧栏请求 360 均通过，证据位于 `target/ui-layout-acceptance/library-sticky-820/` 与 `target/ui-layout-acceptance/library-sticky-1280/`。这是布局探针验证，未做真实鼠标截图验收。
+- 影响文件：`apps/musicdesk/src/library_workspace.rs`、`apps/musicdesk/src/smoke.rs`、`scripts/verify-ui-layout.ps1`、`docs/architecture.md`、`docs/ui-workflows.md`、`docs/handoff.md`。未生成 EXE；本工作区之前的所有未提交改动继续保留。
+
+### 固定标题交互与滚动接替修正
+
+- 固定标题左键按下会直接折叠/展开对应文件夹，并停止事件传递，避免操作被底层滚动列表吞掉或穿透。下一文件夹标题接近列表顶端时，当前固定标题按连续滚动偏移向上退出；新标题到顶时接替。
+- `sticky_folder_tracks_the_top_visible_group` 增加中间位移与交接边界断言。完整验证通过：`cargo fmt --all -- --check`、`cargo test -p musicdesk --locked`（140 通过、4 忽略）、`cargo clippy -p musicdesk --all-targets --locked -- -D warnings`、Debug/Release 构建、`git diff --check`。`library-grouped` 布局探针在 `820x560` / 侧栏240与 `1280x800` / 侧栏360通过，报告位于 `target/ui-layout-acceptance/library-sticky-interaction-820/` 与 `library-sticky-interaction-1280/`。
+- 隔离 Debug 窗口真实鼠标验收：点击固定的“专辑组-00”后该组折叠，顶部切换为可见的“专辑组-02”；滚动到组间接替时观察到旧标题向上退出、新标题从下方进入并完成交接。测试数据在 `target/ui-layout-acceptance/library-sticky-interaction/`。本轮仅关闭自己启动的 Debug 验收进程；用户已有 Release 进程未操作。
+- 最新 Release 构建 `target/release/musicdesk.exe`：40,400,384 bytes，SHA256 `BBDAE38B48DAE528394B8BB4DF9B777173A16E4C2CA8678661812A196717EF76`。仅在 `target/`，未复制到 `dist/`。
+
+## 2026-11-15 动作编辑器与步骤插入（本地未提交）
+
+- 自动化流程的动作列表显示安装动作的真实名称；选择动作可修改名称、源码和可配置参数。参数定义 UI 支持 ID、显示名、类型下拉、必填、默认值、文本输入提示、枚举选项；流程中枚举以菜单下拉选择、布尔以勾选控件，提示作为文本输入 placeholder。`.mdaction.zip` / 流程 JSON 继续携带 schema，`placeholder` 缺省兼容旧文件。
+- 添加步骤按选中步骤提供“选中项前添加”“选中项后添加”；没有选中步骤时只有“添加到末尾”。新步骤会自动选中并创建参数字段。保存动作会将新 schema 与所有引用步骤对齐，移除删除字段，修复无效类型/选项值，流程版本同步到新动作版本；动作 ID 不允许编辑变更。
+- 回归覆盖步骤插入边界、参数默认值/提示和旧格式兼容。最终验证：`cargo fmt --all -- --check`、`cargo test -p musicdesk --locked`（140 通过、0 失败、4 忽略）、`cargo clippy -p musicdesk --all-targets --locked -- -D warnings`、Debug/Release `cargo build -p musicdesk --locked` 与 `git diff --check` 均通过。Release 构建产物 `target/release/musicdesk.exe` 为 40,390,144 bytes，SHA256 `C0B310F0BE57C28C0B8F15CCB34DE0A30E73596CAC469BFB7647A835270AD0D0`；未复制为 `dist/` 交付包。流程编辑器和动作库布局探针在 `820x560` / `1280x800` 均通过；报告位于 `target/ui-layout-acceptance/action-editor-final-820/` 与 `action-editor-final-1280/`。真实鼠标/截图验收尚未执行。
+- 影响文件：`apps/musicdesk/src/workbench.rs`、`apps/musicdesk/src/main.rs`、`apps/musicdesk/src/layout.rs`、`apps/musicdesk/src/smoke.rs`、`docs/architecture.md`、`docs/ui-workflows.md`、`docs/workbench-scripts.md`、`docs/handoff.md`。既有未提交工作一并保留。
+
+## 2026-11-15 动作库与流程 schema（本地未提交）
+
+- 动作定义补齐类别、输入/输出、资源范围、并发策略、幂等/错误策略、权限、版本锁定和源码 SHA-256 校验。`actions.json` 独立存储动作，旧 `workbench.json` 内嵌动作可迁移。动作库支持编辑 JSON 定义/源码及 `.mdaction.zip` 独立导入导出；流程步骤按 schema 生成文字、数字、布尔、枚举、文件和目录控件，保存/导入校验类型、必填与声明字段。流程包继续保持 JSON v1 兼容。
+- 独立 `.mdaction.zip` 导入会展示版本和权限差异，并要求确认后才新增/替换。流程包新增审阅弹窗，显示待安装动作的版本、许可证和权限；包内重复动作 ID 或与已安装内容冲突会在确认前整包拒绝，确认后才写入动作和流程，取消不写入。新增导入预检回归覆盖重复 ID、冲突及相同动作复用。动作库提供独立 QuickJS 样例 worker，限制内存/栈/请求/响应及 6 秒父进程超时，不暴露 Node、文件、网络或系统能力；样例只验证纯 JSON 计算，不是生产工作流执行器。动作输出会按声明字段/类型验证。自定义工作流执行、取消/进度/运行记录和后台触发仍未实现。
+- 验证：流程包审阅修改后，`cargo fmt --all -- --check`、`cargo clippy -p musicdesk --all-targets --locked -- -D warnings`、`cargo test -p musicdesk --locked`（137 通过、0 失败、4 忽略）、`cargo build -p musicdesk --locked`、`git diff --check` 均通过。布局探针 `workbench-flow-review` 在 `820x560` 和 `1280x800`、侧栏请求 360 均通过，报告为 `target/ui-layout-acceptance/flow-review-820/results-820x560-sidebar360-workbench-flow-review.json` 与 `target/ui-layout-acceptance/flow-review-1280/results-1280x800-sidebar360-workbench-flow-review.json`。本轮新跑的流程编辑器和动作库探针也通过，见上方“动作编辑器与步骤插入”。真实鼠标动作包/流程包确认与取消验收尚未执行。
+- 修改文件：前序 `apps/musicdesk/src/workbench.rs`、`apps/musicdesk/src/main.rs`、`apps/musicdesk/src/layout.rs`、`apps/musicdesk/src/smoke.rs`、`scripts/verify-ui-layout.ps1`、`README.md`、`docs/architecture.md`、`docs/ui-workflows.md`、`docs/workbench-scripts.md`、`docs/handoff.md`，并在该阶段加强相关代码与布局脚本。此段是动作库初版完成时的历史状态；Release 产物及后续验证以本文件顶部最新交接条目为准。
+- 下一步：流程包的权限确认补齐后，仍须实现生产动作 worker 的文件/元数据宿主合同和逐对象结果，再接取消、进度、运行记录；只有宿主明确支持且权限被声明的能力才开放。随后做文件触发/定时触发。
+
 ## 新对话建议从这里继续
 
 先读本节、[architecture.md](architecture.md) 的“自动化工作台后续自动化模型”和“自动化工作台首阶段”，再读 [workbench-scripts.md](workbench-scripts.md)。当前代码的下一步建议按依赖顺序推进：
 
-1. 先把动作定义与流程实例分离成可验证的数据模型：稳定 ID/版本、动作类别、输入/输出 schema、错误策略、资源范围、并发策略和权限声明；为旧版 `workbench.json` 与流程 JSON v1 做兼容迁移。
-2. 实现独立动作库与设计器：编辑名称/版本/代码/参数 schema，支持本地样例验证；动作包单独导入/导出，更新前显示版本和权限变化，失败时保留旧动作。现有流程包可以携带引用动作源码，但不能替代动作包管理。
-3. 由 schema 驱动流程步骤表单，完成必填/类型校验、文件/目录选择和枚举/布尔/数值输入；动作未安装或不受支持时，在执行前明确阻止。
-4. 接入少量明确支持的内置动作及版本化独立 worker，再加入运行进度、取消、逐对象结果与运行记录。不要把社区插件 QuickJS 宿主直接当作工作流动作沙箱。
-5. 最后实现后台触发：先文件事件 + 稳定性检查/去重，再低频定时触发；空闲时不轮询整目录。后台冲突使用动作资源声明与队列策略，不弹无人值守确认框。每阶段补旧配置迁移、并发/重试/覆盖边界测试和最小窗口 UI 验收。
+1. 动作模型、独立 `actions.json`、`.mdaction.zip`、权限差异确认和 schema 控件已有本地实现，验证结果见上。流程包现在也会先预检并审阅待安装动作权限；尚未验证真实鼠标确认/取消。
+2. 把当前仅支持样例运行的独立 worker 接入工作流对象动作，明确文件/元数据读写合同和中间对象/结果；默认拒绝未支持权限，不复用来源插件 worker 作为沙箱。
+3. 增加取消/进度、逐对象结果和运行记录；尚未接入的类别在预览/执行前明确阻止。
+4. 再实现文件事件触发（稳定性、防抖、去重）和低频定时触发；空闲不扫描整目录，后台冲突按资源与队列策略处理。
+5. 每阶段补迁移、并发/重试/覆盖测试和最小窗口 UI 验收；保留手动流程现有 `create_new` 禁止覆盖合同。
 
 这些是建议顺序，不是已实现能力。新对话开始前先检查 `git status --short` 和 [GitHub Actions](https://github.com/Starway-air/MusicD/actions) 的 Windows 构建结果。当前仓库已推送至 `7e0191c`；本次没有生成新的发布包，最近可交付便携 EXE 仍是上文记录的 v15。
 
@@ -121,7 +189,7 @@ v9受影响模块：新增 plugins/{mod,engine,host.js,install,bridge,ui}；调�
 | SHA256 | 81EBE4FE1E15A2C8DEACB41169EE6DC5A8D71CC725B1238FC744B708868AC5E3 |
 | 类型 | Windows x64 便携 EXE；无安装/卸载向导 |
 
-v15 release构建与复制后已核对源/目标SHA256。当前工作区源代码更新于 v15 之后；本轮只构建并关闭 `target/debug/musicdesk.exe`，没有生成新 release 包。不要假定 v15 EXE 含有本轮工作区改动，也不强制结束用户运行版本。
+v15 release构建与复制后已核对源/目标SHA256。v15 不包含后续工作区改动；最新工作区 Release 产物及路径见本文件顶部本轮记录。不要强制结束用户运行版本。
 
 ## 验证与证据边界
 
@@ -149,9 +217,9 @@ v15 release构建与复制后已核对源/目标SHA256。当前工作区源代�
 
 ## Git 与移机状态
 
-整理时分支为 main，本地最近提交为 9f42e36（2026-11-12，Build MusicDesk GPUI desktop app），origin 为 https://github.com/Starway-air/MusicD.git。用户指定仓库为私有，本轮未联网核验权限或最新远端提交。
+当前分支为 `main`，HEAD `a0aa700`；本轮没有提交或推送，也未触发远端 CI。`origin` 为 https://github.com/Starway-air/MusicD.git；本轮没有检查远端最新状态。
 
-工作区存在大量尚未提交的 Rust 变更与未跟踪源文件、图标、测试、docs 和 scripts；旧 MusicDesk/（Avalonia）与 music-downloader/（网页）删除也未提交。这里描述的功能不能等同于远端已有功能。本任务没有提交或推送。
+当前 `git status --short` 显示 15 个已修改文件：`README.md`、`apps/musicdesk/src/{layout,library_workspace,lyric_advanced,lyric_workspace,main,preferences,smoke,workbench,workspace}.rs`、`docs/{architecture,handoff,ui-workflows,workbench-scripts}.md`、`scripts/verify-ui-layout.ps1`；没有未跟踪文件。源码和文档改动均未提交，远端尚不包含这些功能。`target/` 与 `dist/` 保持忽略；不要恢复或覆盖用户已有修改。
 
 交接前运行 git status --short 和相关 diff，按当前真实状态更新本节；上述快照不能替代检查。不要恢复旧实现、盲目 git add -A，或清理尚未提交的新源码。target/、dist/ 不上传；配置和凭据不从工作目录打包。
 

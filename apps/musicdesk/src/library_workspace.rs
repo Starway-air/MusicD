@@ -2,8 +2,14 @@
 use crate::workspace::{MatchScope, heading, label, line, muted, surface};
 use crate::*;
 use gpui::{prelude::*, *};
-use gpui_component::{StyledExt, input::TextInput, scroll::ScrollbarAxis};
+use gpui_component::{
+    StyledExt,
+    input::TextInput,
+    scroll::{ScrollHandleOffsetable, ScrollbarAxis},
+};
 use std::path::PathBuf;
+
+const LIBRARY_GROUP_ROW_HEIGHT: f32 = 80.;
 
 #[derive(Clone, PartialEq, serde::Deserialize, Action)]
 #[action(no_json)]
@@ -24,6 +30,44 @@ enum LibraryDisplayRow {
     Folder(PathBuf, usize),
     Tracks(Vec<usize>),
 }
+
+#[derive(Clone, Debug, PartialEq)]
+struct StickyLibraryFolder {
+    path: PathBuf,
+    count: usize,
+    offset_y: f32,
+}
+
+fn sticky_library_folder(rows: &[LibraryDisplayRow], scroll_y: f32) -> Option<StickyLibraryFolder> {
+    let top_row = (scroll_y.max(0.) / LIBRARY_GROUP_ROW_HEIGHT).floor() as usize;
+    let current_index = if matches!(rows.get(top_row), Some(LibraryDisplayRow::Folder(_, _))) {
+        top_row
+    } else {
+        rows[..top_row.min(rows.len())]
+            .iter()
+            .rposition(|row| matches!(row, LibraryDisplayRow::Folder(_, _)))?
+    };
+    let LibraryDisplayRow::Folder(path, count) = &rows[current_index] else {
+        return None;
+    };
+    let next_folder_top =
+        rows.iter()
+            .enumerate()
+            .skip(current_index + 1)
+            .find_map(|(index, row)| {
+                matches!(row, LibraryDisplayRow::Folder(_, _))
+                    .then_some(index as f32 * LIBRARY_GROUP_ROW_HEIGHT)
+            });
+    let offset_y = next_folder_top
+        .map(|top| (top - scroll_y - LIBRARY_GROUP_ROW_HEIGHT).clamp(-LIBRARY_GROUP_ROW_HEIGHT, 0.))
+        .unwrap_or(0.);
+    Some(StickyLibraryFolder {
+        path: path.clone(),
+        count: *count,
+        offset_y,
+    })
+}
+
 fn timestamp(millis: u64) -> String {
     if millis == 0 {
         return "—".into();
@@ -326,6 +370,12 @@ impl MusicDesk {
                 .then(|| ui::layout_probe("library-item"))
                 .flatten(),
         )
+        .children(
+            self.settings
+                .library_group_by_folder
+                .then(|| ui::layout_probe("library-grouped-track"))
+                .flatten(),
+        )
         .on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -572,6 +622,10 @@ impl MusicDesk {
                 .collect()
         };
         let row_count = display_rows.len();
+        let scroll_y = -f32::from(ScrollHandleOffsetable::offset(&self.scrollers.library).y);
+        let sticky_folder = grouped
+            .then(|| sticky_library_folder(&display_rows, scroll_y))
+            .flatten();
         let view = cx.entity().downgrade();
         let list = uniform_list("library-tracks", row_count, move |range, _, cx| {
             view.update(cx, |this, cx| {
@@ -587,7 +641,11 @@ impl MusicDesk {
                             div()
                                 .id(("library-folder-group", row))
                                 .w_full()
-                                .h(px(68.))
+                                .h(px(if grouped {
+                                    LIBRARY_GROUP_ROW_HEIGHT
+                                } else {
+                                    68.
+                                }))
                                 .px(px(24.))
                                 .flex()
                                 .items_center()
@@ -623,11 +681,19 @@ impl MusicDesk {
                         LibraryDisplayRow::Tracks(row_tracks) => {
                             let mut line = div()
                                 .w_full()
-                                .px(px(24.))
+                                .pl(px(if grouped { 52. } else { 24. }))
+                                .pr(px(24.))
                                 .pb(px(if grid { 16. } else { 4. }))
-                                .h(px(if grid { card_width + 116. } else { 68. }))
+                                .h(px(if grid {
+                                    card_width + 116.
+                                } else if grouped {
+                                    LIBRARY_GROUP_ROW_HEIGHT
+                                } else {
+                                    68.
+                                }))
                                 .flex()
                                 .gap(px(16.))
+                                .when(grouped, |d| d.items_center())
                                 .when(grid, |d| d.justify_center());
                             for index in row_tracks {
                                 line = line.child(this.library_item(
@@ -664,12 +730,128 @@ impl MusicDesk {
                         self.scrollers.library.clone(),
                     )),
             )
+            .when_some(sticky_folder, |d, sticky| {
+                let collapsed = self.library_collapsed_folders.contains(&sticky.path);
+                let toggle_folder = sticky.path.clone();
+                let name = sticky
+                    .path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| sticky.path.display().to_string());
+                d.child(
+                    div()
+                        .id("library-sticky-folder-group")
+                        .children(ui::layout_probe("library-sticky-folder-group"))
+                        .absolute()
+                        .top(px(sticky.offset_y))
+                        .left_0()
+                        .right_0()
+                        .h(px(LIBRARY_GROUP_ROW_HEIGHT))
+                        .px(px(24.))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .border_b_1()
+                        .border_color(line())
+                        .bg(theme_color(0xf7f8fa, 0x242528))
+                        .child(ui::icon(
+                            if collapsed {
+                                "chevron-right"
+                            } else {
+                                "arrow-down"
+                            },
+                            14.,
+                            muted(),
+                        ))
+                        .child(ui::icon("folder", 16., theme_color(0x6886a8, 0xa5bfdc)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(name),
+                        )
+                        .child(label(format!("{} 首", sticky.count)))
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                if !this.library_collapsed_folders.remove(&toggle_folder) {
+                                    this.library_collapsed_folders.insert(toggle_folder.clone());
+                                }
+                                cx.notify();
+                            }),
+                        ),
+                )
+            })
             .child(crate::smooth_scroll::vertical_bar(
                 &self.scrollers.library_bar,
                 &self.scrollers.library,
             ));
+        let folder_dialog = self.library_folders_dialog_open.then(|| {
+            div()
+                .id("library-folders-dialog")
+                .children(ui::layout_probe("library-folders-dialog"))
+                .absolute()
+                .inset_0()
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(rgba(0x00000070))
+                .px(px(16.))
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(px(620.))
+                        .max_h(px(520.))
+                        .flex()
+                        .flex_col()
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(line())
+                        .bg(theme_color(0xf7f8fa, 0x242528))
+                        .shadow_md()
+                        .children(ui::layout_probe("library-folders-panel"))
+                        .child(
+                            div()
+                                .flex_none()
+                                .px(px(20.))
+                                .py(px(14.))
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .text_size(px(16.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child("管理音乐文件夹"),
+                                )
+                                .child(
+                                    ui::icon_button("library-folders-close", "x", "关闭").on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.library_folders_dialog_open = false;
+                                            cx.notify();
+                                        }),
+                                    ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .px(px(20.))
+                                .pb(px(20.))
+                                .scrollable(ScrollbarAxis::Vertical)
+                                .child(self.library_folder_preferences(cx)),
+                        ),
+                )
+        });
         div()
             .size_full()
+            .relative()
             .min_h_0()
             .flex()
             .flex_col()
@@ -690,12 +872,6 @@ impl MusicDesk {
                             .child(heading("让收藏井然有序"))
                             .child(div().flex_1())
                             .child(
-                                ui::icon_button("choose-library", "folder-open", "选择音乐文件夹")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.import_library(window, cx)
-                                    })),
-                            )
-                            .child(
                                 ui::icon_button(
                                     "manage-library-folders",
                                     "settings-2",
@@ -703,11 +879,8 @@ impl MusicDesk {
                                 )
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
-                                        this.page = Page::Settings;
-                                        this.navigate_settings(
-                                            crate::preferences::SettingsPage::LibraryFolders,
-                                            cx,
-                                        );
+                                        this.library_folders_dialog_open = true;
+                                        cx.notify();
                                     },
                                 )),
                             )
@@ -889,6 +1062,7 @@ impl MusicDesk {
                     }),
             )
             .child(self.library_footer(count, cx))
+            .when_some(folder_dialog, |d, dialog| d.child(dialog))
     }
     fn library_footer(&self, visible: usize, cx: &mut Context<Self>) -> Div {
         let count = self.selected_paths.len();
@@ -951,7 +1125,10 @@ impl MusicDesk {
 }
 #[cfg(test)]
 mod tests {
-    use super::grid_geometry;
+    use super::{
+        LIBRARY_GROUP_ROW_HEIGHT, LibraryDisplayRow, grid_geometry, sticky_library_folder,
+    };
+    use std::path::PathBuf;
     #[test]
     fn grid_fits_all_supported_widths() {
         for width in [460., 500., 580., 820., 940., 1600., 3000.] {
@@ -960,5 +1137,52 @@ mod tests {
             assert!(w + 100. <= 314.);
             assert!(n as f32 * w + (n - 1) as f32 * 16. <= width - 48.);
         }
+    }
+
+    #[test]
+    fn sticky_folder_tracks_the_top_visible_group() {
+        let rows = vec![
+            LibraryDisplayRow::Folder(PathBuf::from("album-a"), 2),
+            LibraryDisplayRow::Tracks(vec![0]),
+            LibraryDisplayRow::Tracks(vec![1]),
+            LibraryDisplayRow::Folder(PathBuf::from("album-b"), 1),
+            LibraryDisplayRow::Tracks(vec![2]),
+        ];
+
+        assert_eq!(
+            sticky_library_folder(&rows, 0.),
+            Some(super::StickyLibraryFolder {
+                path: PathBuf::from("album-a"),
+                count: 2,
+                offset_y: 0.,
+            })
+        );
+        assert_eq!(
+            sticky_library_folder(&rows, LIBRARY_GROUP_ROW_HEIGHT),
+            Some(super::StickyLibraryFolder {
+                path: PathBuf::from("album-a"),
+                count: 2,
+                offset_y: 0.,
+            })
+        );
+        let pushed = sticky_library_folder(&rows, LIBRARY_GROUP_ROW_HEIGHT * 2.5).unwrap();
+        assert_eq!(pushed.path, PathBuf::from("album-a"));
+        assert_eq!(pushed.offset_y, -40.);
+        assert_eq!(
+            sticky_library_folder(&rows, LIBRARY_GROUP_ROW_HEIGHT * 3.),
+            Some(super::StickyLibraryFolder {
+                path: PathBuf::from("album-b"),
+                count: 1,
+                offset_y: 0.,
+            })
+        );
+        assert_eq!(
+            sticky_library_folder(&rows, LIBRARY_GROUP_ROW_HEIGHT * 4.),
+            Some(super::StickyLibraryFolder {
+                path: PathBuf::from("album-b"),
+                count: 1,
+                offset_y: 0.,
+            })
+        );
     }
 }

@@ -1,6 +1,6 @@
 # 工作台自定义动作脚本接口草案
 
-状态：设计草案，尚未提供运行时。当前应用只保存流程包内附带的自定义动作代码，不会编辑、加载或执行这些代码。不要依赖本文件中的草案编写生产流程；接口合并前会通过版本化测试夹具确认。
+状态：接口草案；动作定义编辑、独立动作库和 `.mdaction.zip` 导入/导出已有首版。动作可选择音频文件、自动化流程、本地曲库或系统作为目标；动作参数可通过图形编辑器声明类型、默认值、文本提示和枚举值；流程编辑器据此生成输入框、下拉选择或布尔控件。动作保存后会校验并更新引用该动作的流程步骤。单独动作包导入会显示版本及权限差异并要求用户确认。动作库可在独立受限 worker 中运行 JSON 样例，但 worker 不暴露文件、网络或系统能力。自定义源码尚不能通过工作流执行；流程 v1 可引用并携带已安装的动作定义，流程包导入现在会先审阅新增动作的版本、许可证和权限，冲突时整包拒绝，确认后才安装。生产工作流执行器和完整权限宿主仍待实现，本文件不代表这些能力已可用于生产流程。
 
 ## 设计目标
 
@@ -37,12 +37,14 @@
 
 ## 开源参考
 
-[Node-RED](https://github.com/node-red/node-red) 的流与可安装节点分开管理；[Picard](https://github.com/musicbrainz/picard) 提供基于标签变量的文件名模板；[beets](https://github.com/beetbox/beets) 将导入整理与可扩展插件分层。这里只借鉴结构与交互。MusicDesk 为 MIT 项目；Picard 的 GPL-2.0 实现不复制，Node-RED 为 Apache-2.0，beets 为 MIT。当前实现范围与未实现项见 [架构说明](architecture.md#自动化工作台首阶段2026-11-14) 和 [交接记录](handoff.md)。
+[Node-RED Editor Guide](https://nodered.org/docs/user-guide/editor) 将 palette、workspace、sidebars 分区；[Node editing](https://nodered.org/docs/user-guide/editor/workspace/nodes) 说明双击节点后在 Properties 面板编辑配置；[n8n workflow editor](https://docs.n8n.io/build/understand-workflows/create-and-run-workflows) 也采用选中画布节点并配置节点参数的工作流。MusicDesk 采用线性步骤列表与选中步骤配置面板，不采用自由画布，因为当前每个文件上的动作严格按顺序执行；Node-RED 使用 Apache-2.0，n8n 当前源码许可和商业条款与 MIT 不同，本项目只参考交互，不引入代码。
+
+[Picard file naming editor](https://picard-docs.musicbrainz.org/v2.13/en/config/options_filerenaming_editor.html) 用 Before/After 样例显示命名脚本的实际输出；[Picard scripting](https://picard-docs.musicbrainz.org/en/latest/variables/variables.html) 与 [beets path formats](https://beets.readthedocs.io/en/stable/reference/pathformat.html) 使用标签变量表达目标路径。MusicDesk 借鉴变量模板和预览实际目标的原则，不复制 Picard 的 GPL-2.0 实现；beets 为 MIT。当前实现范围与未实现项见 [架构说明](architecture.md#自动化工作台首阶段2026-11-14) 和 [交接记录](handoff.md)。
 
 
 ## 2026-11-15 流程模型与资源冲突约定
 
-当前代码仍只有手动触发的 rename/copy/move；上述脚本包格式和自动触发器均属设计草案。后续模型将动作归为 Trigger、Filter、ObjectAction、GlobalAction、Verify 五类；触发输出用有版本的对象包传给后续节点，节点声明输入/输出 schema，执行器在启动前做类型与必填参数校验。首版运行图保持线性步骤，保留向条件分支扩展的节点接口，避免为了“图形自由度”先引入复杂 DAG 编辑器。
+当前代码仍只有手动触发的 rename/copy/move 执行器。动作定义模型包含 Trigger、Filter、ObjectAction、GlobalAction、Verify 五类；清单声明输入/输出、版本、资源范围、并发策略、错误策略和权限。流程包与独立动作包已可分别导入/导出，脚本包格式落地为 ZIP，含 `manifest.json` 和入口源码；当前 manifest schema 仍使用 MusicDesk serde JSON 结构。自定义脚本与自动触发器均未执行。后续有 worker 时，触发输出再由有版本的对象包传给线性节点链，首版不引入复杂 DAG 编辑器。
 
 动作清单额外定义 `resourceScope`（per_file、path_prefix、global）、`concurrencyPolicy`（parallel_safe、serialize_by_resource、ask_on_overlap、exclusive）和 `idempotent`。同一资源的写动作由执行器锁住，不让脚本自行绕过。交互流程发现冲突先询问；后台流程按策略排队、跳过或替换尚未开始的同资源任务，不可依赖无人值守弹窗。运行记录保存版本、输入摘要、对象结果、耗时、错误和重试次数，不保存文件内容或密钥。
 

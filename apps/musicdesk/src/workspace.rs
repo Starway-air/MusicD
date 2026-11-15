@@ -787,6 +787,7 @@ pub struct Scrollers {
     pub search: UniformListScrollHandle,
     pub library: UniformListScrollHandle,
     pub workbench: UniformListScrollHandle,
+    pub workbench_flows: UniformListScrollHandle,
     pub lyrics: ListState,
     pub structure: UniformListScrollHandle,
     pub structure_bar: gpui_component::scroll::ScrollbarState,
@@ -796,6 +797,7 @@ pub struct Scrollers {
     pub search_motion: crate::smooth_scroll::Smooth,
     pub library_motion: crate::smooth_scroll::Smooth,
     pub workbench_motion: crate::smooth_scroll::Smooth,
+    pub workbench_flows_motion: crate::smooth_scroll::Smooth,
     pub lyric_motion: crate::smooth_scroll::Smooth,
     pub lyric_details: crate::smooth_scroll::Form,
     pub tag_form: crate::smooth_scroll::Form,
@@ -806,6 +808,7 @@ pub struct Scrollers {
     search_bar: gpui_component::scroll::ScrollbarState,
     pub(crate) library_bar: gpui_component::scroll::ScrollbarState,
     pub(crate) workbench_bar: gpui_component::scroll::ScrollbarState,
+    pub(crate) workbench_flows_bar: gpui_component::scroll::ScrollbarState,
     pub(crate) lyrics_bar: gpui_component::scroll::ScrollbarState,
 }
 
@@ -815,6 +818,7 @@ impl Default for Scrollers {
             search: Default::default(),
             library: Default::default(),
             workbench: Default::default(),
+            workbench_flows: Default::default(),
             lyrics: ListState::new(0, ListAlignment::Top, px(240.)),
             structure: Default::default(),
             structure_bar: Default::default(),
@@ -824,6 +828,7 @@ impl Default for Scrollers {
             search_motion: Default::default(),
             library_motion: Default::default(),
             workbench_motion: Default::default(),
+            workbench_flows_motion: Default::default(),
             lyric_motion: Default::default(),
             lyric_details: Default::default(),
             tag_form: Default::default(),
@@ -834,6 +839,7 @@ impl Default for Scrollers {
             search_bar: Default::default(),
             library_bar: Default::default(),
             workbench_bar: Default::default(),
+            workbench_flows_bar: Default::default(),
             lyrics_bar: Default::default(),
         }
     }

@@ -94,7 +94,10 @@ impl Render for MusicDesk {
             ))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(cx.listener(|this, _: &CloseSettings, _, cx| {
-                if this.cover_viewer {
+                if this.library_folders_dialog_open {
+                    this.library_folders_dialog_open = false;
+                    cx.notify();
+                } else if this.cover_viewer {
                     this.cover_viewer = false;
                     cx.notify();
                 } else if this.lyric_calibration_open {
@@ -132,8 +135,36 @@ impl Render for MusicDesk {
                 }
             }))
             .on_action(cx.listener(
-                |this, event: &crate::workbench::WorkbenchAddAction, _, cx| {
-                    this.workbench_add_selected_action(event.index, cx)
+                |this, event: &crate::workbench::WorkbenchAddAction, window, cx| {
+                    this.workbench_add_selected_action(event.index, event.insert_at, window, cx)
+                },
+            ))
+            .on_action(cx.listener(
+                |this, event: &crate::workbench::WorkbenchSetActionInputKind, _, cx| {
+                    this.workbench_set_action_input_kind(event.index, event.kind, cx)
+                },
+            ))
+            .on_action(cx.listener(
+                |this, event: &crate::workbench::WorkbenchSetActionTarget, _, cx| {
+                    this.workbench_action_target = event.target;
+                    cx.notify();
+                },
+            ))
+            .on_action(cx.listener(
+                |this, event: &crate::workbench::WorkbenchAssetSort, _, cx| {
+                    this.workbench_asset_sort = *event;
+                    cx.notify();
+                },
+            ))
+            .on_action(cx.listener(
+                |this, event: &crate::workbench::WorkbenchSetSortDirection, _, cx| {
+                    this.workbench_asset_sort_descending = event.descending;
+                    cx.notify();
+                },
+            ))
+            .on_action(cx.listener(
+                |this, event: &crate::workbench::WorkbenchSetChoice, window, cx| {
+                    this.workbench_set_choice(&event.input_id, &event.value, window, cx)
                 },
             ))
             .on_action(
@@ -447,6 +478,10 @@ impl MusicDesk {
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.focus_handle.focus(window);
                                         this.page = page;
+                                        if page == Page::Workbench {
+                                            this.workbench_asset_metadata.clear();
+                                            this.workbench_refresh_asset_metadata(cx);
+                                        }
                                         cx.notify();
                                     }))
                             }),
