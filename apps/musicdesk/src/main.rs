@@ -43,6 +43,7 @@ mod ttml_editor;
 mod ui;
 mod watcher;
 mod workbench;
+mod workbench_actions;
 mod workspace;
 
 use domain::Song;

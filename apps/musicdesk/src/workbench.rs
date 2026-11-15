@@ -3709,28 +3709,14 @@ fn preview_workflow(files: &[PathBuf], flow: &Workflow) -> Vec<PreviewRow> {
         let mut operations = Vec::new();
         let mut error = None;
         for step in &steps {
-            let result = match step.action_id.as_str() {
-                "musicdesk.rename_file" => {
-                    rename_target(&current, step, &metadata, duration_seconds, size_bytes)
-                }
-                "musicdesk.move_file" => directory_target(
-                    &current,
-                    step,
-                    true,
-                    &metadata,
-                    duration_seconds,
-                    size_bytes,
-                ),
-                "musicdesk.copy_file" => directory_target(
-                    &current,
-                    step,
-                    false,
-                    &metadata,
-                    duration_seconds,
-                    size_bytes,
-                ),
-                other => Err(anyhow::anyhow!("动作尚未接入执行器：{other}")),
-            };
+            let result = crate::workbench_actions::run(&crate::workbench_actions::StepContext {
+                current: &current,
+                step,
+                metadata: &metadata,
+                duration_seconds,
+                size_bytes,
+            })
+            .map(|outcome| (outcome.target, outcome.move_source));
             match result {
                 Ok((target, move_source)) => {
                     if target != current {
@@ -3858,7 +3844,7 @@ fn build_plan(files: &[PathBuf], flow: &Workflow) -> Result<Vec<PlannedFile>> {
     Ok(plans)
 }
 
-fn rename_target(
+pub(crate) fn rename_target(
     source: &Path,
     step: &WorkflowStep,
     metadata: &crate::library::TrackMetadata,
@@ -3889,7 +3875,7 @@ fn rename_target(
     Ok((source.with_file_name(name), true))
 }
 
-fn directory_target(
+pub(crate) fn directory_target(
     source: &Path,
     step: &WorkflowStep,
     move_source: bool,
@@ -4103,11 +4089,46 @@ fn execute_workflow(files: &[PathBuf], flow: &Workflow) -> Result<ExecutionRepor
     rows.sort_by_key(|a| path_key(&a.source));
     let failed = rows.iter().filter(|row| row.error.is_some()).count();
     let succeeded = rows.len() - failed;
-    Ok(ExecutionReport {
+    let report = ExecutionReport {
         rows,
         succeeded,
         failed,
-    })
+    };
+    let log = crate::settings::settings_path().with_file_name("workbench-runs.jsonl");
+    let _ = append_run_log(&log, flow, &report);
+    Ok(report)
+}
+
+/// Appends one JSON line per run so batch history survives restarts.
+fn append_run_log(path: &Path, flow: &Workflow, report: &ExecutionReport) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let errors: Vec<&str> = report
+        .rows
+        .iter()
+        .filter_map(|row| row.error.as_deref())
+        .take(5)
+        .collect();
+    let line = serde_json::json!({
+        "at": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_secs())
+            .unwrap_or_default(),
+        "flow_id": flow.id,
+        "flow_name": flow.name,
+        "files": report.rows.len(),
+        "succeeded": report.succeeded,
+        "failed": report.failed,
+        "errors": errors,
+    });
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    use std::io::Write;
+    writeln!(file, "{line}")?;
+    Ok(())
 }
 
 fn execute_file(plan: &PlannedFile) -> Result<()> {
@@ -5073,12 +5094,12 @@ fn is_builtin_action_id(id: &str) -> bool {
 }
 
 fn action_execution_status(id: &str) -> &'static str {
-    match id {
-        "musicdesk.rename_file" | "musicdesk.move_file" | "musicdesk.copy_file" => {
-            "内置 · 可在流程执行"
-        }
-        id if is_builtin_action_id(id) => "内置 · 执行器未接入",
-        _ => "自定义 · 仅样例运行",
+    if crate::workbench_actions::executor(id).is_some() {
+        "内置 · 可在流程执行"
+    } else if is_builtin_action_id(id) {
+        "内置 · 执行器未接入"
+    } else {
+        "自定义 · 仅样例运行"
     }
 }
 
@@ -5244,10 +5265,11 @@ fn new_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        ActionInput, ActionTarget, CustomAction, InputKind, WorkbenchDisplayRow, Workflow,
-        WorkflowBundle, WorkflowStep, build_plan, directory_target, execute_workflow,
-        has_workflow_overlap, new_id, path_key, preview_workflow, rename_target, reorder_item,
-        sticky_workbench_group, validate_bundle_actions, validate_workflow,
+        ActionInput, ActionTarget, CustomAction, ExecutionReport, InputKind, PreviewRow,
+        WorkbenchDisplayRow, Workflow, WorkflowBundle, WorkflowStep, append_run_log, build_plan,
+        directory_target, execute_workflow, has_workflow_overlap, new_id, path_key,
+        preview_workflow, rename_target, reorder_item, sticky_workbench_group,
+        validate_bundle_actions, validate_workflow,
     };
     use std::{
         collections::{HashMap, HashSet},
@@ -5593,6 +5615,44 @@ mod tests {
         assert_eq!(parsed.target, ActionTarget::AudioFile);
     }
 
+    #[test]
+    fn a_run_log_line_records_flow_and_counts() {
+        let path = std::env::temp_dir().join(format!(
+            "musicdesk-runs-{}.jsonl",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let flow = Workflow {
+            name: "整理".into(),
+            ..Default::default()
+        };
+        let report = ExecutionReport {
+            rows: vec![
+                PreviewRow {
+                    source: PathBuf::from("a.mp3"),
+                    target: Some(PathBuf::from("b.mp3")),
+                    error: None,
+                },
+                PreviewRow::failure(PathBuf::from("c.mp3"), "目标已存在".into()),
+            ],
+            succeeded: 1,
+            failed: 1,
+        };
+        append_run_log(&path, &flow, &report).unwrap();
+        append_run_log(&path, &flow, &report).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<_> = text.lines().collect();
+        assert_eq!(lines.len(), 2);
+        let value: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(value["flow_name"], "整理");
+        assert_eq!(value["files"], 2);
+        assert_eq!(value["succeeded"], 1);
+        assert_eq!(value["failed"], 1);
+        assert_eq!(value["errors"][0], "目标已存在");
+        std::fs::remove_file(path).ok();
+    }
     #[test]
     fn rename_template_uses_embedded_tags_and_rejects_path_escape() {
         let source = PathBuf::from(r"C:\music\old.mp3");
