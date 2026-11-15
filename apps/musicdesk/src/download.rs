@@ -195,11 +195,11 @@ impl DownloadManager {
         drop(output);
         let result = result.and(flushed.map_err(anyhow::Error::from));
         if let Err(error) = result {
-            let _ = fs::remove_file(&temporary).await;
+            remove_partial(&temporary).await;
             return Err(error);
         }
         if let Err(error) = fs::rename(&temporary, &destination).await {
-            let _ = fs::remove_file(&temporary).await;
+            remove_partial(&temporary).await;
             return Err(error).context("保存下载文件失败");
         }
         Ok(destination)
@@ -319,6 +319,20 @@ impl Drop for TaskPermit {
     }
 }
 
+/// Removes a temporary download file, retrying briefly: on Windows the last
+/// handle (often an antivirus scanner) can close a moment after our own writes.
+async fn remove_partial(path: &Path) {
+    for attempt in 0..6 {
+        match fs::remove_file(path).await {
+            Ok(()) => return,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(_) if attempt < 5 => {
+                tokio::time::sleep(Duration::from_millis(20 * (attempt + 1))).await;
+            }
+            Err(_) => return,
+        }
+    }
+}
 async fn reserve_path(
     directory: &Path,
     file_name: &str,
@@ -612,7 +626,12 @@ mod tests {
         } else {
             assert_eq!(ranges.load(Ordering::Relaxed), 0);
         }
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        assert!(
+            partial_files(&dir).is_empty(),
+            "partial files left: {:?}",
+            partial_files(&dir)
+        );
+        assert!(path.is_file(), "the downloaded file must exist");
         server.abort();
         fs::remove_dir_all(dir).await.unwrap();
     }
@@ -667,11 +686,19 @@ mod tests {
                 .await
                 .is_err()
         );
-        let leftover: Vec<String> = std::fs::read_dir(&dir)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        assert!(leftover.is_empty(), "leftover files: {leftover:?}");
+        // Only our own artifacts matter: other processes (antivirus, indexers)
+        // can drop unrelated temporary files into the download directory.
+        let partial = partial_files(&dir);
+        assert!(
+            partial.is_empty(),
+            "partial files in {}: {partial:?}",
+            dir.display()
+        );
+        let destination = dir.join(crate::domain::safe_filename(&descriptor.song, "mp3"));
+        assert!(
+            !destination.exists(),
+            "a cancelled download must not keep a finished file"
+        );
         server.abort();
         fs::remove_dir_all(dir).await.unwrap();
     }
@@ -731,6 +758,18 @@ mod tests {
         assert_eq!(active_count(&tasks), 1);
         tasks[0].transferring = false;
         assert_eq!(active_count(&tasks), 0);
+    }
+
+    /// Names of our own partial downloads (`*.part`), ignoring foreign temp files.
+    fn partial_files(dir: &std::path::Path) -> Vec<String> {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        entries
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.to_ascii_lowercase().ends_with(".part"))
+            .collect()
     }
 
     fn uuidless_random() -> u128 {
