@@ -17,6 +17,23 @@ enum DownloadEvent {
     Saved(PathBuf),
     Complete(Result<(PathBuf, Option<String>, Option<u64>), String>),
 }
+/// Converts one index page row back into the in-memory track shape.
+pub(crate) fn indexed_track_from_row(row: crate::index::IndexedTrack) -> library::LibraryTrack {
+    library::LibraryTrack {
+        path: row.path,
+        metadata: library::TrackMetadata {
+            title: row.title,
+            artist: row.artist,
+            album: row.album,
+            has_cover: row.has_cover,
+            ..Default::default()
+        },
+        duration_seconds: row.duration_seconds,
+        writable: row.writable,
+        modified_time: 0,
+        created_time: 0,
+    }
+}
 impl MusicDesk {
     pub(crate) fn preview_quality(&mut self, song: Song, quality: String, cx: &mut Context<Self>) {
         self.quality_by_song.insert(song.key(), quality.clone());
@@ -510,6 +527,34 @@ impl MusicDesk {
         })
         .detach();
     }
+    /// Fills the library from the SQLite page cache while the real scan runs, so
+    /// a cold start does not show an empty library. The scan replaces these rows.
+    pub(crate) fn hydrate_library_from_index(&mut self, cx: &mut Context<Self>) {
+        let Some(index) = self.library_index.clone() else {
+            return;
+        };
+        let task = cx.background_executor().spawn(async move {
+            let index = index.lock().ok()?;
+            index.page(0, 500).ok()
+        });
+        cx.spawn(async move |this, cx| {
+            let Some(rows) = task.await else {
+                return;
+            };
+            if rows.is_empty() {
+                return;
+            }
+            let _ = this.update(cx, |this, cx| {
+                if !this.library_tracks.is_empty() {
+                    return;
+                }
+                this.library_tracks = rows.into_iter().map(indexed_track_from_row).collect();
+                this.status = "显示上次扫描的曲库缓存，正在重新扫描…".into();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
     pub(crate) fn scan_library(&mut self, cx: &mut Context<Self>) {
         if self.library_busy || self.matching_busy {
             return;
@@ -593,6 +638,7 @@ impl MusicDesk {
         #[cfg(not(debug_assertions))]
         let fixture = false;
         if !fixture {
+            self.hydrate_library_from_index(cx);
             self.scan_library(cx);
         }
         cx.spawn(async move |this, cx| {
@@ -1430,5 +1476,35 @@ impl MusicDesk {
                 cx,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod index_hydration_tests {
+    use super::indexed_track_from_row;
+    use crate::index::IndexedTrack;
+    use std::path::PathBuf;
+
+    #[test]
+    fn an_index_row_becomes_a_read_only_track_with_its_flags() {
+        let row = IndexedTrack {
+            path: PathBuf::from("D:/Music/夜航.mp3"),
+            title: "夜航".into(),
+            artist: "远山与风".into(),
+            album: "玻璃窗外的音乐".into(),
+            duration_seconds: 213,
+            writable: true,
+            has_cover: true,
+        };
+        let track = indexed_track_from_row(row);
+        assert_eq!(track.metadata.title, "夜航");
+        assert_eq!(track.metadata.artist, "远山与风");
+        assert_eq!(track.duration_seconds, 213);
+        assert!(track.writable);
+        assert!(track.metadata.has_cover);
+        assert!(
+            track.metadata.cover.is_none(),
+            "cached rows carry no image bytes"
+        );
     }
 }

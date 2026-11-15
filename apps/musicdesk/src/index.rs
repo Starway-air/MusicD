@@ -244,21 +244,24 @@ pub(crate) struct IndexedTrack {
     pub artist: String,
     pub album: String,
     pub duration_seconds: u64,
+    pub writable: bool,
+    pub has_cover: bool,
 }
 
 impl LibraryIndex {
     /// One page of tracks ordered by title (then path), for list virtualization.
     ///
-    /// The library page still renders the in-memory view; this API is the piece
-    /// the paged view will consume next.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Used by the startup hydration: the first page fills the library while the
+    /// real scan runs, and a failed scan falls back to these cached rows.
     pub(crate) fn page(&self, offset: usize, limit: usize) -> Result<Vec<IndexedTrack>> {
         let mut statement = self.connection.prepare(
             "SELECT path,
                     json_extract(metadata, '$.title'),
                     json_extract(metadata, '$.artist'),
                     json_extract(metadata, '$.album'),
-                    duration
+                    duration,
+                    writable,
+                    json_extract(metadata, '$.has_cover')
              FROM tracks
              ORDER BY lower(json_extract(metadata, '$.title')), path
              LIMIT ?1 OFFSET ?2",
@@ -270,6 +273,8 @@ impl LibraryIndex {
                 artist: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
                 album: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
                 duration_seconds: row.get::<_, i64>(4).unwrap_or(0).max(0) as u64,
+                writable: false,
+                has_cover: false,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -306,6 +311,8 @@ impl LibraryIndex {
                     artist: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
                     album: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
                     duration_seconds: row.get::<_, i64>(4).unwrap_or(0).max(0) as u64,
+                    writable: row.get::<_, Option<i64>>(5).unwrap_or(Some(0)) != Some(0),
+                    has_cover: row.get::<_, Option<i64>>(6).unwrap_or(Some(0)) != Some(0),
                 })
             })?;
             let mut matches = rows.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -330,6 +337,8 @@ impl LibraryIndex {
                     artist: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
                     album: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
                     duration_seconds: row.get::<_, i64>(4).unwrap_or(0).max(0) as u64,
+                    writable: row.get::<_, Option<i64>>(5).unwrap_or(Some(0)) != Some(0),
+                    has_cover: row.get::<_, Option<i64>>(6).unwrap_or(Some(0)) != Some(0),
                 })
             })?;
             for row in rows.collect::<rusqlite::Result<Vec<_>>>()? {
@@ -366,6 +375,8 @@ impl LibraryIndex {
                 artist: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
                 album: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
                 duration_seconds: row.get::<_, i64>(4).unwrap_or(0).max(0) as u64,
+                writable: false,
+                has_cover: false,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
