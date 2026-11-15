@@ -149,7 +149,7 @@ impl Scanner {
                 tracks.push(track);
                 continue;
             }
-            let track = crate::library::read_track(&path).unwrap_or_else(|_| {
+            let track = crate::library::read_track_summary(&path).unwrap_or_else(|_| {
                 crate::library::LibraryTrack {
                     path: path.clone(),
                     metadata: Default::default(),

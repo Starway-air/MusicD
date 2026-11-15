@@ -38,7 +38,7 @@ MusicD 是 Rust 2024 单一 Cargo workspace，应用位于 `apps/musicdesk`，�
 | `workbench.rs` | 工作集、流程和动作定义、导入导出、预览编排、`workbench-runs.jsonl` 执行记录。 |
 | `lyrics.rs`, `lyric_workspace.rs`, `lyric_advanced.rs`, `ttml_editor.rs` | 歌词模型、编辑器、TTML 结构和注音编辑。 |
 | `lyric_timeline.rs`, `audio_analysis.rs`, `calibration.rs`, `syllables.rs` | 时间轴、波形/频谱、延迟校准、离线英语音节拆分。 |
-| `library.rs`, `selection.rs`, `thumbnails.rs`, `watcher.rs` | 音频标签访问、列表选择、封面缩略图和曲库变化跟踪。 |
+| `library.rs`, `selection.rs`, `thumbnails.rs`, `watcher.rs` | 音频标签访问（`read_track` 全量 / `read_track_summary` 列表摘要）、列表选择、封面缩略图和曲库变化跟踪。 |
 | `folder_dialog.rs`, `file_actions.rs`, `tray.rs` | 原生目录对话框、打开/定位文件和系统托盘。 |
 | `smoke.rs` | 仅 debug 编译的隔离场景与 UI 验收动作。 |
 

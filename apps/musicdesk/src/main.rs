@@ -337,6 +337,62 @@ impl MusicDesk {
         cx.notify();
     }
 
+    /// Loads the full metadata (lyrics, extended tags) for the selected file.
+    ///
+    /// The library list only keeps summaries; the editor and lyric panel need the
+    /// heavy fields, so they are read once per selection and folded back into the
+    /// in-memory row.
+    fn load_full_track_metadata(
+        &mut self,
+        path: std::path::PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let task = self
+            .runtime
+            .spawn_blocking(move || library::read_track(&path));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(full)) = task.await else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.selected_library_path.as_ref() != Some(&full.path) {
+                    return;
+                }
+                if let Some(track) = this
+                    .library_tracks
+                    .iter_mut()
+                    .find(|track| track.path == full.path)
+                {
+                    track.metadata = full.metadata.clone();
+                }
+                if this.lyric_document.lines.is_empty()
+                    && !full.metadata.lyrics.is_empty()
+                    && this.lyrics_input.read(cx).value().trim().is_empty()
+                {
+                    this.lyric_document = lyrics::Document::parse(&full.metadata.lyrics);
+                    this.lyrics_input.update(cx, |state, cx| {
+                        state.set_value(full.metadata.lyrics.clone(), window, cx)
+                    });
+                }
+                for (input, field) in this
+                    .extra_tag_inputs
+                    .iter()
+                    .zip(library::MetadataField::EXTRA_INPUTS)
+                {
+                    if !input.read(cx).value().trim().is_empty() {
+                        continue;
+                    }
+                    let value = field.value(&full.metadata).to_owned();
+                    if !value.is_empty() {
+                        input.update(cx, |state, cx| state.set_value(value, window, cx));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
     fn select_library_track(
         &mut self,
         track: library::LibraryTrack,
@@ -410,6 +466,8 @@ impl MusicDesk {
         self.lyrics_input.update(cx, |state, cx| {
             state.set_value(metadata.lyrics, window, cx);
         });
+        // The list keeps summaries; pull lyrics and extended tags for this file.
+        self.load_full_track_metadata(track.path.clone(), window, cx);
         cx.notify();
     }
 }

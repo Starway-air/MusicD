@@ -405,7 +405,7 @@ mod tests {
 
     #[tokio::test]
     async fn reserves_unique_sibling_names_without_clobbering() {
-        let dir = std::env::temp_dir().join(format!("musicdesk-{}", uuidless_random()));
+        let dir = unique_temp_dir("musicdesk");
         fs::create_dir_all(&dir).await.unwrap();
         let song = Song {
             provider_id: "chksz",
@@ -476,7 +476,7 @@ mod tests {
             size_bytes: None,
         };
         let manager = DownloadManager::new(1).unwrap();
-        let dir = std::env::temp_dir().join(format!("musicdesk-stream-{}", uuidless_random()));
+        let dir = unique_temp_dir("musicdesk-stream");
         let events = Mutex::new(Vec::new());
         let path = manager
             .download(&descriptor, &dir, &AtomicBool::new(false), |r, t| {
@@ -598,7 +598,7 @@ mod tests {
                 cover_url: None,
             },
         };
-        let dir = std::env::temp_dir().join(format!("musicdesk-range-{}", uuidless_random()));
+        let dir = unique_temp_dir("musicdesk-range");
         let events = std::sync::Mutex::new(Vec::new());
         let path = tokio::time::timeout(
             Duration::from_secs(20),
@@ -673,8 +673,7 @@ mod tests {
                 cover_url: None,
             },
         };
-        let dir =
-            std::env::temp_dir().join(format!("musicdesk-range-cancel-{}", uuidless_random()));
+        let dir = unique_temp_dir("musicdesk-range-cancel");
         let cancel = std::sync::atomic::AtomicBool::new(false);
         assert!(
             manager
@@ -772,10 +771,14 @@ mod tests {
             .collect()
     }
 
-    fn uuidless_random() -> u128 {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
+    /// Unique per test: a timestamp alone repeats inside one 100ns tick, and two
+    /// parallel tests sharing a directory delete each other's files.
+    fn unique_temp_dir(prefix: &str) -> std::path::PathBuf {
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        std::env::temp_dir().join(format!(
+            "{prefix}-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ))
     }
 }

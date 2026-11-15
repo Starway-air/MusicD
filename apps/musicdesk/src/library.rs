@@ -48,22 +48,39 @@ pub fn file_times(path: &Path) -> (u64, u64) {
     )
 }
 
+/// Reads only what the library list needs (no lyrics, no extended tags).
+///
+/// Lyrics can be several kilobytes per file; keeping them for the whole library
+/// in memory is what this summary mode avoids. The editor loads the full track
+/// on demand.
+pub fn read_track_summary(path: &Path) -> Result<LibraryTrack> {
+    read_track_impl(path, false)
+}
+
 pub fn read_track(path: &Path) -> Result<LibraryTrack> {
+    read_track_impl(path, true)
+}
+
+fn read_track_impl(path: &Path, full: bool) -> Result<LibraryTrack> {
     let tagged_file = Probe::open(path)?.read().context("无法读取音频标签")?;
     let tag = tagged_file
         .primary_tag()
         .or_else(|| tagged_file.first_tag());
     let mut metadata = tag
         .map(|tag| TrackMetadata {
-            extra: MetadataField::ALL
-                .into_iter()
-                .filter_map(|f| {
-                    f.extra_key().and_then(|key| {
-                        tag.get_string(f.item_key()?)
-                            .map(|v| (key.to_owned(), v.to_owned()))
+            extra: if full {
+                MetadataField::ALL
+                    .into_iter()
+                    .filter_map(|f| {
+                        f.extra_key().and_then(|key| {
+                            tag.get_string(f.item_key()?)
+                                .map(|v| (key.to_owned(), v.to_owned()))
+                        })
                     })
-                })
-                .collect(),
+                    .collect()
+            } else {
+                Default::default()
+            },
             has_cover: !tag.pictures().is_empty(),
             cover: None,
             title: tag
@@ -82,11 +99,14 @@ pub fn read_track(path: &Path) -> Result<LibraryTrack> {
                 .get_string(ItemKey::AlbumArtist)
                 .map(str::to_owned)
                 .unwrap_or_default(),
-            lyrics: tag
-                .get_string(ItemKey::UnsyncLyrics)
-                .or_else(|| tag.get_string(ItemKey::Lyrics))
-                .map(str::to_owned)
-                .unwrap_or_default(),
+            lyrics: if full {
+                tag.get_string(ItemKey::UnsyncLyrics)
+                    .or_else(|| tag.get_string(ItemKey::Lyrics))
+                    .map(str::to_owned)
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            },
             genre: tag
                 .genre()
                 .map(|value| value.into_owned())
@@ -105,7 +125,7 @@ pub fn read_track(path: &Path) -> Result<LibraryTrack> {
                 .unwrap_or_default(),
         })
         .unwrap_or_default();
-    if metadata.lyrics.is_empty() {
+    if full && metadata.lyrics.is_empty() {
         metadata.lyrics = std::fs::read_to_string(sidecar_lrc_path(path)).unwrap_or_default();
     }
     let info = std::fs::metadata(path).ok();
@@ -480,6 +500,25 @@ pub fn sidecar_lrc_path(audio_path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn summaries_skip_sidecar_lyrics_while_full_reads_keep_them() {
+        let dir = std::env::temp_dir().join(format!(
+            "musicdesk-summary-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tone.mp3");
+        std::fs::write(&path, include_bytes!("../tests/fixtures/tone.mp3")).unwrap();
+        std::fs::write(path.with_extension("lrc"), "[00:01.00]旁白歌词").unwrap();
+        let summary = read_track_summary(&path).unwrap();
+        assert!(summary.metadata.lyrics.is_empty());
+        let full = read_track(&path).unwrap();
+        assert!(full.metadata.lyrics.contains("旁白歌词"));
+        std::fs::remove_dir_all(dir).ok();
+    }
     #[test]
     fn selected_fields_round_trip_across_common_formats() {
         let fixtures: [(&str, &[u8]); 5] = [
