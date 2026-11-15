@@ -33,6 +33,7 @@ mod smooth_scroll;
 mod syllables;
 mod tag_sources;
 mod tag_workspace;
+mod task;
 mod thumbnails;
 mod tray;
 mod ttml_editor;
@@ -157,7 +158,7 @@ struct MusicDesk {
     scrollers: workspace::Scrollers,
     previews: HashMap<String, workspace::QualityPreview>,
     search_busy: bool,
-    search_generation: u64,
+    search_scope: task::TaskScope,
     search_query: String,
     selection_anchor: Option<std::path::PathBuf>,
 
@@ -176,7 +177,7 @@ struct MusicDesk {
     library_scanner: Arc<std::sync::Mutex<watcher::Scanner>>,
     matching_busy: bool,
     candidate_searching: bool,
-    candidate_generation: u64,
+    candidate_scope: task::TaskScope,
     match_cancel: Arc<AtomicBool>,
     match_candidates: Vec<matching::Candidate>,
     candidate_path: Option<std::path::PathBuf>,
@@ -279,8 +280,7 @@ impl MusicDesk {
         self.previews.clear();
         self.search_query = keyword.clone();
         let sources = self.enabled_sources;
-        self.search_generation += 1;
-        let generation = self.search_generation;
+        let (ticket, token) = self.search_scope.begin();
         self.search_busy = true;
         self.selected_search = None;
         self.status = "正在聚合搜索已启用来源…".into();
@@ -294,8 +294,11 @@ impl MusicDesk {
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
+            if token.cancelled() {
+                return;
+            }
             let _ = this.update(cx, |this, cx| {
-                if generation != this.search_generation {
+                if !this.search_scope.is_current(ticket) {
                     return;
                 }
                 this.search_busy = false;
@@ -711,7 +714,7 @@ fn main() {
                             scrollers: Default::default(),
                             previews: HashMap::new(),
                             search_busy: false,
-                            search_generation: 0,
+                            search_scope: task::TaskScope::default(),
                             search_query: String::new(),
                             selection_anchor: None,
                             cover_zoom: 1.,
@@ -731,7 +734,7 @@ fn main() {
                             )),
                             matching_busy: false,
                             candidate_searching: false,
-                            candidate_generation: 0,
+                            candidate_scope: task::TaskScope::default(),
                             match_cancel: Arc::new(AtomicBool::new(false)),
                             match_candidates: Vec::new(),
                             candidate_path: None,

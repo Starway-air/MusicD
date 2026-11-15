@@ -38,7 +38,8 @@ impl MusicDesk {
         let key = self.api_key.clone().unwrap_or_default();
         self.previews
             .insert(cache_key.clone(), QualityPreview::Loading);
-        let generation = self.search_generation;
+        let ticket = self.search_scope.ticket();
+        let scope_token = self.search_scope.token();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         self.runtime.spawn(async move {
             let result = async {
@@ -54,9 +55,12 @@ impl MusicDesk {
         });
         cx.spawn(async move |this, cx| {
             while let Some(result) = rx.recv().await {
+                if scope_token.cancelled() {
+                    break;
+                }
                 if this
                     .update(cx, |this, cx| {
-                        if this.search_generation != generation {
+                        if !this.search_scope.is_current(ticket) {
                             return;
                         }
                         this.previews.insert(
@@ -93,14 +97,14 @@ impl MusicDesk {
         {
             *size_loading = true;
         }
-        let generation = self.search_generation;
+        let ticket = self.search_scope.ticket();
         let task = self
             .runtime
             .spawn(async move { ChkszProvider::new(key)?.file_size(&descriptor).await });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
-                if generation != this.search_generation {
+                if !this.search_scope.is_current(ticket) {
                     return;
                 }
                 if let Some(QualityPreview::Ready {
@@ -163,7 +167,7 @@ impl MusicDesk {
             cx.notify();
             return;
         }
-        let generation = self.search_generation;
+        let ticket = self.search_scope.ticket();
         let task_song = song.clone();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         self.runtime.spawn(async move {
@@ -210,7 +214,7 @@ impl MusicDesk {
             while let Some((quality, state)) = rx.recv().await {
                 if this
                     .update(cx, |this, cx| {
-                        if generation != this.search_generation {
+                        if !this.search_scope.is_current(ticket) {
                             return;
                         }
                         let cache_key = format!("{}:{quality}", song.key());
@@ -811,8 +815,7 @@ impl MusicDesk {
             settings.tag_source_order = settings.lyric_source_order;
         }
         self.candidate_searching = true;
-        self.candidate_generation = self.candidate_generation.wrapping_add(1);
-        let generation = self.candidate_generation;
+        let (ticket, token) = self.candidate_scope.begin();
         self.candidate_path = Some(path.clone());
         self.match_candidates.clear();
         self.thumbnail_cache.retain(|_, image| image.is_some());
@@ -833,9 +836,12 @@ impl MusicDesk {
         });
         cx.spawn(async move |this, cx| {
             while let Some(rows) = rx.recv().await {
+                if token.cancelled() {
+                    break;
+                }
                 let batch = matching::rank(&track, rows);
                 let _ = this.update(cx, |this, cx| {
-                    if this.candidate_generation != generation
+                    if !this.candidate_scope.is_current(ticket)
                         || this.selected_library_path.as_ref() != Some(&path)
                         || this.match_scope != scope
                         || this.candidate_path.as_ref() != Some(&path)
@@ -876,7 +882,7 @@ impl MusicDesk {
             }
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
-                if this.candidate_generation != generation
+                if !this.candidate_scope.is_current(ticket)
                     || this.selected_library_path.as_ref() != Some(&path)
                     || this.match_scope != scope
                 {

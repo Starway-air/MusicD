@@ -126,6 +126,7 @@ impl MusicDesk {
                     Some(
                         ui::icon_button("close-match-dialog", "x", "关闭候选窗口")
                             .on_click(cx.listener(|this, _, _, cx| {
+                                this.candidate_scope.cancel();
                                 this.close_overlay(crate::overlays::Overlay::MatchPicker, cx);
                                 cx.notify();
                             }))

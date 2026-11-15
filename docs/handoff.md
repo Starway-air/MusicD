@@ -15,6 +15,7 @@
 - 动效：弹窗 150ms 淡入 + 8px 上移；提示条 120ms 淡入 + 4px 位移，保留原有 300ms 淡出。
 - P0.1（未提交前置状态）：六个模态浮层（文件夹弹窗、候选、封面预览、校准、流程编辑器、动作库）从布尔字段改为 `overlays::OverlayStack`；Escape 先按栈顶关闭（匹配进行中不可关闭），再走一次性瞬态层判定；`overlays.rs` 配 3 个栈单测。文件夹弹窗、匹配候选、封面预览、打轴校准已改由根节点按栈顺序统一绘制（`render_overlays`），遮罩点击调用同一条顶层关闭路径；流程编辑器与动作库因为依赖页面内的步骤/流程局部状态，仍留在工作台页内绘制。焦点陷阱尚未实现，端到端按键验收留给交互验收阶段。
 - P0.2（进行中）：新增 `ui::list_viewport`，把“相对容器 + 平滑滚动区域 + 可选置顶覆盖层 + 滚动条 + 探针”的列表装配收进一处；搜索页、曲库页（含文件夹置顶条）、工作台文件/流程（含置顶分组条）与 TTML 结构树已迁移；候选列表仍用组件自带的滚动条，等它需要平滑滚动时再并入。
+- P0.3（完成）：新增 `task::TaskScope`（代次 + 取消令牌 + 票根），搜索与候选查询改为“开始即换票、回传校验票根”，异步侧用令牌在 await 后跳过过期结果；关闭候选弹窗会取消进行中的查询。批量自动匹配仍用独立的 `match_cancel`，因为它有单独的“停止匹配”按钮和更长的生命周期。3 个作用域单测固定“换票即失效、取消不改票、新票新令牌”。
 - 设计复盘见 [design-review.md](design-review.md)：列出会推翻的十项实现（巨型状态、布尔浮层、索引数组建模、列表装配重复、异步无作用域、歌词整串模型、曲库无索引、动作执行器、拖拽交互、验收方式）与 P0/P1/P2 路线。已落地其中最小一步：`layout.rs` 的 Escape 改由 `OverlayPresence` + `top_overlay()` 单一有序判定，并加单元测试；浮层状态本身仍是布尔字段，栈化留给 P0。
 - TTML 分组/注音工具（未提交）：结构树 48px → 40px，行内改节点图标 + `div/p/span` 类别徽标 + 声部/角色 + 居中文本 + 右对齐时间段（`开始 – 结束`），选中强调底色、悬停浅底色；操作按钮收进一条分段轨道，“应用字段修改”移到标题行右侧；字段面板改为最多三列、每个输入有边框字段壳，并显式绑定内容宽度，避免右侧字段被裁。注音行的第二行不再重复显示声部。
 - 流程编辑器（未提交）：步骤行 44px（拖动把手 + 序号方标 + 13px 动作名 + 上/下/移除），选中行强调底色与描边；拖动落点用强调色描边；“前插入/后插入”收成一行并可在窄窗口缩短；参数面板字段名改到输入框上方、输入带字段壳、“保存步骤参数”右对齐；`WorkbenchDragPreview` 改为圆角卡片 + 强调描边 + 计数图标。窄窗口隐藏上移/下移按钮（保留整行拖动），并恢复名称与并行度同排以满足步骤列表 ≥100px 的验收约束。
@@ -22,11 +23,11 @@
 
 ## 验证与产物
 
-已推送代码提交 `7707072` 已通过 `cargo fmt --all -- --check`、`cargo clippy -p musicdesk --all-targets --locked -- -D warnings`、`cargo test -p musicdesk --locked`（147 passed、0 failed、4 ignored）、Debug 与隔离 Release 构建、`git diff --check`。
+已推送代码提交 `7707072` 已通过 `cargo fmt --all -- --check`、`cargo clippy -p musicdesk --all-targets --locked -- -D warnings`、`cargo test -p musicdesk --locked`（150 passed、0 failed、4 ignored）、Debug 与隔离 Release 构建、`git diff --check`。
 
 本轮 UI 统一改动（未提交）已通过：
 
-- `cargo fmt --all -- --check`、`cargo clippy -p musicdesk --all-targets --locked -- -D warnings`、`cargo test -p musicdesk --locked`：147 passed、0 failed、4 ignored
+- `cargo fmt --all -- --check`、`cargo clippy -p musicdesk --all-targets --locked -- -D warnings`、`cargo test -p musicdesk --locked`：150 passed、0 failed、4 ignored
 - `cargo build -p musicdesk`
 - `scripts/verify-ui-layout.ps1`：`library`、`settings-sources`、`queue`、`workbench`、`lyrics-structure` 在 `820x560`/侧栏 240 通过；`library`、`library-grouped`、`settings-general`、`workbench-scroll`、`lyrics-wrapped`、`tags` 在 `1280x800`/侧栏 360 通过
 - 二级界面探针：`candidates`、`library-folders-dialog`、`workbench-editor`、`workbench-actions`、`workbench-action-review`、`workbench-flow-review`、`lyrics-calibration` 在 `820x560` 通过；`candidates`、`cover-candidates`、`workbench-editor`、`workbench-actions`、`tags`、`library-menu` 在 `1280x800`/侧栏 360 通过
