@@ -749,7 +749,7 @@ impl MusicDesk {
 impl MusicDesk {
     pub(crate) fn render_unified_sources(&self, cap: &'static str, cx: &mut Context<Self>) -> Div {
         let builtins: Vec<usize> = if cap == "musicUrl" {
-            self.settings.source_order.to_vec()
+            self.settings.download_sources.order().to_vec()
         } else if cap == "getLyrics" {
             self.settings
                 .lyric_source_order
@@ -788,7 +788,7 @@ impl MusicDesk {
                     .unwrap_or_default();
                 let enabled = if let Some(i) = builtin {
                     match cap {
-                        "musicUrl" => self.enabled_sources[i],
+                        "musicUrl" => self.settings.download_sources.enabled(i),
                         "getLyrics" => self.settings.lyric_sources[i],
                         "searchCovers" => super::builtin_cover_enabled(i),
                         _ => self.settings.tag_sources[i],

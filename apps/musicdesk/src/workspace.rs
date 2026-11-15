@@ -109,8 +109,7 @@ impl MusicDesk {
     ) -> impl IntoElement {
         let indices = search_order::ordered_indices(
             &self.results,
-            self.enabled_sources,
-            self.settings.source_order,
+            &self.settings.download_sources,
             self.settings.search_sort,
             &self.search_query,
         );
@@ -270,11 +269,15 @@ impl MusicDesk {
                             .gap(px(8.))
                             .child(label("来源"))
                             .children(
-                                ["网易云音乐", "QQ 音乐", "酷狗音乐"]
-                                    .into_iter()
-                                    .enumerate()
+                                (0..crate::sources::DOWNLOAD_SOURCE_COUNT)
+                                    .map(|i| (i, crate::sources::download_label(i)))
                                     .map(|(i, name)| {
-                                        chip(("source", i), name, self.enabled_sources[i]).on_click(
+                                        chip(
+                                            ("source", i),
+                                            name,
+                                            self.settings.download_sources.enabled(i),
+                                        )
+                                        .on_click(
                                             cx.listener(move |this, _, _, cx| {
                                                 this.toggle_source(i, cx)
                                             }),

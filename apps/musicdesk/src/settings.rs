@@ -1,3 +1,4 @@
+use crate::sources::DownloadSources;
 use anyhow::Result;
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
@@ -117,9 +118,8 @@ pub struct AppSettings {
     pub library_double_click_matches: bool,
     pub library_sort: LibrarySort,
     pub library_sort_descending: bool,
-    pub source_order: [usize; 3],
+    pub download_sources: DownloadSources,
     pub search_sort: SearchSort,
-    pub enabled_sources: [bool; 3],
 }
 
 impl Default for AppSettings {
@@ -168,9 +168,8 @@ impl Default for AppSettings {
             library_double_click_matches: true,
             library_sort: LibrarySort::Filename,
             library_sort_descending: false,
-            source_order: [0, 1, 2],
+            download_sources: DownloadSources::default(),
             search_sort: SearchSort::Source,
-            enabled_sources: [true; 3],
         }
     }
 }
@@ -198,7 +197,11 @@ pub fn settings_path() -> PathBuf {
 pub fn load_settings() -> AppSettings {
     let mut settings: AppSettings = fs::read(settings_path())
         .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .map(|mut value| {
+            migrate_legacy_sources(&mut value);
+            serde_json::from_value::<AppSettings>(value).unwrap_or_default()
+        })
         .unwrap_or_default();
     let mut sorted = settings.lyric_source_order;
     sorted.sort_unstable();
@@ -225,6 +228,32 @@ pub fn load_settings() -> AppSettings {
         .first()
         .map(|folder| folder.path.clone());
     settings
+}
+
+/// Old configs stored the download sources as two arrays; rewrite them into the
+/// per-source policy object before deserialising.
+fn migrate_legacy_sources(value: &mut serde_json::Value) {
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    if object.contains_key("download_sources") {
+        return;
+    }
+    let enabled = object.remove("enabled_sources");
+    let order = object.remove("source_order");
+    if enabled.is_none() && order.is_none() {
+        return;
+    }
+    let enabled = enabled
+        .and_then(|value| serde_json::from_value::<[bool; 3]>(value).ok())
+        .unwrap_or([true; 3]);
+    let order = order
+        .and_then(|value| serde_json::from_value::<[usize; 3]>(value).ok())
+        .unwrap_or([0, 1, 2]);
+    object.insert(
+        "download_sources".into(),
+        serde_json::json!({ "enabled": enabled, "order": order }),
+    );
 }
 
 pub fn save_settings(settings: &AppSettings) -> Result<()> {
@@ -266,6 +295,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn legacy_download_source_arrays_migrate_into_policies() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(r#"{"enabled_sources":[true,false,true],"source_order":[2,1,0]}"#)
+                .unwrap();
+        migrate_legacy_sources(&mut value);
+        let settings: AppSettings = serde_json::from_value(value).unwrap();
+        assert!(settings.download_sources.enabled(0));
+        assert!(!settings.download_sources.enabled(1));
+        assert!(settings.download_sources.enabled(2));
+        assert_eq!(settings.download_sources.order(), [2, 1, 0]);
+        let saved = serde_json::to_value(&settings).unwrap();
+        assert!(
+            saved.get("enabled_sources").is_none(),
+            "the legacy arrays must not be written again"
+        );
+        assert!(saved.get("download_sources").is_some());
+    }
+    #[test]
     fn existing_settings_keep_download_preferences_and_gain_ui_defaults() {
         let settings: AppSettings = serde_json::from_str(
             r#"{"auto_tag_downloads":true,"embed_lyrics":false,"save_sidecar_lrc":true}"#,
@@ -280,7 +327,7 @@ mod tests {
                 false, false, false, false, false, false, false, false, false, false
             ]
         );
-        assert_eq!(settings.source_order, [0, 1, 2]);
+        assert_eq!(settings.download_sources.order(), [0, 1, 2]);
         assert_eq!(settings.search_sort, SearchSort::Source);
         assert!(!settings.embed_lyrics);
         assert_eq!(settings.appearance, Appearance::System);

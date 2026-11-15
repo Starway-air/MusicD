@@ -110,8 +110,7 @@ impl MusicDesk {
     }
 
     pub fn toggle_source(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.enabled_sources[index] = !self.enabled_sources[index];
-        self.settings.enabled_sources = self.enabled_sources;
+        self.settings.download_sources.toggle(index);
         if let Err(error) = settings::save_settings(&self.settings) {
             self.settings_status = format!("保存来源设置失败：{error}");
         }

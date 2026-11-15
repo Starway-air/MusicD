@@ -30,6 +30,7 @@ mod settings;
 #[cfg(debug_assertions)]
 mod smoke;
 mod smooth_scroll;
+mod sources;
 mod syllables;
 mod tag_sources;
 mod tag_workspace;
@@ -109,7 +110,7 @@ struct MusicDesk {
     api_key: Option<String>,
     page: Page,
     results: Vec<Song>,
-    enabled_sources: [bool; 3],
+
     quality_by_song: HashMap<String, String>,
     library_tracks: Vec<library::LibraryTrack>,
     workbench_state: workbench::WorkbenchState,
@@ -272,14 +273,14 @@ impl MusicDesk {
             cx.notify();
             return;
         }
-        if !self.enabled_sources.iter().any(|on| *on) {
+        if !self.settings.download_sources.any_enabled() {
             self.status = "请至少启用一个搜索来源".into();
             cx.notify();
             return;
         }
         self.previews.clear();
         self.search_query = keyword.clone();
-        let sources = self.enabled_sources;
+        let sources = self.settings.download_sources.enabled_array();
         let (ticket, token) = self.search_scope.begin();
         self.search_busy = true;
         self.selected_search = None;
@@ -405,11 +406,9 @@ impl MusicDesk {
 
 impl MusicDesk {
     fn source_enabled(&self, platform: &str) -> bool {
-        match platform {
-            "netease" => self.enabled_sources[0],
-            "qq" => self.enabled_sources[1],
-            "kugou" => self.enabled_sources[2],
-            _ => true,
+        match sources::download_index(platform) {
+            Some(index) => self.settings.download_sources.enabled(index),
+            None => true,
         }
     }
 }
@@ -632,7 +631,7 @@ fn main() {
                             api_key: settings::load_api_key(),
                             page: Page::Search,
                             results: Vec::new(),
-                            enabled_sources: settings.enabled_sources,
+
                             quality_by_song: HashMap::new(),
                             library_tracks: Vec::new(),
                             workbench_state: workbench::load_state(),

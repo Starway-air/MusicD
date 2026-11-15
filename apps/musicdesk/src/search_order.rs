@@ -42,12 +42,12 @@ fn relevance(song: &Song, query: &str) -> f64 {
 }
 pub fn ordered_indices(
     songs: &[Song],
-    enabled: [bool; 3],
-    order: [usize; 3],
+    sources: &crate::sources::DownloadSources,
     mode: SearchSort,
     query: &str,
 ) -> Vec<usize> {
-    let order = normalized_order(order);
+    let enabled = sources.enabled_array();
+    let order = normalized_order(sources.order());
     let unified = crate::plugins::source_order("musicUrl", &order);
     let rank = |song: &Song| {
         let key = if crate::plugins::is_plugin(song) {
@@ -79,6 +79,10 @@ pub fn ordered_indices(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sources(enabled: [bool; 3], order: [usize; 3]) -> crate::sources::DownloadSources {
+        crate::sources::DownloadSources::from_legacy(enabled, order)
+    }
     fn song(platform: &'static str, title: &str) -> Song {
         Song {
             provider_id: "test",
@@ -101,14 +105,18 @@ mod tests {
             song("qq", "D"),
         ];
         assert_eq!(
-            ordered_indices(&songs, [true; 3], [1, 2, 0], SearchSort::Source, ""),
+            ordered_indices(
+                &songs,
+                &sources([true; 3], [1, 2, 0]),
+                SearchSort::Source,
+                ""
+            ),
             [1, 3, 2, 0]
         );
         assert_eq!(
             ordered_indices(
                 &songs,
-                [true, false, true],
-                [1, 2, 0],
+                &sources([true, false, true], [1, 2, 0]),
                 SearchSort::Source,
                 ""
             ),
@@ -124,11 +132,21 @@ mod tests {
             song("kugou", "Hello Live"),
         ];
         assert_eq!(
-            ordered_indices(&songs, [true; 3], [0, 1, 2], SearchSort::Relevance, "hello"),
+            ordered_indices(
+                &songs,
+                &sources([true; 3], [0, 1, 2]),
+                SearchSort::Relevance,
+                "hello"
+            ),
             [1, 2, 0]
         );
         assert_eq!(
-            ordered_indices(&songs, [true; 3], [0, 1, 2], SearchSort::Title, ""),
+            ordered_indices(
+                &songs,
+                &sources([true; 3], [0, 1, 2]),
+                SearchSort::Title,
+                ""
+            ),
             [0, 1, 2]
         );
     }
