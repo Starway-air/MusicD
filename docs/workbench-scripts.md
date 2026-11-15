@@ -1,55 +1,42 @@
-# 工作台自定义动作脚本接口草案
+# 工作台流程与动作
 
-状态：接口草案；动作定义编辑、独立动作库和 `.mdaction.zip` 导入/导出已有首版。动作可选择音频文件、自动化流程、本地曲库或系统作为目标；动作参数可通过图形编辑器声明类型、默认值、文本提示和枚举值；流程编辑器据此生成输入框、下拉选择或布尔控件。动作保存后会校验并更新引用该动作的流程步骤。单独动作包导入会显示版本及权限差异并要求用户确认。动作库可在独立受限 worker 中运行 JSON 样例，但 worker 不暴露文件、网络或系统能力。自定义源码尚不能通过工作流执行；流程 v1 可引用并携带已安装的动作定义，流程包导入现在会先审阅新增动作的版本、许可证和权限，冲突时整包拒绝，确认后才安装。生产工作流执行器和完整权限宿主仍待实现，本文件不代表这些能力已可用于生产流程。
+本文区分已实现能力与后续执行器设计。用户界面见 [ui-workflows.md](ui-workflows.md)，数据和文件安全约定见 [architecture.md](architecture.md)，交接状态见 [handoff.md](handoff.md)。
 
-## 设计目标
+## 当前实现
 
-自定义动作是一种可分享的工作台能力；流程只是对动作的顺序和参数赋值。动作包与流程包分离，流程包可以携带未安装的动作实现，但导入时须先显示来源、版本、权限和文件变更范围，再由用户确认安装。插件代码属于受信任代码，执行放在独立进程，不把进程内 JS 运行时当安全边界。
+- 流程按顺序处理工作集内的文件；每个文件按步骤顺序执行，流程并行度限制同时处理的文件数。
+- 当前生产执行器支持标签模板重命名、复制和移动。执行前重新构建计划，拒绝路径逃逸、批内重复目标和已存在目标；不覆盖文件。移动在目标复制成功后才删除源文件。
+- 流程状态存于 `workbench.json`，动作定义存于 `actions.json`。保留旧流程内嵌动作格式的读取迁移。流程包使用 `.mdflow.json`；动作包使用 `.mdaction.zip`。
+- 动作 schema 可声明输入类型、显示名、必填、默认值、提示和枚举项；流程编辑器据此显示控件。保存动作定义时校验并迁移引用流程中的参数值。
+- 动作包和流程包导入前检查 ID/版本、权限声明及冲突，供用户审阅；拒绝的导入不应部分写入。
+- 自定义源码可在独立 QuickJS worker 中运行 JSON 样例。worker 不提供文件、网络或系统能力，因此样例通过不代表它能在生产流程中执行。
+- 内置动作实现位于 Rust 执行器中。动作库可编辑允许覆盖的名称、目标和参数元数据，并恢复默认值；不能编辑或热替换 Rust 执行代码。内置动作参数 ID 和类型受对应执行器约束。
 
-## 拟定动作包
+动作定义包含类别、版本、输入/输出描述、目标、权限、资源范围、并发/错误策略与实现哈希等元数据；这些声明不代表执行器已经实现其能力。未接入执行器的动作必须在预览/执行前明确阻止，不能空跑或报告成功。
 
-动作包为 ZIP，包含 `manifest.json`、入口 JS 文件和可选 README/许可证。清单建议字段：
+## 生产自定义动作的完成条件
 
-```json
-{
-  "formatVersion": 1,
-  "id": "example.normalize-tags",
-  "name": "标准化标签",
-  "version": "1.0.0",
-  "license": "MIT",
-  "entry": "action.js",
-  "capabilities": ["audio.metadata.read", "audio.metadata.write"],
-  "inputs": [
-    { "id": "trimWhitespace", "type": "boolean", "label": "清理首尾空格", "default": true }
-  ]
-}
-```
+自定义脚本目前不是生产动作。要接入流程执行，至少需要先完成以下宿主合同：
 
-入口提供 `async function run(ctx, item, input)`，返回结构化结果，不直接打印密钥或写任意路径。计划的上下文能力为：`ctx.log(level, message)`、`ctx.checkCancelled()`、`ctx.reportProgress(value)`、`ctx.metadata.read()`、`ctx.metadata.write(patch)`、`ctx.files.copy/move/rename(...)` 和 `ctx.match.search(query, fields)`。每个能力需在清单声明并经用户授权；写标签沿用 MusicDesk 的字段可写验证和覆盖设置。
+- 独立版本化 worker；限定内存、运行时间、消息大小、日志和并发，worker 退出后正确释放资源。
+- 只向动作暴露用户授权的文件/标签能力；路径必须限制在工作集或用户指定根目录，默认禁止覆盖。
+- 输入输出按声明 schema 验证；对取消、进度、逐文件结果、结构化错误和运行记录定义稳定协议。
+- 包更新前展示源码版本/哈希和权限变化；流程包不能携带密钥、用户参数、绝对路径或媒体内容。
+- 用真实文件夹具验证拒绝越权路径、覆盖、伪造输出、超时和 worker 崩溃，并证明失败不会误报成功。
 
-## 执行约定
+目前动作 schema、包导入审阅和纯 JSON 样例 worker 已有实现；以上生产权限宿主和流程脚本执行尚未完成。插件来源 worker 服务另一套协议和用途，不能直接作为通用动作沙箱。
 
-- 输入由 JSON Schema 子集描述：文字、数字、布尔、文件夹、文件和枚举。图形编辑器据 schema 生成控件，同时保留高级 JSON/代码视图；动作必须给出参数校验和错误信息。
-- 文件读取仅限已导入工作集。写入目标必须落在用户明确选择的根目录，默认禁止覆盖。网络和外部程序默认关闭，不能从工作流导出 API Key、密码或 Windows 凭据引用的实际值。
-- 每个动作有稳定 ID、语义版本、哈希和最小宿主 API 版本。重新导入同 ID 不同哈希的代码须视作更新并显示差异；流程包锁定动作版本，缺失版本时预览阻止执行。
-- 宿主以 JSON Lines 传递请求、进度、日志、取消和结果；限制脚本时间、内存、日志量、输入输出大小。取消在文件边界和动作检查点生效，执行结果按文件记录。
-- 自定义动作功能包和自动化流程包分别导入/导出。流程包只携带所引用动作的实现与许可证，不携带用户配置、密钥、绝对文件路径或文件内容。
+## 编辑器设计
 
-## 开源参考
+当前采用线性步骤列表和选中步骤参数面板，步骤顺序与逐文件顺序执行一致；支持整行拖动、双击流程编辑和相对选中动作前/后插入。自由连线 DAG 会增加分支、依赖和运行状态模型，当前执行器没有这些语义，因此不纳入现有流程编辑器。
 
-[Node-RED Editor Guide](https://nodered.org/docs/user-guide/editor) 将 palette、workspace、sidebars 分区；[Node editing](https://nodered.org/docs/user-guide/editor/workspace/nodes) 说明双击节点后在 Properties 面板编辑配置；[n8n workflow editor](https://docs.n8n.io/build/understand-workflows/create-and-run-workflows) 也采用选中画布节点并配置节点参数的工作流。MusicDesk 采用线性步骤列表与选中步骤配置面板，不采用自由画布，因为当前每个文件上的动作严格按顺序执行；Node-RED 使用 Apache-2.0，n8n 当前源码许可和商业条款与 MIT 不同，本项目只参考交互，不引入代码。
+参数优先使用声明式控件：有限选项用下拉选择，布尔值用开关/复选控件，只有自由文本才输入字符串；自由文本可配置 placeholder。动作设计与流程使用分离：动作定义提供稳定 ID、可读名称和 schema，流程仅保存动作引用和用户参数。
 
-[Picard file naming editor](https://picard-docs.musicbrainz.org/v2.13/en/config/options_filerenaming_editor.html) 用 Before/After 样例显示命名脚本的实际输出；[Picard scripting](https://picard-docs.musicbrainz.org/en/latest/variables/variables.html) 与 [beets path formats](https://beets.readthedocs.io/en/stable/reference/pathformat.html) 使用标签变量表达目标路径。MusicDesk 借鉴变量模板和预览实际目标的原则，不复制 Picard 的 GPL-2.0 实现；beets 为 MIT。当前实现范围与未实现项见 [架构说明](architecture.md#自动化工作台首阶段2026-11-14) 和 [交接记录](handoff.md)。
+## 开源交互参考
 
+- [Node-RED Editor Guide](https://nodered.org/docs/user-guide/editor) 与 [node editing](https://nodered.org/docs/user-guide/editor/workspace/nodes)：动作列表与属性面板分区、选中节点后配置。
+- [n8n workflow editor](https://docs.n8n.io/build/understand-workflows/create-and-run-workflows)：按节点配置输入和执行顺序。只借鉴交互；不引入其商业许可源码。
+- [MusicBrainz Picard file naming](https://picard-docs.musicbrainz.org/v2.13/en/config/options_filerenaming_editor.html)：通过示例显示命名模板输出。Picard 为 GPL-2.0，不复制实现。
+- [beets path formats](https://beets.readthedocs.io/en/stable/reference/pathformat.html)：标签变量用于目标路径。参考路径模板表达，不搬运实现代码。
 
-## 2026-11-15 流程模型与资源冲突约定
-
-当前代码仍只有手动触发的 rename/copy/move 执行器。动作定义模型包含 Trigger、Filter、ObjectAction、GlobalAction、Verify 五类；清单声明输入/输出、版本、资源范围、并发策略、错误策略和权限。流程包与独立动作包已可分别导入/导出，脚本包格式落地为 ZIP，含 `manifest.json` 和入口源码；当前 manifest schema 仍使用 MusicDesk serde JSON 结构。自定义脚本与自动触发器均未执行。后续有 worker 时，触发输出再由有版本的对象包传给线性节点链，首版不引入复杂 DAG 编辑器。
-
-动作清单额外定义 `resourceScope`（per_file、path_prefix、global）、`concurrencyPolicy`（parallel_safe、serialize_by_resource、ask_on_overlap、exclusive）和 `idempotent`。同一资源的写动作由执行器锁住，不让脚本自行绕过。交互流程发现冲突先询问；后台流程按策略排队、跳过或替换尚未开始的同资源任务，不可依赖无人值守弹窗。运行记录保存版本、输入摘要、对象结果、耗时、错误和重试次数，不保存文件内容或密钥。
-
-后台触发以 OS 文件通知作为首选，稳定性确认后只提交新增/变化文件；低频定时器采用单个 Tokio 调度器等待下一截止时间，支持启动时、文件稳定后、间隔和每日时间窗等触发。文件系统通知丢失时再由较长恢复周期校准。触发器具备去重键与节流设置；空闲期间不扫描曲库、不解码音频、不唤醒 GPU。关机、外部程序等全局副作用动作默认关闭，允许用户在使用参数编辑时明确选择启用。
-
-动作设计视图负责编辑代码、输入/输出 schema、权限及资源并发声明，并提供本地样例测试；流程使用视图只展示 schema 派生出的待填参数，不要求用户理解代码。`*.mdaction.zip` 单独分发动作，`*.mdflow.json` 保存流程引用与用户填写值；选择“携带未安装动作”导出时再附动作源码、许可证与哈希。导入需先列出替换/新增动作及权限差异，更新失败保留旧版本。
-
-实现参考：[Node-RED flow concepts](https://nodered.org/docs/user-guide/concepts)、[Node-RED editor](https://nodered.org/docs/user-guide/editor/workspace)、[Temporal workflow execution](https://docs.temporal.io/workflows)。Temporal 的集群式持久执行不适合当前桌面程序体积，MusicDesk 仅借鉴可观测运行、重试和并发资源建模。
+参考资料用于界面和行为决策，不是 MusicDesk 已实现其全部功能的证明。代码复用按各项目许可证及 `licenses/` 通知执行。

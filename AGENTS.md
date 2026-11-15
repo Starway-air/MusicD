@@ -11,11 +11,11 @@
 | 文件 | 职责 |
 | --- | --- |
 | [docs/architecture.md](docs/architecture.md) | 当前架构、模块边界、数据流、行为约定、架构决策和未实现能力 |
-| [docs/handoff.md](docs/handoff.md) | 最新工作区/交付状态、验证证据、已知限制、下一步；交接前必读 |
-| [docs/lyrics-and-sources.md](docs/lyrics-and-sources.md) | 标签字段、来源能力、歌词工作台与 SPW 参考项目的对齐和验证边界 |
-| [docs/ui-workflows.md](docs/ui-workflows.md) | UI 与匹配流程的演进记录、参考来源、历史验收；旧记录不能覆盖当前实现 |
-| [docs/architecture.md](docs/architecture.md) 的“自动化工作台首阶段” | 当前工作台能做什么、文件执行边界、未接入动作和开源参考 |
-| [docs/workbench-scripts.md](docs/workbench-scripts.md) | 自定义动作运行时的接口草案；未实现能力须明确标注 |
+| [docs/handoff.md](docs/handoff.md) | 当前代码基线、验证证据、限制和接手步骤；交接前必读 |
+| [docs/lyrics-and-sources.md](docs/lyrics-and-sources.md) | 标签字段、来源能力、歌词工作台和明确限制 |
+| [docs/ui-workflows.md](docs/ui-workflows.md) | 当前搜索、曲库、工作台和歌词界面行为 |
+| [docs/architecture.md](docs/architecture.md) 的“自动化工作台” | 当前工作台的数据流、文件执行边界和未接入能力 |
+| [docs/workbench-scripts.md](docs/workbench-scripts.md) | 已实现的流程/动作行为及生产自定义动作的完成条件 |
 | [README.md](README.md) | 面向使用者的功能与启动说明 |
 | [.github/workflows/windows.yml](.github/workflows/windows.yml) | 实际生效的 Windows CI、构建产物和标签发布流程 |
 
@@ -33,7 +33,7 @@
 ## 代码修改约定
 
 - 中文沟通，先说明影响和结果；改动持续推进到检查、验证及可交付状态，不仅给方案。
-- 先检查 `git status --short` 和相关 diff，保护用户及前序任务的改动。若存在未提交修改、未跟踪源码及历史目录删除，不能当作干净起点；最新快照见 handoff.md。
+- 先检查 `git status --short` 和相关 diff，保护用户及前序任务的改动。若存在未提交修改、未跟踪源码及历史目录删除，不能当作干净起点；最近代码基线见 handoff.md，仍需现场复核 Git 状态。
 - 不使用 `git add -A` 扫入无关历史修改；仅在任务授权时提交/推送明确范围，不擅自恢复文件或改远端可见性。
 - 使用现有 `ui.rs`、布局组件、选择逻辑和匹配写入入口；避免每个页面各写一套设置、按钮、覆盖策略。
 - 不在 GPUI render/事件线程执行网络、整库扫描、音频写入或图片解码；沿用 Tokio、blocking worker 与 `cx.spawn` 回传状态。
@@ -109,10 +109,10 @@ cargo build -p musicdesk --release --locked
 | 模块边界、存储、来源、关键数据流 | architecture.md 对应部分 |
 | 改变已确定技术选择、关键折衷 | architecture.md 决策表，写日期、理由、代价、状态 |
 | 功能完成或新限制 | handoff.md 的状态/待办，README 必要描述 |
-| 影响 UI 行为或参考来源 | ui-workflows.md 当前约定；历史结果保留日期和适用版本 |
+| 影响 UI 行为或参考来源 | ui-workflows.md 当前约定；只保留仍有复用价值的已验证结果，移除过期验收流水 |
 | 验证、交付 EXE、尚未提交工作 | handoff.md：日期、命令/结果、证据位置、产物路径/大小/哈希、未验证项 |
 | 构建/CI 变化 | 实际脚本与 README；在 handoff.md 记录本机和远端各验证了什么 |
 
-新决策应写“问题—选择—原因—限制/后续”，不记录无用聊天流水。没有证据就标“未验证/待实现”，不能把推测写成事实。修正旧结论时注明取代关系，不留下两个都声称为现行的说明。不要记录密钥、临时凭据或用户歌曲的私密内容。
+新决策应写“问题—选择—原因—限制/后续”，不记录聊天流水、过期版本记录或重复现状。没有证据就标“未验证/待实现”，不能把推测写成事实。修正文档时删除已被取代的结论，不留下两个都声称为现行的说明。不要记录密钥、临时凭据或用户歌曲的私密内容。
 
 交接时必须留下：当前目标与完成情况、受影响文件、关键决策、验证结果与局限、交付物、Git 状态、下一步。后续 Agent 在对应任务结束时维护这些文档，这是持续协作规则，无需等待用户再次要求。
