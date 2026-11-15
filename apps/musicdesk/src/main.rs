@@ -11,6 +11,7 @@ mod download;
 mod extra_sources;
 mod file_actions;
 mod folder_dialog;
+mod index;
 mod layout;
 mod library;
 mod library_workspace;
@@ -729,7 +730,10 @@ fn main() {
                             folder_dialog_open: false,
                             directory_watch: Default::default(),
                             library_scanner: Arc::new(std::sync::Mutex::new(
-                                watcher::Scanner::default(),
+                                watcher::Scanner::new(
+                                    index::LibraryIndex::open_default()
+                                        .map(|index| Arc::new(std::sync::Mutex::new(index))),
+                                ),
                             )),
                             matching_busy: false,
                             candidate_searching: false,

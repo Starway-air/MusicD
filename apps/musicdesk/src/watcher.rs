@@ -1,7 +1,7 @@
 //! Persistent successful-match ledger. Failed files remain eligible for later scans.
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -88,8 +88,16 @@ mod tests {
 #[derive(Default)]
 pub struct Scanner {
     cache: HashMap<PathBuf, (Fingerprint, crate::library::LibraryTrack)>,
+    index: Option<crate::index::SharedIndex>,
 }
 impl Scanner {
+    pub fn new(index: Option<crate::index::SharedIndex>) -> Self {
+        Self {
+            cache: HashMap::new(),
+            index,
+        }
+    }
+
     pub fn scan_many(
         &mut self,
         roots: &[PathBuf],
@@ -128,6 +136,19 @@ impl Scanner {
             if !stable(&path) {
                 continue;
             }
+            let times = crate::library::file_times(&path);
+            if let Some(track) = crate::index::cached_track(
+                self.index.as_ref(),
+                &path,
+                before.bytes,
+                before.modified,
+                times.0,
+                times.1,
+            ) {
+                current.insert(path.clone(), (before, track.clone()));
+                tracks.push(track);
+                continue;
+            }
             let track = crate::library::read_track(&path).unwrap_or_else(|_| {
                 crate::library::LibraryTrack {
                     path: path.clone(),
@@ -139,11 +160,20 @@ impl Scanner {
                 }
             });
             if fingerprint(&path).as_ref() == Some(&before) {
+                crate::index::store_track(
+                    self.index.as_ref(),
+                    &path,
+                    before.bytes,
+                    before.modified,
+                    &track,
+                );
                 current.insert(path, (before, track.clone()));
                 tracks.push(track);
             }
         }
         self.cache = current;
+        let alive: HashSet<PathBuf> = tracks.iter().map(|track| track.path.clone()).collect();
+        crate::index::prune_missing(self.index.as_ref(), &alive);
         Ok((tracks, stable_paths))
     }
 }

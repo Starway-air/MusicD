@@ -35,6 +35,19 @@ pub struct LibraryTrack {
     pub created_time: u64,
 }
 
+/// Filesystem timestamps (modified, created) used for both reads and index hits.
+pub fn file_times(path: &Path) -> (u64, u64) {
+    let info = std::fs::metadata(path).ok();
+    let timestamp = |time: Option<std::time::SystemTime>| {
+        time.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_millis() as u64)
+    };
+    (
+        timestamp(info.as_ref().and_then(|m| m.modified().ok())),
+        timestamp(info.as_ref().and_then(|m| m.created().ok())),
+    )
+}
+
 pub fn read_track(path: &Path) -> Result<LibraryTrack> {
     let tagged_file = Probe::open(path)?.read().context("无法读取音频标签")?;
     let tag = tagged_file
