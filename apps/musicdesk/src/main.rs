@@ -127,6 +127,7 @@ struct MusicDesk {
     workbench_metadata_loading: bool,
     workbench_metadata_refresh_pending: bool,
     workbench_collapsed_groups: std::collections::HashSet<String>,
+    library_folder_groups_collapsed: std::collections::HashSet<std::path::PathBuf>,
 
     workbench_pending_action_import: Option<workbench::CustomAction>,
     workbench_pending_flow_import: Option<workbench::WorkflowBundle>,
@@ -648,6 +649,7 @@ fn main() {
                             workbench_metadata_loading: false,
                             workbench_metadata_refresh_pending: false,
                             workbench_collapsed_groups: Default::default(),
+                            library_folder_groups_collapsed: Default::default(),
                             workbench_pending_action_import: None,
                             workbench_pending_flow_import: None,
                             workbench_action_selected_id: None,

@@ -300,10 +300,25 @@ impl MusicDesk {
                 | "library-list"
                 | "library-wide-sidebar"
                 | "library-menu"
-                | "library-folders-dialog",
+                | "library-folders-dialog"
+                | "library-folders-collapsed",
             ) => {
                 self.page = Page::Library;
-                if std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("library-folders-dialog") {
+                let folders_page = std::env::var("MUSICDESK_TEST_PAGE").unwrap_or_default();
+                if matches!(
+                    folders_page.as_str(),
+                    "library-folders-dialog" | "library-folders-collapsed"
+                ) {
+                    if folders_page == "library-folders-collapsed"
+                        && let Some(parent) = self
+                            .settings
+                            .library_folders
+                            .first()
+                            .and_then(|folder| folder.path.parent())
+                    {
+                        self.library_folder_groups_collapsed
+                            .insert(parent.to_path_buf());
+                    }
                     self.open_overlay(crate::overlays::Overlay::LibraryFolders, cx);
                 }
                 self.settings.library_grid = std::env::var("MUSICDESK_TEST_PAGE").as_deref()

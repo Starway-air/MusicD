@@ -978,7 +978,7 @@ impl MusicDesk {
                     .children(ui::layout_probe("library-folders-panel"))
                     .w_full()
                     .max_w(px(640.))
-                    .max_h(px(560.))
+                    .max_h(px(480.))
                     .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                         this.dismiss_top_layer(cx);
                     }))
@@ -997,14 +997,16 @@ impl MusicDesk {
                         ),
                     ))
                     .child(
-                        div()
-                            .id("library-folders-scroll")
-                            .flex_1()
-                            .min_h_0()
-                            .px(px(20.))
-                            .py(px(16.))
-                            .scrollable(ScrollbarAxis::Vertical)
-                            .child(self.library_folder_preferences(cx)),
+                        // Scrollable requests full height, so the viewport is its parent.
+                        div().flex_1().min_h_0().overflow_hidden().child(
+                            div()
+                                .id("library-folders-scroll")
+                                .size_full()
+                                .px(px(20.))
+                                .py(px(16.))
+                                .scrollable(ScrollbarAxis::Vertical)
+                                .child(self.library_folder_preferences(cx)),
+                        ),
                     )
                     .child(ui::dialog_footer(
                         Some(format!(

@@ -62,6 +62,7 @@ try {
                 'workbench-controls'{@('workbench-root','workbench-files-header','workbench-flow-header')}
                 'workbench-scroll'{@('workbench-root','workbench-files-panel','workbench-flow-panel','workbench-flow-list','workbench-flow-item','workbench-assets-viewport','workbench-sticky-group')}
                 'library-folders-dialog'{@('library-list','library-folders-dialog','library-folders-panel')}
+                'library-folders-collapsed'{@('library-list','library-folders-dialog','library-folders-panel')}
                 'library-grouped'{@('library-list','library-footer','library-grouped-track','library-sticky-folder-group');break}
                 'library*'{@('library-list','library-footer','library-item')}
                 'lyrics*'{@('lyric-workspace','lyric-scroll','lyric-footer')}
