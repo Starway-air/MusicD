@@ -302,7 +302,8 @@ impl MusicDesk {
                 | "library-menu"
                 | "library-folders-dialog"
                 | "library-folders-collapsed"
-                | "library-matching" | "match-report",
+                | "library-matching"
+                | "match-report",
             ) => {
                 self.page = Page::Library;
                 let folders_page = std::env::var("MUSICDESK_TEST_PAGE").unwrap_or_default();
