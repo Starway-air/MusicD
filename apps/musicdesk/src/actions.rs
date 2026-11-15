@@ -1344,7 +1344,15 @@ impl MusicDesk {
             return;
         }
         *self.scrollers.lyric_layout.borrow_mut() = None;
-        self.lyric_journal.record(&previous, &text);
+        let anchor =
+            self.lyric_document
+                .lines
+                .get(self.lyric_line)
+                .map(|line| edit_journal::LineAnchor {
+                    time_ms: line.time_ms,
+                    text: line.text.clone(),
+                });
+        self.lyric_journal.record(&previous, &text, anchor);
         let mut document = lyrics::Document::parse(&text);
         document.carry_ids_from(&self.lyric_document);
         self.lyric_document = document;
@@ -1370,14 +1378,14 @@ impl MusicDesk {
         cx: &mut Context<Self>,
     ) {
         let mut text = self.lyrics_input.read(cx).value().to_string();
-        let changed = if redo {
+        let step = if redo {
             self.lyric_journal.redo(&mut text)
         } else {
             self.lyric_journal.undo(&mut text)
         };
-        if !changed {
+        let Some(step) = step else {
             return;
-        }
+        };
         *self.scrollers.lyric_layout.borrow_mut() = None;
         let previous_document = std::mem::take(&mut self.lyric_document);
         self.lyric_document = lyrics::Document::parse(&text);
@@ -1386,9 +1394,19 @@ impl MusicDesk {
         self.lyric_capture_last = None;
         self.lyrics_input
             .update(cx, |s, cx| s.set_value(text, window, cx));
-        let target_line = self
-            .lyric_line_id
-            .and_then(|id| self.lyric_document.line_index(id))
+        // Prefer the sentence the edit was made on: undo restores text in which
+        // the line still carries the recorded time and wording.
+        let anchor_line = step.anchor().and_then(|anchor| {
+            self.lyric_document
+                .lines
+                .iter()
+                .position(|line| line.time_ms == anchor.time_ms && line.text == anchor.text)
+        });
+        let target_line = anchor_line
+            .or_else(|| {
+                self.lyric_line_id
+                    .and_then(|id| self.lyric_document.line_index(id))
+            })
             .unwrap_or_else(|| {
                 self.lyric_line
                     .min(self.lyric_document.lines.len().saturating_sub(1))

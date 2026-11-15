@@ -81,10 +81,31 @@ fn common_suffix(left: &str, right: &str) -> usize {
     count
 }
 
+/// Where the edit happened in structured terms: the selected lyric line at the
+/// time it was recorded, so undo can put the selection back on that sentence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LineAnchor {
+    pub time_ms: Option<u64>,
+    pub text: String,
+}
+
+/// One undoable step: the text range plus the line it was made on.
+#[derive(Clone, Debug)]
+pub(crate) struct Step {
+    edit: TextEdit,
+    anchor: Option<LineAnchor>,
+}
+
+impl Step {
+    pub(crate) fn anchor(&self) -> Option<&LineAnchor> {
+        self.anchor.as_ref()
+    }
+}
+
 /// Bounded undo/redo stack of text edits.
 pub(crate) struct Journal {
-    undo: Vec<TextEdit>,
-    redo: Vec<TextEdit>,
+    undo: Vec<Step>,
+    redo: Vec<Step>,
     limit: usize,
 }
 
@@ -100,41 +121,37 @@ impl Default for Journal {
 
 impl Journal {
     /// Records `before → after`, dropping the redo branch and old history.
-    pub(crate) fn record(&mut self, before: &str, after: &str) {
+    pub(crate) fn record(&mut self, before: &str, after: &str, anchor: Option<LineAnchor>) {
         let Some(edit) = TextEdit::between(before, after) else {
             return;
         };
         if self.undo.len() >= self.limit {
             self.undo.remove(0);
         }
-        self.undo.push(edit);
+        self.undo.push(Step { edit, anchor });
         self.redo.clear();
     }
 
-    /// Reverts the last edit; returns false when there is nothing to undo.
-    pub(crate) fn undo(&mut self, text: &mut String) -> bool {
-        let Some(edit) = self.undo.pop() else {
-            return false;
-        };
-        if !edit.revert(text) {
-            self.undo.push(edit);
-            return false;
+    /// Reverts the last edit and returns it, or `None` when nothing to undo.
+    pub(crate) fn undo(&mut self, text: &mut String) -> Option<Step> {
+        let step = self.undo.pop()?;
+        if !step.edit.revert(text) {
+            self.undo.push(step);
+            return None;
         }
-        self.redo.push(edit);
-        true
+        self.redo.push(step.clone());
+        Some(step)
     }
 
-    /// Re-applies the last undone edit.
-    pub(crate) fn redo(&mut self, text: &mut String) -> bool {
-        let Some(edit) = self.redo.pop() else {
-            return false;
-        };
-        if !edit.apply(text) {
-            self.redo.push(edit);
-            return false;
+    /// Re-applies the last undone edit and returns it.
+    pub(crate) fn redo(&mut self, text: &mut String) -> Option<Step> {
+        let step = self.redo.pop()?;
+        if !step.edit.apply(text) {
+            self.redo.push(step);
+            return None;
         }
-        self.undo.push(edit);
-        true
+        self.undo.push(step.clone());
+        Some(step)
     }
 
     pub(crate) fn clear(&mut self) {
@@ -183,28 +200,44 @@ mod tests {
         let mut journal = Journal::default();
         let mut text = "a".to_owned();
         for next in ["ab", "abc", "abcd"] {
-            journal.record(&text, next);
+            journal.record(&text, next, None);
             text = next.to_owned();
         }
         assert_eq!(journal.depths(), (3, 0));
-        assert!(journal.undo(&mut text));
+        assert!(journal.undo(&mut text).is_some());
         assert_eq!(text, "abc");
-        assert!(journal.undo(&mut text));
+        assert!(journal.undo(&mut text).is_some());
         assert_eq!(text, "ab");
-        assert!(journal.redo(&mut text));
+        assert!(journal.redo(&mut text).is_some());
         assert_eq!(text, "abc");
         assert_eq!(journal.depths(), (2, 1));
+    }
+
+    #[test]
+    fn the_line_anchor_rides_along_with_the_step() {
+        let mut journal = Journal::default();
+        let mut text = "a".to_owned();
+        let anchor = super::LineAnchor {
+            time_ms: Some(1500),
+            text: "第一句".into(),
+        };
+        journal.record(&text, "ab", Some(anchor.clone()));
+        text = "ab".into();
+        let step = journal.undo(&mut text).expect("undo applies");
+        assert_eq!(step.anchor(), Some(&anchor));
+        let step = journal.redo(&mut text).expect("redo applies");
+        assert_eq!(step.anchor(), Some(&anchor));
     }
 
     #[test]
     fn a_new_edit_drops_the_redo_branch() {
         let mut journal = Journal::default();
         let mut text = "a".to_owned();
-        journal.record(&text, "ab");
+        journal.record(&text, "ab", None);
         text = "ab".into();
-        assert!(journal.undo(&mut text));
+        assert!(journal.undo(&mut text).is_some());
         assert_eq!(text, "a");
-        journal.record(&text, "az");
+        journal.record(&text, "az", None);
         assert_eq!(journal.depths(), (1, 0));
     }
 
@@ -212,9 +245,12 @@ mod tests {
     fn stale_or_out_of_range_edits_are_refused() {
         let mut journal = Journal::default();
         let mut text = "abc".to_owned();
-        journal.record(&text, "abcd");
+        journal.record(&text, "abcd", None);
         text = "zzz".to_owned();
-        assert!(!journal.undo(&mut text), "the text no longer matches");
+        assert!(
+            journal.undo(&mut text).is_none(),
+            "the text no longer matches"
+        );
         assert_eq!(text, "zzz");
         let edit = TextEdit::between("abc", "abcd").unwrap();
         let mut short = "ab".to_owned();
@@ -231,11 +267,11 @@ mod tests {
         let mut text = String::new();
         for length in 1..=5 {
             let next = "x".repeat(length);
-            journal.record(&text, &next);
+            journal.record(&text, &next, None);
             text = next;
         }
         assert_eq!(journal.depths().0, 3);
-        assert!(journal.undo(&mut text));
+        assert!(journal.undo(&mut text).is_some());
         assert_eq!(text, "xxxx");
     }
 }
