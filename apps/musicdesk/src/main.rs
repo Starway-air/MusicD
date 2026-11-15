@@ -8,6 +8,7 @@ mod audio_analysis;
 mod calibration;
 mod domain;
 mod download;
+mod edit_journal;
 mod extra_sources;
 mod file_actions;
 mod folder_dialog;
@@ -239,8 +240,7 @@ struct MusicDesk {
     lyric_analysis_cancel: Arc<AtomicBool>,
     lyric_audio_duration: u64,
     lyric_converted: bool,
-    lyric_undo: Vec<String>,
-    lyric_redo: Vec<String>,
+    lyric_journal: edit_journal::Journal,
     playback: Option<lyrics::Playback>,
     watch_attempts: HashMap<std::path::PathBuf, std::time::Instant>,
     watch_report: String,
@@ -346,8 +346,7 @@ impl MusicDesk {
         *self.scrollers.lyric_layout.borrow_mut() = None;
         self.lyric_document = lyrics::Document::parse(&track.metadata.lyrics);
         self.lyric_converted = false;
-        self.lyric_undo.clear();
-        self.lyric_redo.clear();
+        self.lyric_journal.clear();
         self.lyric_mode = lyrics::Mode::Preview;
         self.lyric_calibration.stop();
         self.close_overlay(crate::overlays::Overlay::Calibration, cx);
@@ -816,8 +815,7 @@ fn main() {
                             lyric_analysis_cancel: Arc::new(AtomicBool::new(false)),
                             lyric_audio_duration: 0,
                             lyric_converted: false,
-                            lyric_undo: Vec::new(),
-                            lyric_redo: Vec::new(),
+                            lyric_journal: edit_journal::Journal::default(),
                             playback: None,
                             watch_attempts: HashMap::new(),
                             watch_report: String::new(),

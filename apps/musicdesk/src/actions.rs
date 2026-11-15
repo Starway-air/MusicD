@@ -1265,11 +1265,7 @@ impl MusicDesk {
             return;
         }
         *self.scrollers.lyric_layout.borrow_mut() = None;
-        self.lyric_undo.push(previous);
-        if self.lyric_undo.len() > 50 {
-            self.lyric_undo.remove(0);
-        }
-        self.lyric_redo.clear();
+        self.lyric_journal.record(&previous, &text);
         self.lyrics_input
             .update(cx, |s, cx| s.set_value(text, window, cx));
     }
@@ -1279,19 +1275,14 @@ impl MusicDesk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let history = if redo {
-            &mut self.lyric_redo
+        let mut text = self.lyrics_input.read(cx).value().to_string();
+        let changed = if redo {
+            self.lyric_journal.redo(&mut text)
         } else {
-            &mut self.lyric_undo
+            self.lyric_journal.undo(&mut text)
         };
-        let Some(text) = history.pop() else {
+        if !changed {
             return;
-        };
-        let previous = self.lyrics_input.read(cx).value().to_string();
-        if redo {
-            self.lyric_undo.push(previous);
-        } else {
-            self.lyric_redo.push(previous);
         }
         *self.scrollers.lyric_layout.borrow_mut() = None;
         self.lyric_document = lyrics::Document::parse(&text);
