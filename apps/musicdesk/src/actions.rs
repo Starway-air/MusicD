@@ -686,6 +686,9 @@ impl MusicDesk {
         let refresh_paths: Vec<_> = tracks.iter().map(|t| t.path.clone()).collect();
         let settings = self.settings.clone();
         let total = tracks.len();
+        self.match_done = 0;
+        self.match_total = total;
+        self.match_success = 0;
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         self.runtime.spawn(async move {
             let mut ledger = watcher::Ledger::load();
@@ -723,6 +726,8 @@ impl MusicDesk {
                         let _ = tx.send((
                             false,
                             format!("已匹配 {completed}/{total} 首 · 成功 {success} 首"),
+                            completed,
+                            success,
                         ));
                     }
                     if cancel.load(Ordering::Relaxed) {
@@ -742,12 +747,14 @@ impl MusicDesk {
                     format!("\n{}", messages.join("\n"))
                 }
             );
-            let _ = tx.send((true, summary));
+            let _ = tx.send((true, summary, total, success));
         });
         cx.spawn(async move |this, cx| {
-            while let Some((done, message)) = rx.recv().await {
+            while let Some((done, message, completed, success)) = rx.recv().await {
                 let _ = this.update(cx, |this, cx| {
                     this.watch_report = message;
+                    this.match_done = completed;
+                    this.match_success = success;
                     this.matching_busy = !done;
                     if done {
                         this.status = "标签匹配任务完成，详情见曲库".into();

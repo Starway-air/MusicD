@@ -129,7 +129,7 @@ impl Default for AppSettings {
             plugin_match_capability: None,
             close_to_tray: false,
             download_concurrency: 3,
-            match_concurrency: 2,
+            match_concurrency: 4,
             download_connections: 1,
             download_directory: music,
             auto_tag_downloads: false,

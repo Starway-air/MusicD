@@ -780,6 +780,38 @@ impl MusicDesk {
             sticky_overlay,
             list.into_any_element(),
         );
+        let header_actions: Vec<AnyElement> =
+            if self.matching_busy && self.match_total > 0 {
+                vec![
+                    div()
+                        .flex_none()
+                        .text_size(px(12.))
+                        .text_color(ui::tokens::text_secondary())
+                        .child(format!(
+                            "自动匹配 {}/{} · 成功 {}",
+                            self.match_done, self.match_total, self.match_success
+                        ))
+                        .into_any_element(),
+                    ui::button("cancel-tag-matching", "停止匹配")
+                        .on_click(cx.listener(|this, _, _, _| {
+                            this.match_cancel.store(true, Ordering::Relaxed)
+                        }))
+                        .into_any_element(),
+                ]
+            } else {
+                vec![
+                    ui::icon_button("manage-library-folders", "settings-2", "管理音乐文件夹")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_overlay(crate::overlays::Overlay::LibraryFolders, cx);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                    ui::icon_button("rescan-library", "refresh-cw", "重新扫描")
+                        .when(self.library_busy, |d| d.opacity(0.35))
+                        .on_click(cx.listener(|this, _, _, cx| this.scan_library(cx)))
+                        .into_any_element(),
+                ]
+            };
         div()
             .size_full()
             .relative()
@@ -795,18 +827,7 @@ impl MusicDesk {
                 } else {
                     format!("{} 个音乐文件夹", self.settings.library_folders.len())
                 }),
-                vec![
-                    ui::icon_button("manage-library-folders", "settings-2", "管理音乐文件夹")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.open_overlay(crate::overlays::Overlay::LibraryFolders, cx);
-                            cx.notify();
-                        }))
-                        .into_any_element(),
-                    ui::icon_button("rescan-library", "refresh-cw", "重新扫描")
-                        .when(self.library_busy, |d| d.opacity(0.35))
-                        .on_click(cx.listener(|this, _, _, cx| this.scan_library(cx)))
-                        .into_any_element(),
-                ],
+                header_actions,
             ))
             .child(
                 div()
@@ -913,14 +934,7 @@ impl MusicDesk {
                                 ),
                             ),
                     )
-                    .when(self.matching_busy, |d| {
-                        d.child(ui::button("cancel-tag-matching", "停止匹配").on_click(
-                            cx.listener(|this, _, _, _| {
-                                this.match_cancel.store(true, Ordering::Relaxed)
-                            }),
-                        ))
-                    })
-                    .when(!self.watch_report.is_empty(), |d| {
+                    .when(!self.watch_report.is_empty() && !self.matching_busy, |d| {
                         d.child(
                             div().h(px(44.)).flex_none().overflow_hidden().child(
                                 div()

@@ -75,24 +75,6 @@ impl SettingsPage {
     }
 }
 
-/// Groups library folders by their parent directory, keeping the configured order.
-pub(crate) fn group_library_folders(
-    folders: &[crate::settings::LibraryFolder],
-) -> Vec<(std::path::PathBuf, Vec<usize>)> {
-    let mut groups: Vec<(std::path::PathBuf, Vec<usize>)> = Vec::new();
-    for (index, folder) in folders.iter().enumerate() {
-        let parent = folder
-            .path
-            .parent()
-            .map(std::path::Path::to_path_buf)
-            .unwrap_or_default();
-        match groups.iter_mut().find(|(path, _)| *path == parent) {
-            Some((_, indices)) => indices.push(index),
-            None => groups.push((parent, vec![index])),
-        }
-    }
-    groups
-}
 impl MusicDesk {
     pub(crate) fn navigate_settings(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
         if self.settings_page != page {
@@ -739,6 +721,17 @@ impl MusicDesk {
                     )
                     .into_any_element(),
                     ui::row(
+                        "同时匹配歌曲数",
+                        Some("批量自动匹配时同时查询的歌曲数量；越高越快，也更占网络".into()),
+                        self.concurrency_control(
+                            "match-parallel",
+                            self.settings.match_concurrency,
+                            true,
+                            cx,
+                        ),
+                    )
+                    .into_any_element(),
+                    ui::row(
                         "自动匹配标签",
                         Some("下载后直接写入歌曲、歌手、专辑和匹配的歌词".into()),
                         ui::switch("toggle-auto-tags", self.settings.auto_tag_downloads).on_click(
@@ -1023,84 +1016,84 @@ impl MusicDesk {
                     .into_any_element(),
             );
         } else {
-            for (position, (parent, indices)) in
-                group_library_folders(&self.settings.library_folders)
-                    .into_iter()
-                    .enumerate()
-            {
-                let collapsed = self.library_folder_groups_collapsed.contains(&parent);
-                let toggle = parent.clone();
-                let label = parent.display().to_string();
+            for (position, folder) in self.settings.library_folders.iter().enumerate() {
+                let name = folder
+                    .path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "音乐文件夹".into());
+                let path = folder.path.clone();
+                let collapsed = self.library_folder_collapsed.contains(&path);
+                let toggle_path = path.clone();
+                let scan_path = path.clone();
+                let match_path = path.clone();
+                let remove_path = path.clone();
+                let full_path = folder.path.display().to_string();
                 rows.push(
                     div()
-                        .id(("library-folder-group", position))
+                        .id(("library-folder-section", position))
                         .w_full()
                         .flex()
                         .items_center()
                         .gap(px(8.))
                         .px(px(14.))
-                        .py(px(10.))
+                        .py(px(8.))
                         .bg(ui::tokens::subtle())
                         .border_b_1()
                         .border_color(ui::tokens::border_soft())
-                        .cursor_pointer()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                if !this.library_folder_groups_collapsed.remove(&toggle) {
-                                    this.library_folder_groups_collapsed.insert(toggle.clone());
-                                }
-                                cx.notify();
-                            }),
-                        )
-                        .child(ui::icon(
-                            if collapsed {
-                                "chevron-right"
-                            } else {
-                                "arrow-down"
-                            },
-                            14.,
-                            ui::tokens::text_tertiary(),
-                        ))
-                        .child(ui::icon("folder", 15., ui::tokens::text_secondary()))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .truncate()
-                                .child(label),
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, cx| {
+                                        if !this.library_folder_collapsed.remove(&toggle_path) {
+                                            this.library_folder_collapsed
+                                                .insert(toggle_path.clone());
+                                        }
+                                        cx.notify();
+                                    }),
+                                )
+                                .child(ui::icon(
+                                    if collapsed {
+                                        "chevron-right"
+                                    } else {
+                                        "arrow-down"
+                                    },
+                                    14.,
+                                    ui::tokens::text_tertiary(),
+                                ))
+                                .child(ui::icon("folder", 15., ui::tokens::text_secondary()))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .child(
+                                            div()
+                                                .text_size(px(13.))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .truncate()
+                                                .child(name),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.))
+                                                .text_color(ui::tokens::text_tertiary())
+                                                .truncate()
+                                                .child(full_path),
+                                        ),
+                                ),
                         )
                         .child(
-                            div()
-                                .flex_none()
-                                .text_size(px(11.))
-                                .text_color(ui::tokens::text_tertiary())
-                                .child(format!("{} 个文件夹", indices.len())),
-                        )
-                        .into_any_element(),
-                );
-                if collapsed {
-                    continue;
-                }
-                for index in indices {
-                    let folder = &self.settings.library_folders[index];
-                    let folder_name = folder
-                        .path
-                        .file_name()
-                        .map(|name| name.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| "音乐文件夹".into());
-                    let path = folder.path.clone();
-                    let scan_path = path.clone();
-                    let match_path = path.clone();
-                    let remove_path = path.clone();
-                    rows.push(
-                        ui::row(
-                            folder_name,
-                            Some(folder.path.display().to_string()),
                             ui::icon_button(
-                                ("remove-library-folder", index),
+                                ("remove-library-folder", position),
                                 "trash-2",
                                 "移除此文件夹",
                             )
@@ -1121,51 +1114,53 @@ impl MusicDesk {
                             )),
                         )
                         .into_any_element(),
-                    );
-                    rows.push(
-                        ui::row(
-                            "自动扫描",
-                            None,
-                            ui::switch(("folder-auto-scan", index), folder.auto_scan).on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    if let Some(item) = this
-                                        .settings
-                                        .library_folders
-                                        .iter_mut()
-                                        .find(|item| item.path == scan_path)
-                                    {
-                                        item.auto_scan = !item.auto_scan;
-                                    }
-                                    this.persist_preferences(cx);
-                                }),
-                            ),
-                        )
-                        .into_any_element(),
-                    );
-                    rows.push(
-                        ui::row(
-                            "自动匹配标签",
-                            None,
-                            ui::switch(("folder-auto-match", index), folder.auto_match).on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    if let Some(item) = this
-                                        .settings
-                                        .library_folders
-                                        .iter_mut()
-                                        .find(|item| item.path == match_path)
-                                    {
-                                        item.auto_match = !item.auto_match;
-                                        this.settings.auto_tag_new_files = item.auto_match;
-                                    }
-                                    this.watch_attempts.clear();
-                                    this.persist_preferences(cx);
-                                    this.scan_library(cx);
-                                }),
-                            ),
-                        )
-                        .into_any_element(),
-                    );
+                );
+                if collapsed {
+                    continue;
                 }
+                rows.push(
+                    ui::row(
+                        "自动扫描",
+                        Some("扫描并纳入曲库".into()),
+                        ui::switch(("folder-auto-scan", position), folder.auto_scan).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                if let Some(item) = this
+                                    .settings
+                                    .library_folders
+                                    .iter_mut()
+                                    .find(|item| item.path == scan_path)
+                                {
+                                    item.auto_scan = !item.auto_scan;
+                                }
+                                this.persist_preferences(cx);
+                            }),
+                        ),
+                    )
+                    .into_any_element(),
+                );
+                rows.push(
+                    ui::row(
+                        "自动匹配标签",
+                        Some("新文件进入后自动补全标签".into()),
+                        ui::switch(("folder-auto-match", position), folder.auto_match).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                if let Some(item) = this
+                                    .settings
+                                    .library_folders
+                                    .iter_mut()
+                                    .find(|item| item.path == match_path)
+                                {
+                                    item.auto_match = !item.auto_match;
+                                    this.settings.auto_tag_new_files = item.auto_match;
+                                }
+                                this.watch_attempts.clear();
+                                this.persist_preferences(cx);
+                                this.scan_library(cx);
+                            }),
+                        ),
+                    )
+                    .into_any_element(),
+                );
             }
         }
         let body = div()
@@ -1291,43 +1286,5 @@ impl MusicDesk {
                         )),
                 )
             })
-    }
-}
-
-#[cfg(test)]
-mod folder_group_tests {
-    use super::group_library_folders;
-    use crate::settings::LibraryFolder;
-    use std::path::PathBuf;
-
-    fn folder(path: &str) -> LibraryFolder {
-        LibraryFolder {
-            path: PathBuf::from(path),
-            auto_scan: true,
-            auto_match: false,
-        }
-    }
-
-    #[test]
-    fn folders_group_by_parent_in_configured_order() {
-        let folders = [
-            folder(r"D:\Music\A\one"),
-            folder(r"D:\Music\B\two"),
-            folder(r"D:\Music\A\three"),
-        ];
-        let groups = group_library_folders(&folders);
-        assert_eq!(groups.len(), 2);
-        assert_eq!(groups[0].0, PathBuf::from(r"D:\Music\A"));
-        assert_eq!(groups[0].1, vec![0, 2]);
-        assert_eq!(groups[1].0, PathBuf::from(r"D:\Music\B"));
-        assert_eq!(groups[1].1, vec![1]);
-    }
-
-    #[test]
-    fn a_folder_without_a_parent_still_forms_a_group() {
-        let groups = group_library_folders(&[folder("music")]);
-        assert_eq!(groups.len(), 1);
-        assert_eq!(groups[0].0, PathBuf::new());
-        assert_eq!(groups[0].1, vec![0]);
     }
 }

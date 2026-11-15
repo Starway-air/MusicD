@@ -301,23 +301,26 @@ impl MusicDesk {
                 | "library-wide-sidebar"
                 | "library-menu"
                 | "library-folders-dialog"
-                | "library-folders-collapsed",
+                | "library-folders-collapsed"
+                | "library-matching",
             ) => {
                 self.page = Page::Library;
                 let folders_page = std::env::var("MUSICDESK_TEST_PAGE").unwrap_or_default();
+                if folders_page == "library-matching" {
+                    self.matching_busy = true;
+                    self.match_done = 12;
+                    self.match_total = 40;
+                    self.match_success = 9;
+                    self.watch_report = "已匹配 12/40 首 · 成功 9 首".into();
+                }
                 if matches!(
                     folders_page.as_str(),
                     "library-folders-dialog" | "library-folders-collapsed"
                 ) {
                     if folders_page == "library-folders-collapsed"
-                        && let Some(parent) = self
-                            .settings
-                            .library_folders
-                            .first()
-                            .and_then(|folder| folder.path.parent())
+                        && let Some(folder) = self.settings.library_folders.first()
                     {
-                        self.library_folder_groups_collapsed
-                            .insert(parent.to_path_buf());
+                        self.library_folder_collapsed.insert(folder.path.clone());
                     }
                     self.open_overlay(crate::overlays::Overlay::LibraryFolders, cx);
                 }

@@ -667,7 +667,11 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        let leftover: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(leftover.is_empty(), "leftover files: {leftover:?}");
         server.abort();
         fs::remove_dir_all(dir).await.unwrap();
     }
