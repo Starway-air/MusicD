@@ -718,77 +718,68 @@ impl MusicDesk {
         .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::FitList)
         .size_full()
         .track_scroll(self.scrollers.library.clone());
-        let list = div()
-            .relative()
-            .children(ui::layout_probe("library-list"))
-            .size_full()
-            .child(list)
-            .child(
-                self.scrollers
-                    .library_motion
-                    .region(crate::smooth_scroll::Target::Uniform(
-                        self.scrollers.library.clone(),
-                    )),
-            )
-            .when_some(sticky_folder, |d, sticky| {
-                let collapsed = self.library_collapsed_folders.contains(&sticky.path);
-                let toggle_folder = sticky.path.clone();
-                let name = sticky
-                    .path
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| sticky.path.display().to_string());
-                d.child(
+        let sticky_overlay: Option<AnyElement> = sticky_folder.map(|sticky| {
+            let collapsed = self.library_collapsed_folders.contains(&sticky.path);
+            let toggle_folder = sticky.path.clone();
+            let name = sticky
+                .path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| sticky.path.display().to_string());
+            div()
+                .id("library-sticky-folder-group")
+                .children(ui::layout_probe("library-sticky-folder-group"))
+                .absolute()
+                .top(px(sticky.offset_y))
+                .left_0()
+                .right_0()
+                .h(px(LIBRARY_GROUP_ROW_HEIGHT))
+                .px(px(24.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .border_b_1()
+                .border_color(line())
+                .bg(theme_color(0xf7f8fa, 0x242528))
+                .child(ui::icon(
+                    if collapsed {
+                        "chevron-right"
+                    } else {
+                        "arrow-down"
+                    },
+                    14.,
+                    muted(),
+                ))
+                .child(ui::icon("folder", 16., theme_color(0x6886a8, 0xa5bfdc)))
+                .child(
                     div()
-                        .id("library-sticky-folder-group")
-                        .children(ui::layout_probe("library-sticky-folder-group"))
-                        .absolute()
-                        .top(px(sticky.offset_y))
-                        .left_0()
-                        .right_0()
-                        .h(px(LIBRARY_GROUP_ROW_HEIGHT))
-                        .px(px(24.))
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .border_b_1()
-                        .border_color(line())
-                        .bg(theme_color(0xf7f8fa, 0x242528))
-                        .child(ui::icon(
-                            if collapsed {
-                                "chevron-right"
-                            } else {
-                                "arrow-down"
-                            },
-                            14.,
-                            muted(),
-                        ))
-                        .child(ui::icon("folder", 16., theme_color(0x6886a8, 0xa5bfdc)))
-                        .child(
-                            div()
-                                .flex_1()
-                                .text_size(px(13.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(name),
-                        )
-                        .child(label(format!("{} 首", sticky.count)))
-                        .cursor_pointer()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                if !this.library_collapsed_folders.remove(&toggle_folder) {
-                                    this.library_collapsed_folders.insert(toggle_folder.clone());
-                                }
-                                cx.notify();
-                            }),
-                        ),
+                        .flex_1()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(name),
                 )
-            })
-            .child(crate::smooth_scroll::vertical_bar(
-                &self.scrollers.library_bar,
-                &self.scrollers.library,
-            ));
+                .child(label(format!("{} 首", sticky.count)))
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        if !this.library_collapsed_folders.remove(&toggle_folder) {
+                            this.library_collapsed_folders.insert(toggle_folder.clone());
+                        }
+                        cx.notify();
+                    }),
+                )
+                .into_any_element()
+        });
+        let list = ui::list_viewport(
+            &self.scrollers.library_motion,
+            &self.scrollers.library_bar,
+            &self.scrollers.library,
+            Some("library-list"),
+            sticky_overlay,
+            list.into_any_element(),
+        );
         div()
             .size_full()
             .relative()

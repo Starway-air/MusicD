@@ -208,21 +208,15 @@ impl MusicDesk {
         })
         .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::FitList)
         .size_full();
-        let list = div()
-            .relative()
-            .size_full()
-            .child(list.track_scroll(self.scrollers.search.clone()))
-            .child(
-                self.scrollers
-                    .search_motion
-                    .region(crate::smooth_scroll::Target::Uniform(
-                        self.scrollers.search.clone(),
-                    )),
-            )
-            .child(crate::smooth_scroll::vertical_bar(
-                &self.scrollers.search_bar,
-                &self.scrollers.search,
-            ));
+        let list = ui::list_viewport(
+            &self.scrollers.search_motion,
+            &self.scrollers.search_bar,
+            &self.scrollers.search,
+            None,
+            None,
+            list.track_scroll(self.scrollers.search.clone())
+                .into_any_element(),
+        );
         div()
             .size_full()
             .min_h_0()

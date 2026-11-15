@@ -620,6 +620,26 @@ where
     )
 }
 
+/// Standard list viewport: relative shell, smooth-scroll motion, optional pinned
+/// overlay (sticky headers) and the overlay scrollbar. Keeps every page's list
+/// assembly identical instead of copying the same four children per list.
+pub fn list_viewport(
+    motion: &crate::smooth_scroll::Smooth,
+    bar: &gpui_component::scroll::ScrollbarState,
+    handle: &gpui::UniformListScrollHandle,
+    probe: Option<&'static str>,
+    overlay: Option<AnyElement>,
+    list: AnyElement,
+) -> Div {
+    div()
+        .relative()
+        .size_full()
+        .children(probe.and_then(layout_probe))
+        .child(list)
+        .children(overlay)
+        .child(motion.region(crate::smooth_scroll::Target::Uniform(handle.clone())))
+        .child(crate::smooth_scroll::vertical_bar(bar, handle))
+}
 /// Empty-state block: restrained glyph in a soft disc, one line, one hint.
 pub fn empty_state(glyph: &'static str, title: &'static str, desc: &'static str) -> Div {
     div()
