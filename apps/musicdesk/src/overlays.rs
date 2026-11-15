@@ -16,6 +16,18 @@ pub(crate) enum Overlay {
 }
 
 impl Overlay {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Overlay::LibraryFolders => "library-folders",
+            Overlay::MatchPicker => "match-picker",
+            Overlay::CoverViewer => "cover-viewer",
+            Overlay::Calibration => "calibration",
+            Overlay::WorkflowEditor => "workflow-editor",
+            Overlay::ActionLibrary => "action-library",
+            Overlay::MatchReport => "match-report",
+        }
+    }
+
     /// Lower values are drawn below higher ones; two overlays of the same kind
     /// cannot be open at once.
     fn rank(self) -> u8 {
@@ -147,6 +159,7 @@ impl crate::MusicDesk {
         if let Some(overlay) = self.overlays.top() {
             if !self.overlay_dismiss_blocked(overlay) {
                 self.overlays.pop_top();
+                trace_dismissal(self.overlays.top());
                 cx.notify();
             }
             return;
@@ -232,6 +245,28 @@ impl crate::MusicDesk {
         }
         layers
     }
+}
+
+/// Debug-only interaction trace: every dismissal appends one JSON line so an
+/// external input driver can verify the layer order with real key presses.
+fn trace_dismissal(remaining_top: Option<Overlay>) {
+    #[cfg(debug_assertions)]
+    if let Some(path) = std::env::var_os("MUSICDESK_TEST_INTERACTION_LOG") {
+        let line = format!(
+            "{{\"top\":{:?}}}\n",
+            remaining_top.map(Overlay::name).unwrap_or("none")
+        );
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            use std::io::Write;
+            let _ = file.write_all(line.as_bytes());
+        }
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = remaining_top;
 }
 #[cfg(test)]
 mod tests {

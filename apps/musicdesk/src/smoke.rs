@@ -353,7 +353,8 @@ impl MusicDesk {
                 | "library-folders-dialog"
                 | "library-folders-collapsed"
                 | "library-matching"
-                | "match-report",
+                | "match-report"
+                | "overlay-stack",
             ) => {
                 self.page = Page::Library;
                 let folders_page = std::env::var("MUSICDESK_TEST_PAGE").unwrap_or_default();
@@ -363,6 +364,19 @@ impl MusicDesk {
                     self.match_total = 40;
                     self.match_success = 9;
                     self.watch_report = "已匹配 12/40 首 · 成功 9 首".into();
+                }
+                if folders_page == "overlay-stack" {
+                    self.matching_busy = false;
+                    self.candidate_searching = false;
+                    self.match_report = Some(crate::actions::MatchReport {
+                        total: 2,
+                        success: 2,
+                        failed: 0,
+                        messages: Vec::new(),
+                    });
+                    self.overlays.push(crate::overlays::Overlay::LibraryFolders);
+                    self.overlays.push(crate::overlays::Overlay::MatchPicker);
+                    self.overlays.push(crate::overlays::Overlay::MatchReport);
                 }
                 if folders_page == "match-report" {
                     self.match_report = Some(crate::actions::MatchReport {

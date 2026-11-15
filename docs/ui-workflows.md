@@ -66,3 +66,7 @@ TTML 分组/注音工具由结构树和字段面板组成：结构树行为 40px
 设置按常规、外观、来源、下载、标签与歌词、插件和关于分组。来源管理放在二级页，入口行整体可点击；开关与排序控件不触发父行导航。API Key 和插件用户参数保存在系统凭据库。设置页顶栏显示“设置”，内容标题 20px，内容列最大 640px 居中，组标题 13px、行标题 13px、说明 12px。
 
 Windows 文件夹选择使用 `folder_dialog`；打开/定位文件使用隔离 helper。GPUI 的网络、扫描、音频解码和标签写入均在后台执行。最小窗口为 `820×560`，布局检查还覆盖侧栏展开与宽窗口；布局探针只能证明其明确检查的几何或 debug 动作，不等于真实鼠标、截图或在线验收。
+
+## 真实输入验收
+
+- 真实输入验收：`scripts/verify-ui-interaction.ps1` 用系统级 `SendInput`（`keybd_event`/`mouse_event`）驱动真实窗口——连按三次 Escape 应依次关闭 `match-picker`、`library-folders`、最后一层（夹具 `overlay-stack`，每次关闭写一行 `esc-trace.jsonl`）；再把鼠标从侧栏边缘向右拖 80 逻辑像素，并校验 `settings.json` 的 `sidebar_width` 变大。脚本输出 `target/ui-interaction/interaction.json`；它是本机（有交互桌面）验收，不进 CI。

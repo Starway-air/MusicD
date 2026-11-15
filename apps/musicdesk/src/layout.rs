@@ -198,6 +198,7 @@ impl MusicDesk {
             .left(px(width - 4.))
             .w(px(8.))
             .cursor(CursorStyle::ResizeLeftRight)
+            .children(ui::layout_probe("sidebar-resize"))
             .group("sidebar-resize")
             .child(
                 div()
