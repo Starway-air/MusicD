@@ -7,6 +7,77 @@ use std::borrow::Cow;
 
 pub const HEADER_H: f32 = 48.;
 
+/// Semantic palette. Every surface in the app resolves through these so the
+/// light and dark themes stay one design instead of a set of near-duplicate grays.
+pub mod tokens {
+    use super::{theme_color, theme_rgba};
+    use gpui::Rgba;
+
+    /// Page background behind cards.
+    pub fn canvas() -> Rgba {
+        theme_color(0xffffff, 0x1c1c1e)
+    }
+    /// Cards, dialogs and popovers.
+    pub fn raised() -> Rgba {
+        theme_color(0xffffff, 0x222326)
+    }
+    /// Hover fills, inputs and zebra rows.
+    pub fn subtle() -> Rgba {
+        theme_color(0xf5f6f8, 0x27282c)
+    }
+    /// Pressed/selected neutral fill.
+    pub fn inset() -> Rgba {
+        theme_color(0xeef0f2, 0x2e3034)
+    }
+    pub fn text() -> Rgba {
+        theme_color(0x202124, 0xf2f3f4)
+    }
+    pub fn text_secondary() -> Rgba {
+        theme_color(0x6b6e73, 0xa3a6aa)
+    }
+    pub fn text_tertiary() -> Rgba {
+        theme_color(0x8d9096, 0x7f838a)
+    }
+    pub fn border() -> Rgba {
+        theme_rgba(0x00000014, 0xffffff16)
+    }
+    pub fn border_soft() -> Rgba {
+        theme_rgba(0x0000000d, 0xffffff10)
+    }
+    pub fn accent() -> Rgba {
+        theme_color(0x3a85f7, 0x8ab4ff)
+    }
+    pub fn accent_soft() -> Rgba {
+        theme_color(0xeaf1fd, 0x1e2a3c)
+    }
+    pub fn accent_line() -> Rgba {
+        theme_color(0xcbdcf8, 0x2f4460)
+    }
+    pub fn danger() -> Rgba {
+        theme_color(0xd85656, 0xf0736f)
+    }
+    pub fn success() -> Rgba {
+        theme_color(0x2b9c73, 0x49c08c)
+    }
+}
+
+/// Shared geometry so controls, cards and page chrome line up.
+pub mod metrics {
+    pub const RADIUS_CONTROL: f32 = 8.;
+    pub const RADIUS_CARD: f32 = 12.;
+    pub const RADIUS_DIALOG: f32 = 14.;
+    /// Standard secondary control (buttons, inputs, segmented tracks).
+    pub const CONTROL_H: f32 = 32.;
+    /// Compact icon-only control.
+    pub const CONTROL_H_SM: f32 = 28.;
+    /// Primary call to action.
+    pub const PRIMARY_H: f32 = 34.;
+    /// Horizontal page gutter.
+    pub const GUTTER: f32 = 24.;
+    /// Fixed footer/status bar height.
+    pub const FOOTER_H: f32 = 40.;
+}
+
 macro_rules! embedded_icons {
     ($($name:literal),+ $(,)?) => {
         const ICONS: &[(&str, &[u8])] = &[
@@ -77,6 +148,9 @@ embedded_icons!(
     "square-pen",
     "arrow-down-up",
     "arrow-down-a-z",
+    "grip",
+    "pencil",
+    "settings-2",
     "save",
     "image-plus",
 );
@@ -138,15 +212,16 @@ pub fn icon_button(
     div()
         .id(id)
         .no_drag()
-        .size(px(28.))
+        .size(px(metrics::CONTROL_H_SM))
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(8.))
+        .rounded(px(metrics::RADIUS_CONTROL))
         .cursor_pointer()
-        .hover(|style| style.bg(theme_rgba(0x0000000d, 0xffffff14)))
-        .child(icon(name, 17., theme_color(0x5d6064, 0xb8babc)))
+        .hover(|style| style.bg(tokens::subtle()))
+        .active(|style| style.bg(tokens::inset()))
+        .child(icon(name, 17., tokens::text_secondary()))
         .tooltip(move |_, cx| {
             cx.new(|_| gpui_component::tooltip::Tooltip::new(label))
                 .into()
@@ -227,32 +302,361 @@ pub fn nav_item(
 ) -> Stateful<Div> {
     div()
         .id(id)
-        .h(px(30.))
-        .pl(px(6.))
-        .pr(px(4.))
+        .h(px(32.))
+        .pl(px(8.))
+        .pr(px(6.))
         .flex()
         .items_center()
-        .rounded(px(9.))
+        .rounded(px(metrics::RADIUS_CONTROL))
         .text_size(px(13.))
         .line_height(px(20.))
         .cursor_pointer()
-        .text_color(theme_color(0x55575b, 0xb8babc))
-        .when(active, |d| {
-            d.bg(theme_rgba(0x0000000e, 0xffffff14))
-                .text_color(theme_color(0x25272b, 0xf1f2f3))
+        .text_color(if active {
+            tokens::text()
+        } else {
+            tokens::text_secondary()
         })
-        .hover(|style| style.bg(theme_rgba(0x0000000b, 0xffffff0d)))
+        .when(active, |d| d.bg(tokens::inset()))
+        .hover(|style| style.bg(tokens::subtle()))
         .child(
             div()
                 .size(px(20.))
-                .mr(px(9.))
+                .mr(px(10.))
                 .flex_none()
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(icon(name, 18., theme_color(0x66696e, 0xb8babc))),
+                .child(icon(
+                    name,
+                    17.,
+                    if active {
+                        tokens::text()
+                    } else {
+                        tokens::text_secondary()
+                    },
+                )),
         )
         .child(label)
+}
+
+/// Toggle-styled icon button for toolbar filters and view switches.
+pub fn toggle_button(
+    id: impl Into<ElementId>,
+    name: &'static str,
+    label: &'static str,
+    active: bool,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .no_drag()
+        .size(px(metrics::CONTROL_H_SM))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(metrics::RADIUS_CONTROL))
+        .cursor_pointer()
+        .when(active, |d| d.bg(tokens::accent_soft()))
+        .hover(|style| style.bg(tokens::subtle()))
+        .child(icon(
+            name,
+            17.,
+            if active {
+                tokens::accent()
+            } else {
+                tokens::text_secondary()
+            },
+        ))
+        .tooltip(move |_, cx| {
+            cx.new(|_| gpui_component::tooltip::Tooltip::new(label))
+                .into()
+        })
+}
+
+/// Neutral inset that groups related toggle buttons into one control.
+pub fn control_track() -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(2.))
+        .p(px(2.))
+        .rounded(px(10.))
+        .bg(tokens::subtle())
+}
+
+/// Field shell for a text input that sits inside a form (not a settings card row).
+pub fn field(child: impl IntoElement) -> Div {
+    div()
+        .min_w_0()
+        .rounded(px(metrics::RADIUS_CONTROL))
+        .border_1()
+        .border_color(tokens::border_soft())
+        .bg(tokens::subtle())
+        .px(px(10.))
+        .py(px(2.))
+        .child(child)
+}
+
+/// One page intro: title, optional subtitle and right-aligned actions.
+/// Every workspace page opens with this so the chrome lines up across pages.
+pub fn page_header(
+    title: impl Into<SharedString>,
+    subtitle: Option<String>,
+    actions: Vec<AnyElement>,
+) -> Div {
+    page_header_parts(Vec::new(), title, subtitle, actions)
+}
+
+/// Same intro with optional leading controls (for example a back button).
+pub fn page_header_parts(
+    leading: Vec<AnyElement>,
+    title: impl Into<SharedString>,
+    subtitle: Option<String>,
+    actions: Vec<AnyElement>,
+) -> Div {
+    div()
+        .w_full()
+        .flex_none()
+        .px(px(metrics::GUTTER))
+        .pt(px(20.))
+        .pb(px(14.))
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .children(leading)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(3.))
+                .child(
+                    div()
+                        .text_size(px(20.))
+                        .line_height(px(27.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .truncate()
+                        .child(title.into()),
+                )
+                .children(subtitle.map(|text| {
+                    div()
+                        .text_size(px(12.))
+                        .line_height(px(18.))
+                        .text_color(tokens::text_secondary())
+                        .truncate()
+                        .child(text)
+                })),
+        )
+        .children(actions)
+}
+
+/// Text pill for segmented tracks (mode tabs, value pickers).
+pub fn track_segment(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    active: bool,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .h(px(24.))
+        .px(px(10.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(7.))
+        .cursor_pointer()
+        .text_size(px(12.))
+        .line_height(px(16.))
+        .when(active, |d| {
+            d.bg(tokens::raised())
+                .text_color(tokens::text())
+                .font_weight(FontWeight::MEDIUM)
+                .shadow_sm()
+        })
+        .when(!active, |d| {
+            d.text_color(tokens::text_secondary())
+                .hover(|s| s.text_color(tokens::text()))
+        })
+        .child(text.into())
+}
+
+/// Fixed page footer. Left status text, optional trailing controls.
+pub fn status_bar(text: impl Into<SharedString>, right: Vec<AnyElement>) -> Div {
+    div()
+        .w_full()
+        .flex_none()
+        .h(px(metrics::FOOTER_H))
+        .px(px(metrics::GUTTER))
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .border_t_1()
+        .border_color(tokens::border_soft())
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(px(12.))
+                .line_height(px(18.))
+                .text_color(tokens::text_secondary())
+                .truncate()
+                .child(text.into()),
+        )
+        .children(right)
+}
+
+/// Full-window scrim behind a modal. Owns the click blocker and the centering.
+pub fn modal_scrim(id: impl Into<ElementId>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .absolute()
+        .inset_0()
+        .occlude()
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(px(24.))
+        .bg(theme_rgba(0x0000004d, 0x000000aa))
+}
+
+/// Panel shell for every modal: raised surface, dialog radius and one shadow.
+pub fn dialog_panel() -> Div {
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .min_h_0()
+        .rounded(px(metrics::RADIUS_DIALOG))
+        .border_1()
+        .border_color(tokens::border())
+        .bg(tokens::raised())
+        .shadow_lg()
+        .overflow_hidden()
+}
+
+/// Modal header: 15px title, optional one-line context, close control.
+pub fn dialog_header(
+    title: impl Into<SharedString>,
+    subtitle: Option<String>,
+    close: Option<AnyElement>,
+) -> Div {
+    div()
+        .flex_none()
+        .px(px(20.))
+        .py(px(14.))
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .border_b_1()
+        .border_color(tokens::border_soft())
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .text_size(px(15.))
+                        .line_height(px(21.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .truncate()
+                        .child(title.into()),
+                )
+                .children(subtitle.map(|text| {
+                    div()
+                        .text_size(px(12.))
+                        .line_height(px(18.))
+                        .text_color(tokens::text_secondary())
+                        .truncate()
+                        .child(text)
+                })),
+        )
+        .children(close)
+}
+
+/// Modal footer: left status text, right-aligned actions.
+pub fn dialog_footer(status: Option<String>, actions: Vec<AnyElement>) -> Div {
+    div()
+        .flex_none()
+        .px(px(20.))
+        .py(px(12.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .border_t_1()
+        .border_color(tokens::border_soft())
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(px(12.))
+                .line_height(px(18.))
+                .text_color(tokens::text_secondary())
+                .truncate()
+                .child(status.unwrap_or_default()),
+        )
+        .children(actions)
+}
+
+/// Fade-and-rise entrance used by every modal panel.
+pub fn dialog_entrance<E>(id: impl Into<ElementId>, panel: E) -> AnimationElement<E>
+where
+    E: IntoElement + Styled + 'static,
+{
+    panel.with_animation(
+        id,
+        Animation::new(std::time::Duration::from_millis(150)).with_easing(ease_out_quint()),
+        |panel, delta| {
+            panel
+                .relative()
+                .top(px((1. - delta) * 8.))
+                .opacity(0.35 + 0.65 * delta)
+        },
+    )
+}
+
+/// Empty-state block: restrained glyph in a soft disc, one line, one hint.
+pub fn empty_state(glyph: &'static str, title: &'static str, desc: &'static str) -> Div {
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(6.))
+        .p(px(24.))
+        .child(
+            div()
+                .size(px(56.))
+                .flex_none()
+                .rounded_full()
+                .bg(tokens::subtle())
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon(glyph, 24., tokens::text_tertiary())),
+        )
+        .child(
+            div()
+                .mt(px(8.))
+                .text_size(px(14.))
+                .line_height(px(20.))
+                .font_weight(FontWeight::MEDIUM)
+                .child(title),
+        )
+        .child(
+            div()
+                .text_size(px(12.))
+                .line_height(px(18.))
+                .text_color(tokens::text_secondary())
+                .text_center()
+                .child(desc),
+        )
 }
 
 pub fn group(title: Option<&'static str>, rows: Vec<AnyElement>) -> Div {
@@ -268,7 +672,7 @@ pub fn group(title: Option<&'static str>, rows: Vec<AnyElement>) -> Div {
                 .px(px(4.))
                 .text_size(px(13.))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme_color(0x737477, 0x9c9fa0))
+                .text_color(tokens::text_secondary())
                 .child(title)
         }))
         .child(
@@ -277,10 +681,10 @@ pub fn group(title: Option<&'static str>, rows: Vec<AnyElement>) -> Div {
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .rounded(px(12.))
+                .rounded(px(metrics::RADIUS_CARD))
                 .border_1()
-                .border_color(theme_rgba(0x00000010, 0xffffff14))
-                .bg(theme_color(0xffffff, 0x222326))
+                .border_color(tokens::border_soft())
+                .bg(tokens::raised())
                 .overflow_hidden()
                 .children(rows.into_iter().enumerate().map(move |(i, row)| {
                     div()
@@ -289,8 +693,7 @@ pub fn group(title: Option<&'static str>, rows: Vec<AnyElement>) -> Div {
                         .flex()
                         .flex_col()
                         .when(i + 1 < count, |d| {
-                            d.border_b_1()
-                                .border_color(theme_rgba(0x0000000b, 0xffffff0c))
+                            d.border_b_1().border_color(tokens::border_soft())
                         })
                         .child(row)
                 })),
@@ -323,7 +726,7 @@ pub fn row(title: impl Into<SharedString>, desc: Option<String>, control: impl I
                     div()
                         .text_size(px(12.))
                         .line_height(px(18.))
-                        .text_color(theme_color(0x85878c, 0x929599))
+                        .text_color(tokens::text_secondary())
                         .child(text)
                 })),
         )
@@ -359,12 +762,12 @@ pub fn checkbox(
                 .rounded(px(4.))
                 .border_1()
                 .border_color(if checked {
-                    rgb(0x3a85f7)
+                    tokens::accent()
                 } else {
-                    theme_color(0xb7bbc2, 0x666970)
+                    tokens::border()
                 })
                 .when(checked, |d| {
-                    d.bg(rgb(0x3a85f7)).child(icon("check", 14., white()))
+                    d.bg(tokens::accent()).child(icon("check", 14., white()))
                 }),
         )
         .child(div().text_size(px(13.)).child(title.into()))
@@ -380,7 +783,7 @@ pub fn switch(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
         .cursor_pointer()
         .flex()
         .items_center()
-        .when(on, |d| d.bg(rgb(0x3a85f7)).justify_end())
+        .when(on, |d| d.bg(tokens::accent()).justify_end())
         .when(!on, |d| {
             d.bg(theme_rgba(0x00000029, 0xffffff32)).justify_start()
         })
@@ -397,18 +800,19 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> State
     div()
         .id(id)
         .flex_none()
-        .h(px(28.))
+        .h(px(metrics::CONTROL_H))
         .px(px(12.))
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(8.))
+        .gap(px(6.))
+        .rounded(px(metrics::RADIUS_CONTROL))
         .cursor_pointer()
-        .bg(theme_color(0xffffff, 0x303136))
+        .bg(tokens::raised())
         .border_1()
-        .border_color(theme_rgba(0x00000018, 0xffffff18))
-        .shadow_sm()
-        .hover(|style| style.bg(theme_color(0xf6f6f7, 0x3a3b40)))
+        .border_color(tokens::border())
+        .hover(|style| style.bg(tokens::subtle()))
+        .active(|style| style.bg(tokens::inset()))
         .text_size(px(13.))
         .line_height(px(18.))
         .child(label.into())
@@ -433,28 +837,26 @@ pub fn primary_button_state(
         .id(id)
         .no_drag()
         .flex_none()
-        .h(px(36.))
+        .h(px(metrics::PRIMARY_H))
         .px(px(16.))
         .flex()
         .items_center()
         .justify_center()
         .gap(px(8.))
-        .rounded(px(9.))
+        .rounded(px(metrics::RADIUS_CONTROL))
         .when(enabled, |d| d.cursor_pointer())
         .when(!enabled, |d| d.cursor_default())
         .bg(if enabled {
-            theme_color(0x303238, 0xe1e3e8)
+            tokens::accent()
         } else {
-            theme_color(0xe7e8eb, 0x35373c)
+            tokens::subtle()
         })
         .text_color(if enabled {
-            theme_color(0xffffff, 0x25272b)
+            theme_color(0xffffff, 0x1a1b1e)
         } else {
-            theme_color(0x979ba3, 0x737780)
+            tokens::text_tertiary()
         })
-        .when(enabled, |d| {
-            d.hover(|s| s.bg(theme_color(0x45474e, 0xf4f5f7)))
-        })
+        .when(enabled, |d| d.hover(|s| s.opacity(0.9)))
         .text_size(px(13.))
         .line_height(px(20.))
         .font_weight(FontWeight::MEDIUM)
@@ -462,9 +864,9 @@ pub fn primary_button_state(
             name,
             16.,
             if enabled {
-                theme_color(0xffffff, 0x25272b)
+                theme_color(0xffffff, 0x1a1b1e)
             } else {
-                theme_color(0x979ba3, 0x737780)
+                tokens::text_tertiary()
             },
         ))
         .child(label.into())
@@ -481,33 +883,43 @@ pub fn toast(
     if elapsed >= 3. {
         return None;
     }
-    let opacity = if elapsed > 2.7 {
+    // 120ms fade in, hold, 300ms fade out.
+    let (opacity, rise) = if elapsed < 0.12 {
         window.request_animation_frame();
-        (3. - elapsed) / 0.3
+        let progress = elapsed / 0.12;
+        (progress, (1. - progress) * -4.)
+    } else if elapsed > 2.7 {
+        window.request_animation_frame();
+        ((3. - elapsed) / 0.3, 0.)
     } else {
-        1.
+        (1., 0.)
     };
     let card = div()
         .flex()
         .items_center()
-        .gap_2()
+        .gap(px(8.))
         .max_w(window.viewport_size().width - px(48.))
         .px(px(14.))
         .py(px(10.))
-        .rounded(px(12.))
-        .bg(theme_color(0xffffff, 0x27282c))
+        .mt(px(rise))
+        .rounded(px(metrics::RADIUS_CARD))
+        .bg(tokens::raised())
         .border_1()
-        .border_color(theme_rgba(0x00000014, 0xffffff1c))
+        .border_color(tokens::border())
         .shadow_md()
         .text_size(px(13.))
         .line_height(px(20.))
-        .text_color(theme_color(0x25272b, 0xf1f2f3))
+        .text_color(tokens::text())
         .child(
             div()
                 .size(px(16.))
                 .flex_none()
                 .rounded_full()
-                .bg(if error { rgb(0xd85656) } else { rgb(0x2b9c73) })
+                .bg(if error {
+                    tokens::danger()
+                } else {
+                    tokens::success()
+                })
                 .flex()
                 .items_center()
                 .justify_center()
@@ -568,8 +980,8 @@ pub fn icon_text_button(
         .items_center()
         .gap_1()
         .cursor_pointer()
-        .hover(|s| s.bg(crate::theme_rgba(0x0000000c, 0xffffff10)))
-        .child(icon(name, 14., crate::theme_color(0x55575b, 0xb8babc)))
+        .hover(|s| s.bg(tokens::subtle()))
+        .child(icon(name, 14., tokens::text_secondary()))
         .child(text.into())
 }
 
@@ -586,8 +998,8 @@ pub fn segment(
         .flex_none()
         .cursor_pointer()
         .text_size(px(12.))
-        .when(active, |d| d.bg(crate::theme_rgba(0x00000012, 0xffffff18)))
-        .hover(|s| s.bg(crate::theme_rgba(0x0000000c, 0xffffff10)))
+        .when(active, |d| d.bg(tokens::inset()))
+        .hover(|s| s.bg(tokens::subtle()))
         .child(text.into())
 }
 

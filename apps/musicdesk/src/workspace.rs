@@ -36,52 +36,46 @@ impl MatchScope {
     }
 }
 pub(crate) fn muted() -> Rgba {
-    theme_color(0x85878c, 0x929599)
+    ui::tokens::text_secondary()
 }
 pub(crate) fn line() -> Rgba {
-    theme_rgba(0x0000000e, 0xffffff12)
+    ui::tokens::border_soft()
 }
 pub(crate) fn surface() -> Rgba {
-    theme_color(0xf7f8fa, 0x242528)
+    ui::tokens::subtle()
 }
 pub(crate) fn label(text: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(12.))
+        .line_height(px(18.))
         .text_color(muted())
         .child(text.into())
 }
 pub(crate) fn heading(text: impl Into<SharedString>) -> Div {
     div()
         .text_size(px(20.))
+        .line_height(px(27.))
         .font_weight(FontWeight::SEMIBOLD)
         .child(text.into())
 }
 pub(crate) fn action(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<Div> {
-    ui::button(id, text).h(px(30.)).text_size(px(12.))
+    ui::button(id, text)
 }
 pub(crate) fn chip(
     id: impl Into<ElementId>,
     text: impl Into<SharedString>,
     selected: bool,
 ) -> Stateful<Div> {
-    action(id, text).when(selected, |d| {
-        d.bg(theme_color(0xeaf1fd, 0x263b58))
-            .text_color(theme_color(0x286ad5, 0xa3c7ff))
-            .border_color(theme_color(0xcadcf8, 0x3a5478))
-    })
+    action(id, text)
+        .when(selected, |d| {
+            d.bg(ui::tokens::accent_soft())
+                .text_color(ui::tokens::accent())
+                .border_color(ui::tokens::accent_line())
+        })
+        .when(!selected, |d| d.text_color(muted()))
 }
-pub(crate) fn empty(icon: &'static str, title: &'static str, desc: &'static str) -> Div {
-    div()
-        .size_full()
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap_3()
-        .p_6()
-        .child(ui::icon(icon, 32., muted()))
-        .child(div().text_size(px(16.)).child(title))
-        .child(label(desc))
+pub(crate) fn empty(glyph: &'static str, title: &'static str, desc: &'static str) -> Div {
+    ui::empty_state(glyph, title, desc)
 }
 fn panel() -> Div {
     div()
@@ -93,11 +87,17 @@ fn panel() -> Div {
         .flex()
         .flex_col()
         .border_l_1()
-        .border_color(line())
-        .px_5()
-        .py_4()
-        .gap_3()
+        .border_color(ui::tokens::border_soft())
+        .bg(ui::tokens::subtle())
+        .px(px(20.))
+        .py(px(16.))
+        .gap(px(12.))
         .overflow_hidden()
+}
+/// Width of the download detail sheet; the result list reserves the same amount
+/// so rows never lay out wider than their viewport.
+pub(crate) fn search_panel_width(compact: bool) -> f32 {
+    if compact { 280. } else { 320. }
 }
 impl MusicDesk {
     pub(crate) fn render_search(
@@ -115,6 +115,17 @@ impl MusicDesk {
             &self.search_query,
         );
         let count = indices.len();
+        let panel_open = self
+            .selected_search
+            .and_then(|index| self.results.get(index))
+            .is_some_and(|song| self.source_enabled(song.platform));
+        let row_width = (self.workspace_width
+            - if panel_open {
+                search_panel_width(self.compact_layout)
+            } else {
+                0.
+            })
+        .max(160.);
         let view = cx.entity().downgrade();
         let list = uniform_list("search-results", count, move |range, _, cx| {
             view.update(cx, |this, cx| {
@@ -125,23 +136,23 @@ impl MusicDesk {
                         div()
                             .id(("song", index))
                             .h(px(68.))
-                            .w_full()
-                            .px_4()
+                            .w(px(row_width))
+                            .px(px(20.))
                             .flex()
                             .items_center()
-                            .gap_3()
+                            .gap(px(12.))
                             .border_b_1()
                             .border_color(line())
                             .cursor_pointer()
                             .when(this.selected_search == Some(index), |d| {
-                                d.bg(theme_color(0xf0f5fd, 0x252e3a))
+                                d.bg(ui::tokens::accent_soft())
                             })
                             .hover(|s| s.bg(surface()))
                             .child(
                                 div()
                                     .size(px(34.))
                                     .flex_none()
-                                    .rounded(px(8.))
+                                    .rounded(px(ui::metrics::RADIUS_CONTROL))
                                     .bg(surface())
                                     .flex()
                                     .items_center()
@@ -154,11 +165,13 @@ impl MusicDesk {
                                     .min_w_0()
                                     .flex()
                                     .flex_col()
-                                    .gap_1()
+                                    .gap(px(2.))
                                     .child(
                                         div()
-                                            .truncate()
+                                            .text_size(px(13.))
+                                            .line_height(px(18.))
                                             .font_weight(FontWeight::MEDIUM)
+                                            .line_clamp(2)
                                             .child(song.title.clone()),
                                     )
                                     .child(
@@ -215,30 +228,33 @@ impl MusicDesk {
             .min_h_0()
             .flex()
             .flex_col()
+            .child(ui::page_header(
+                "寻找下一首好音乐",
+                Some("选择来源并确认音质，再放入下载队列".into()),
+                vec![label(format!("{count} 首歌曲")).into_any_element()],
+            ))
             .child(
                 div()
-                    .px_6()
-                    .pt_4()
-                    .pb_4()
+                    .px(px(ui::metrics::GUTTER))
+                    .pb(px(14.))
                     .flex_none()
                     .flex()
                     .flex_col()
-                    .gap_4()
-                    .child(heading("寻找下一首好音乐"))
+                    .gap(px(10.))
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap_3()
+                            .gap(px(8.))
                             .child(
-                                div().flex_1().max_w(px(560.)).min_w_0().child(
+                                div().flex_1().max_w(px(520.)).min_w_0().child(
                                     TextInput::new(&self.search_input)
-                                        .h(px(38.))
+                                        .h(px(34.))
                                         .prefix(ui::icon("search", 16., muted())),
                                 ),
                             )
                             .child(
-                                action(
+                                ui::button(
                                     "search-submit",
                                     if self.search_busy {
                                         "搜索中…"
@@ -246,20 +262,19 @@ impl MusicDesk {
                                         "搜索"
                                     },
                                 )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        if !this.search_busy {
-                                            this.search(cx);
-                                        }
-                                    },
-                                )),
+                                .h(px(34.))
+                                .min_w(px(72.))
+                                .when(!self.search_busy, |d| {
+                                    d.on_click(cx.listener(|this, _, _, cx| this.search(cx)))
+                                }),
                             ),
                     )
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .gap(px(8.))
+                            .child(label("来源"))
                             .children(
                                 ["网易云音乐", "QQ 音乐", "酷狗音乐"]
                                     .into_iter()
@@ -271,9 +286,7 @@ impl MusicDesk {
                                             }),
                                         )
                                     }),
-                            )
-                            .child(div().flex_1())
-                            .child(label(format!("{count} 首歌曲"))),
+                            ),
                     ),
             )
             .child(
@@ -345,23 +358,52 @@ impl MusicDesk {
             Some(QualityPreview::Error(e)) => e.clone(),
             None => "正在检查音质，请稍候".into(),
         };
+        let panel_width = search_panel_width(self.compact_layout);
+        // Leave a right gutter wide enough for the overlaid scrollbar, so a
+        // full-width line never clips on the panel edge.
+        let detail_width = panel_width - 56.;
+        let selected_detail = song
+            .qualities()
+            .iter()
+            .find(|option| option.id == quality)
+            .map(|option| option.label.to_string())
+            .unwrap_or_default();
         let content = div()
             .id("download-detail-content")
             .w_full()
+            .max_w(px(detail_width))
+            .min_w_0()
+            .flex_none()
             .flex()
             .flex_col()
-            .gap_4()
+            .gap(px(10.))
             .child(
                 div()
-                    .text_size(px(18.))
+                    .text_size(px(15.))
+                    .line_height(px(22.))
                     .font_weight(FontWeight::SEMIBOLD)
+                    .line_clamp(3)
                     .child(song.title.clone()),
             )
-            .child(label(song.artist.clone()))
-            .child(label(format!("{} · {}", song.album, song.source_label())))
-            .child(label("音质 · 自动检查实际可用档位"))
             .child(
-                div().flex().flex_wrap().gap_2().children(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(label(song.artist.clone()))
+                    .child(label(format!("{} · {}", song.album, song.source_label()))),
+            )
+            .child(
+                div()
+                    .mt(px(6.))
+                    .text_size(px(11.))
+                    .line_height(px(16.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(ui::tokens::text_tertiary())
+                    .child("音质 · 自动检查实际可用档位"),
+            )
+            .child(
+                div().flex().flex_wrap().gap(px(8.)).children(
                     song.qualities()
                         .iter()
                         .filter(|q| crate::plugins::bridge::quality_supported(&song, q.id))
@@ -383,7 +425,7 @@ impl MusicDesk {
                             let id = option.id.to_owned();
                             chip(
                                 ElementId::Name(format!("quality-{}", option.id).into()),
-                                format!("{} · {}{suffix}", option.label, option.detail),
+                                format!("{}{suffix}", option.label),
                                 quality == option.id,
                             )
                             .when(!available, |d| d.opacity(0.4).cursor_default())
@@ -404,7 +446,11 @@ impl MusicDesk {
                 }),
                 |d| d.child(label("当前来源没有可下载的音质")),
             )
-            .child(label(size))
+            .child(label(if selected_detail.is_empty() {
+                size
+            } else {
+                format!("{selected_detail} · {size}")
+            }))
             .when(
                 song.qualities().iter().any(|q| {
                     matches!(
@@ -425,18 +471,22 @@ impl MusicDesk {
         panel()
             .relative()
             .children(ui::layout_probe("detail"))
-            .w(if self.compact_layout {
-                px(280.)
-            } else {
-                px(320.)
-            })
+            .w(px(panel_width))
             .child(
                 div()
                     .flex_none()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(label("下载详情"))
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .line_height(px(18.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(ui::tokens::text_tertiary())
+                            .child("下载详情"),
+                    )
                     .child(
                         ui::icon_button("close-download-detail", "x", "关闭下载详情").on_click(
                             cx.listener(|this, _, _, cx| {
@@ -508,12 +558,7 @@ impl MusicDesk {
                     ),
             )
     }
-    pub(crate) fn render_queue(
-        &self,
-        cx: &mut Context<Self>,
-        muted: Rgba,
-        _: Rgba,
-    ) -> impl IntoElement {
+    pub(crate) fn render_queue(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .relative()
             .children(ui::layout_probe("queue"))
@@ -521,24 +566,21 @@ impl MusicDesk {
             .min_h_0()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .px_6()
-                    .py_4()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .child(heading("好音乐，即将就绪"))
-                    .child(div().flex_1())
-                    .child(label(format!(
+            .child(ui::page_header(
+                "好音乐，即将就绪",
+                Some("下载进度、文件大小与保存位置".into()),
+                vec![
+                    label(format!(
                         "{} 个任务 · {} 个完成",
                         self.downloads.len(),
                         self.downloads
                             .iter()
                             .filter(|i| i.done && !i.failed)
                             .count()
-                    ))),
-            )
+                    ))
+                    .into_any_element(),
+                ],
+            ))
             .child(
                 div()
                     .relative()
@@ -549,7 +591,7 @@ impl MusicDesk {
                     .child(
                         div()
                             .id("download-queue-content")
-                            .px_6()
+                            .px(px(ui::metrics::GUTTER))
                             .when(self.downloads.is_empty(), |d| {
                                 d.child(empty(
                                     "download",
@@ -572,26 +614,50 @@ impl MusicDesk {
                                 let quality = item.quality.clone();
                                 let cancel = item.cancel.clone();
                                 div()
-                                    .py_4()
+                                    .py(px(14.))
                                     .border_b_1()
                                     .border_color(line())
                                     .flex()
                                     .flex_col()
-                                    .gap_3()
+                                    .gap(px(8.))
                                     .child(
                                         div()
                                             .flex()
                                             .items_center()
-                                            .gap_3()
-                                            .child(ui::icon("music-2", 20., muted))
+                                            .gap(px(12.))
+                                            .child(
+                                                div()
+                                                    .size(px(32.))
+                                                    .flex_none()
+                                                    .rounded(px(ui::metrics::RADIUS_CONTROL))
+                                                    .bg(surface())
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .child(ui::icon(
+                                                        "music-2",
+                                                        17.,
+                                                        ui::tokens::text_secondary(),
+                                                    )),
+                                            )
                                             .child(
                                                 div()
                                                     .flex_1()
                                                     .min_w_0()
-                                                    .child(div().truncate().child(format!(
-                                                        "{} · {}",
-                                                        item.song.title, item.song.artist
-                                                    )))
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap(px(2.))
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(13.))
+                                                            .line_height(px(20.))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .truncate()
+                                                            .child(format!(
+                                                                "{} · {}",
+                                                                item.song.title, item.song.artist
+                                                            )),
+                                                    )
                                                     .child(label(format!(
                                                         "{} · {} · {}",
                                                         item.song.source_label(),
@@ -664,9 +730,9 @@ impl MusicDesk {
                                                         .w(relative(progress))
                                                         .rounded_full()
                                                         .bg(if item.failed {
-                                                            rgb(0xe06a68)
+                                                            ui::tokens::danger()
                                                         } else {
-                                                            rgb(0x3a85f7)
+                                                            ui::tokens::accent()
                                                         }),
                                                 ),
                                         )
@@ -710,17 +776,7 @@ impl MusicDesk {
             .child(self.status_bar())
     }
     fn status_bar(&self) -> Div {
-        div()
-            .h(px(32.))
-            .flex_none()
-            .px_6()
-            .border_t_1()
-            .border_color(line())
-            .flex()
-            .items_center()
-            .min_w_0()
-            .overflow_hidden()
-            .child(label(self.status.clone()).min_w_0().truncate())
+        ui::status_bar(self.status.clone(), Vec::new())
     }
     pub(crate) fn library_sort_menu(&self) -> impl IntoElement {
         let selected = self.settings.library_sort;

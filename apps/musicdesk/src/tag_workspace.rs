@@ -1,5 +1,5 @@
 //! One editor with configured matching plus dedicated lyric/cover candidate dialogs.
-use crate::workspace::{MatchScope, empty, heading, label};
+use crate::workspace::{MatchScope, empty, label};
 use crate::*;
 use gpui::{prelude::*, *};
 use gpui_component::input::TextInput;
@@ -27,48 +27,28 @@ impl MusicDesk {
             .min_h_0()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .px_5()
-                    .py_3()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        ui::icon_button("back-library", "arrow-left", "返回曲库").on_click(
-                            cx.listener(|this, _, _, cx| {
-                                if !this.matching_busy {
-                                    this.editor_open = false;
-                                    this.playback = None;
-                                    cx.notify();
-                                }
-                            }),
-                        ),
-                    )
-                    .child(heading("手动匹配与编辑"))
-                    .child(label(filename).flex_1().min_w_0().truncate()),
-            )
-            .child(
-                div()
-                    .px_5()
-                    .pb_3()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        label("匹配后预览内容，保存时写入歌曲文件")
-                            .flex_1()
-                            .min_w_0(),
-                    )
-                    .child(
-                        ui::icon_button("configured-match", "scan-search", "按设置匹配标签")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_match_picker(MatchScope::Configured, cx)
-                            })),
-                    ),
-            )
+            .child(ui::page_header_parts(
+                vec![
+                    ui::icon_button("back-library", "arrow-left", "返回曲库")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if !this.matching_busy {
+                                this.editor_open = false;
+                                this.playback = None;
+                                cx.notify();
+                            }
+                        }))
+                        .into_any_element(),
+                ],
+                "手动匹配与编辑",
+                Some(format!("{filename} · 匹配后预览，保存时写入歌曲文件")),
+                vec![
+                    ui::icon_button("configured-match", "scan-search", "按设置匹配标签")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_match_picker(MatchScope::Configured, cx)
+                        }))
+                        .into_any_element(),
+                ],
+            ))
             .child(self.tag_draft(cx))
             .child(
                 div()
@@ -129,73 +109,42 @@ impl MusicDesk {
         self.find_candidates(cx);
         cx.notify();
     }
-    fn render_match_picker(&self, cx: &mut Context<Self>) -> Div {
-        div()
-            .absolute()
-            .inset_0()
-            .bg(rgba(0x00000066))
-            .p_4()
-            .flex()
-            .items_center()
-            .justify_center()
-            .occlude()
-            .child(
-                div()
-                    .relative()
-                    .children(ui::layout_probe("match-dialog"))
-                    .size_full()
-                    .max_w(px(700.))
-                    .max_h(px(620.))
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .rounded(px(14.))
-                    .bg(theme_color(0xffffff, 0x222326))
-                    .border_1()
-                    .border_color(border())
-                    .shadow_lg()
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .px_4()
-                            .py_3()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(
-                                match self.match_scope {
-                                    MatchScope::Single(3) => "匹配并覆盖歌词",
-                                    MatchScope::Single(8) => "匹配并覆盖封面",
-                                    _ => "按设置匹配标签",
-                                },
-                            ))
-                            .child(
-                                ui::icon_button("close-match-dialog", "x", "关闭候选窗口")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.match_picker_open = false;
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-                    .child(self.candidate_list(cx).flex_1())
-                    .child(
-                        div()
-                            .px_4()
-                            .py_3()
-                            .flex_none()
-                            .border_t_1()
-                            .border_color(border())
-                            .child(
-                                label(if self.matching_busy {
-                                    "正在搜索或载入候选…".to_string()
-                                } else {
-                                    self.status.clone()
-                                })
-                                .truncate(),
-                            ),
+    fn render_match_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        ui::modal_scrim("match-dialog-overlay").child(ui::dialog_entrance(
+            "match-dialog-entrance",
+            ui::dialog_panel()
+                .relative()
+                .children(ui::layout_probe("match-dialog"))
+                .w_full()
+                .max_w(px(720.))
+                .h(px(if self.compact_layout { 420. } else { 560. }))
+                .max_h(px(640.))
+                .child(ui::dialog_header(
+                    match self.match_scope {
+                        MatchScope::Single(3) => "匹配并覆盖歌词",
+                        MatchScope::Single(8) => "匹配并覆盖封面",
+                        _ => "按设置匹配标签",
+                    },
+                    Some("候选按匹配度排序，选择后只写入当前选中的字段".into()),
+                    Some(
+                        ui::icon_button("close-match-dialog", "x", "关闭候选窗口")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.match_picker_open = false;
+                                cx.notify();
+                            }))
+                            .into_any_element(),
                     ),
-            )
+                ))
+                .child(self.candidate_list(cx).flex_1())
+                .child(ui::dialog_footer(
+                    Some(if self.matching_busy {
+                        "正在搜索或载入候选…".to_string()
+                    } else {
+                        self.status.clone()
+                    }),
+                    Vec::new(),
+                )),
+        ))
     }
     fn candidate_list(&self, cx: &mut Context<Self>) -> Div {
         let count = self.match_candidates.len();
@@ -311,15 +260,15 @@ impl MusicDesk {
                             div()
                                 .id(("tag-candidate", index))
                                 .w_full()
-                                .h(px(82.))
-                                .px_4()
+                                .h(px(76.))
+                                .px(px(20.))
                                 .flex()
                                 .items_center()
-                                .gap_3()
+                                .gap(px(12.))
                                 .border_b_1()
                                 .border_color(border())
                                 .cursor_pointer()
-                                .hover(|s| s.bg(card()))
+                                .hover(|s| s.bg(ui::tokens::subtle()))
                                 .child(thumb)
                                 .child(
                                     div()
@@ -327,21 +276,34 @@ impl MusicDesk {
                                         .min_w_0()
                                         .flex()
                                         .flex_col()
-                                        .gap_1()
+                                        .gap(px(2.))
                                         .child(
                                             div()
                                                 .flex()
                                                 .items_center()
-                                                .gap_2()
+                                                .gap(px(8.))
                                                 .child(
                                                     div()
                                                         .flex_1()
                                                         .min_w_0()
                                                         .truncate()
+                                                        .text_size(px(13.))
+                                                        .line_height(px(18.))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .child(c.song.title.clone()),
                                                 )
-                                                .child(label(format!("{:.0}%", c.score * 100.))),
+                                                .child(
+                                                    div()
+                                                        .flex_none()
+                                                        .h(px(18.))
+                                                        .px(px(6.))
+                                                        .rounded(px(6.))
+                                                        .bg(ui::tokens::accent_soft())
+                                                        .text_size(px(11.))
+                                                        .line_height(px(18.))
+                                                        .text_color(ui::tokens::accent())
+                                                        .child(format!("{:.0}%", c.score * 100.)),
+                                                ),
                                         )
                                         .child(
                                             label(format!("{} · {}", c.song.artist, c.song.album))
@@ -377,20 +339,23 @@ impl MusicDesk {
             .flex_col()
             .child(
                 div()
-                    .px_4()
-                    .pb_3()
+                    .px(px(20.))
+                    .py(px(12.))
                     .flex_none()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap(px(8.))
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(TextInput::new(&self.match_query).w_full()),
+                        div().flex_1().min_w_0().child(
+                            TextInput::new(&self.match_query)
+                                .h(px(34.))
+                                .prefix(ui::icon("search", 15., ui::tokens::text_secondary())),
+                        ),
                     )
                     .child(
-                        ui::icon_button("search-match-candidates", "search", "搜索候选")
+                        ui::button("search-match-candidates", "搜索")
+                            .h(px(34.))
+                            .min_w(px(64.))
                             .on_click(cx.listener(|this, _, _, cx| this.find_candidates(cx))),
                     ),
             )
@@ -438,7 +403,7 @@ impl MusicDesk {
             .flex_1()
             .min_w_0()
             .h(px(390.))
-            .rounded(px(12.))
+            .rounded(px(ui::metrics::RADIUS_CARD))
             .overflow_hidden()
             .bg(card())
             .border_1()
@@ -538,15 +503,16 @@ impl MusicDesk {
                     .id("tag-draft-scroll")
                     .w(px(self.workspace_width))
                     .min_w_0()
-                    .p_5()
+                    .px(px(20.))
+                    .py(px(20.))
                     .flex()
                     .flex_col()
-                    .gap_5()
+                    .gap(px(20.))
                     .child(
                         div()
                             .w_full()
                             .flex()
-                            .gap_5()
+                            .gap(px(20.))
                             .items_start()
                             .child(cover)
                             .child(
@@ -593,10 +559,10 @@ impl MusicDesk {
                     )
                     .child(
                         div()
-                            .rounded(px(12.))
+                            .rounded(px(ui::metrics::RADIUS_CARD))
                             .border_1()
-                            .border_color(border())
-                            .p_4()
+                            .border_color(ui::tokens::border_soft())
+                            .p(px(16.))
                             .flex()
                             .flex_col()
                             .gap_2()
@@ -919,120 +885,111 @@ impl MusicDesk {
 }
 
 impl MusicDesk {
-    fn render_cover_viewer(&self, cx: &mut Context<Self>) -> Div {
+    fn render_cover_viewer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let side = (self.workspace_width - 80.)
             .min(self.workspace_height - 140.)
             .clamp(160., 700.);
-        div()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .bg(rgba(0x00000088))
-            .p_4()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                div()
-                    .relative()
-                    .children(ui::layout_probe("cover-viewer"))
-                    .size_full()
-                    .max_w(px(1000.))
-                    .max_h(px(900.))
-                    .min_h_0()
-                    .rounded(px(14.))
-                    .overflow_hidden()
-                    .bg(card())
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .flex_none()
-                            .h(px(48.))
-                            .px_3()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(div().flex_1().child("封面预览"))
-                            .child(ui::icon_button("cover-zoom-out", "minus", "缩小").on_click(
+        ui::modal_scrim("cover-viewer-overlay").child(ui::dialog_entrance(
+            "cover-viewer-entrance",
+            ui::dialog_panel()
+                .relative()
+                .children(ui::layout_probe("cover-viewer"))
+                .w_full()
+                .h_full()
+                .max_w(px(1000.))
+                .max_h(px(900.))
+                .child(
+                    div()
+                        .flex_none()
+                        .h(px(52.))
+                        .px(px(20.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .border_b_1()
+                        .border_color(ui::tokens::border_soft())
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(px(15.))
+                                .line_height(px(21.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("封面预览"),
+                        )
+                        .child(ui::icon_button("cover-zoom-out", "minus", "缩小").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.cover_zoom = (this.cover_zoom / 1.25).max(0.25);
+                                cx.notify();
+                            }),
+                        ))
+                        .child(
+                            ui::button("cover-zoom-fit", format!("{:.0}%", self.cover_zoom * 100.))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.cover_zoom = 1.;
+                                    this.cover_scroll.set_offset(point(px(0.), px(0.)));
+                                    cx.notify();
+                                })),
+                        )
+                        .child(ui::icon_button("cover-zoom-in", "plus", "放大").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.cover_zoom = (this.cover_zoom * 1.25).min(8.);
+                                cx.notify();
+                            }),
+                        ))
+                        .child(
+                            ui::icon_button("cover-viewer-close", "x", "关闭预览").on_click(
                                 cx.listener(|this, _, _, cx| {
-                                    this.cover_zoom = (this.cover_zoom / 1.25).max(0.25);
+                                    this.cover_viewer = false;
                                     cx.notify();
                                 }),
-                            ))
-                            .child(
-                                ui::button(
-                                    "cover-zoom-fit",
-                                    format!("{:.0}%", self.cover_zoom * 100.),
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.cover_zoom = 1.;
-                                        this.cover_scroll.set_offset(point(px(0.), px(0.)));
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(ui::icon_button("cover-zoom-in", "plus", "放大").on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.cover_zoom = (this.cover_zoom * 1.25).min(8.);
-                                    cx.notify();
+                            ),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("cover-viewer-canvas")
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .overflow_scroll()
+                        .track_scroll(&self.cover_scroll)
+                        .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, window, cx| {
+                            if e.modifiers.control || e.modifiers.platform {
+                                let delta = f32::from(e.delta.pixel_delta(window.line_height()).y);
+                                this.cover_zoom = (this.cover_zoom
+                                    * if delta > 0. { 1.12 } else { 1. / 1.12 })
+                                .clamp(0.25, 8.);
+                                cx.stop_propagation();
+                                cx.notify();
+                            }
+                        }))
+                        .child(
+                            div()
+                                .size(px(side * self.cover_zoom))
+                                .min_w_full()
+                                .min_h_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .when_some(self.draft_cover_image.clone(), |d, image| {
+                                    d.child(
+                                        img(image)
+                                            .size(px(side * self.cover_zoom))
+                                            .flex_none()
+                                            .object_fit(ObjectFit::Contain),
+                                    )
                                 }),
-                            ))
-                            .child(
-                                ui::icon_button("cover-viewer-close", "x", "关闭预览").on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.cover_viewer = false;
-                                        cx.notify();
-                                    }),
-                                ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("cover-viewer-canvas")
-                            .flex_1()
-                            .min_h_0()
-                            .w_full()
-                            .overflow_scroll()
-                            .track_scroll(&self.cover_scroll)
-                            .on_scroll_wheel(cx.listener(
-                                |this, e: &ScrollWheelEvent, window, cx| {
-                                    if e.modifiers.control || e.modifiers.platform {
-                                        let delta =
-                                            f32::from(e.delta.pixel_delta(window.line_height()).y);
-                                        this.cover_zoom = (this.cover_zoom
-                                            * if delta > 0. { 1.12 } else { 1. / 1.12 })
-                                        .clamp(0.25, 8.);
-                                        cx.stop_propagation();
-                                        cx.notify();
-                                    }
-                                },
-                            ))
-                            .child(
-                                div()
-                                    .size(px(side * self.cover_zoom))
-                                    .min_w_full()
-                                    .min_h_full()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .when_some(self.draft_cover_image.clone(), |d, image| {
-                                        d.child(
-                                            img(image)
-                                                .size(px(side * self.cover_zoom))
-                                                .flex_none()
-                                                .object_fit(ObjectFit::Contain),
-                                        )
-                                    }),
-                            ),
-                    )
-                    .child(
-                        label("Ctrl / Command + 滚轮缩放 · 滚动查看 · Esc 关闭")
-                            .px_3()
-                            .py_2()
-                            .flex_none(),
-                    ),
-            )
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .px(px(20.))
+                        .py(px(10.))
+                        .border_t_1()
+                        .border_color(ui::tokens::border_soft())
+                        .child(label("Ctrl / Command + 滚轮缩放 · 滚动查看 · Esc 关闭")),
+                ),
+        ))
     }
 }

@@ -289,8 +289,8 @@ impl MusicDesk {
                             .child(
                                 div()
                                     .px(px(4.))
-                                    .text_size(px(22.))
-                                    .line_height(px(28.))
+                                    .text_size(px(20.))
+                                    .line_height(px(27.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(page.title()),
                             )
@@ -1065,16 +1065,47 @@ impl MusicDesk {
                 .into_any_element(),
             );
         }
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(ui::group(Some("目录"), rows))
-            .child(
-                ui::button("add-library-folder", "添加音乐文件夹")
-                    .on_click(cx.listener(|this, _, window, cx| this.import_library(window, cx))),
-            )
+        let mut body = div().w_full().flex().flex_col().gap(px(16.));
+        if rows.is_empty() {
+            body = body.child(
+                div()
+                    .w_full()
+                    .py(px(12.))
+                    .rounded(px(ui::metrics::RADIUS_CARD))
+                    .border_1()
+                    .border_color(ui::tokens::border_soft())
+                    .child(ui::empty_state(
+                        "folder-open",
+                        "还没有音乐文件夹",
+                        "添加一个文件夹后，曲库会自动扫描并纳入管理",
+                    )),
+            );
+        } else {
+            body = body.child(ui::group(Some("目录"), rows));
+        }
+        body.child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .child(
+                    ui::button("add-library-folder", "添加音乐文件夹")
+                        .child(ui::icon("plus", 15., ui::tokens::text_secondary()))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.import_library(window, cx)),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(12.))
+                        .line_height(px(18.))
+                        .text_color(ui::tokens::text_tertiary())
+                        .child("导入文件夹后立即扫描，不监视后续变化"),
+                ),
+        )
     }
 
     fn about_preferences(&self, cx: &mut Context<Self>) -> Div {

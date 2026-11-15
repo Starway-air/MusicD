@@ -1,5 +1,5 @@
 //! Library views share selection, commands and virtualized cover loading.
-use crate::workspace::{MatchScope, heading, label, line, muted, surface};
+use crate::workspace::{MatchScope, label, line, muted, surface};
 use crate::*;
 use gpui::{prelude::*, *};
 use gpui_component::{
@@ -501,12 +501,12 @@ impl MusicDesk {
             .id("library-context-menu")
             .relative()
             .children(ui::layout_probe("library-context-menu"))
-            .w(px(224.))
+            .w(px(228.))
             .py(px(6.))
-            .rounded(px(12.))
+            .rounded(px(ui::metrics::RADIUS_CARD))
             .border_1()
-            .border_color(line())
-            .bg(theme_color(0xfcfcfd, 0x27282b))
+            .border_color(ui::tokens::border())
+            .bg(ui::tokens::raised())
             .shadow_lg()
             .occlude()
             .flex()
@@ -537,11 +537,11 @@ impl MusicDesk {
                                     .flex()
                                     .items_center()
                                     .gap(px(8.))
-                                    .rounded(px(6.))
+                                    .rounded(px(ui::metrics::RADIUS_CONTROL))
                                     .cursor_pointer()
                                     .text_size(px(13.))
-                                    .when(state.selected == index, |d| d.bg(surface()))
-                                    .hover(|d| d.bg(theme_color(0xeceef1, 0x3a3c41)))
+                                    .when(state.selected == index, |d| d.bg(ui::tokens::subtle()))
+                                    .hover(|d| d.bg(ui::tokens::inset()))
                                     .on_mouse_move(cx.listener(move |this, _, _, cx| {
                                         if let Some(menu) = this.library_menu.as_mut()
                                             && menu.selected != index
@@ -550,7 +550,7 @@ impl MusicDesk {
                                             cx.notify();
                                         }
                                     }))
-                                    .child(ui::icon(icon, 16., theme_color(0x5d6064, 0xb8babc)))
+                                    .child(ui::icon(icon, 16., ui::tokens::text_secondary()))
                                     .child(text)
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.library_menu = None;
@@ -790,64 +790,52 @@ impl MusicDesk {
                 &self.scrollers.library,
             ));
         let folder_dialog = self.library_folders_dialog_open.then(|| {
-            div()
-                .id("library-folders-dialog")
+            ui::modal_scrim("library-folders-dialog")
                 .children(ui::layout_probe("library-folders-dialog"))
-                .absolute()
-                .inset_0()
-                .occlude()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(rgba(0x00000070))
-                .px(px(16.))
-                .child(
-                    div()
-                        .w_full()
-                        .max_w(px(620.))
-                        .max_h(px(520.))
-                        .flex()
-                        .flex_col()
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(line())
-                        .bg(theme_color(0xf7f8fa, 0x242528))
-                        .shadow_md()
+                .child(ui::dialog_entrance(
+                    "library-folders-entrance",
+                    ui::dialog_panel()
                         .children(ui::layout_probe("library-folders-panel"))
+                        .w_full()
+                        .max_w(px(640.))
+                        .max_h(px(560.))
+                        .child(ui::dialog_header(
+                            "管理音乐文件夹",
+                            Some("每个文件夹可单独设定扫描与新文件匹配策略".into()),
+                            Some(
+                                ui::icon_button("library-folders-close", "x", "关闭")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.library_folders_dialog_open = false;
+                                        cx.notify();
+                                    }))
+                                    .into_any_element(),
+                            ),
+                        ))
                         .child(
                             div()
-                                .flex_none()
-                                .px(px(20.))
-                                .py(px(14.))
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .text_size(px(16.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child("管理音乐文件夹"),
-                                )
-                                .child(
-                                    ui::icon_button("library-folders-close", "x", "关闭").on_click(
-                                        cx.listener(|this, _, _, cx| {
-                                            this.library_folders_dialog_open = false;
-                                            cx.notify();
-                                        }),
-                                    ),
-                                ),
-                        )
-                        .child(
-                            div()
+                                .id("library-folders-scroll")
                                 .flex_1()
                                 .min_h_0()
                                 .px(px(20.))
-                                .pb(px(20.))
+                                .py(px(16.))
                                 .scrollable(ScrollbarAxis::Vertical)
                                 .child(self.library_folder_preferences(cx)),
-                        ),
-                )
+                        )
+                        .child(ui::dialog_footer(
+                            Some(format!(
+                                "{} 个音乐文件夹",
+                                self.settings.library_folders.len()
+                            )),
+                            vec![
+                                ui::button("library-folders-done", "完成")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.library_folders_dialog_open = false;
+                                        cx.notify();
+                                    }))
+                                    .into_any_element(),
+                            ],
+                        )),
+                ))
         });
         div()
             .size_full()
@@ -855,156 +843,131 @@ impl MusicDesk {
             .min_h_0()
             .flex()
             .flex_col()
+            .child(ui::page_header(
+                "让收藏井然有序",
+                Some(if self.settings.library_folders.len() == 1 {
+                    self.settings.library_folders[0].path.display().to_string()
+                } else if self.settings.library_folders.is_empty() {
+                    "导入音乐，整理标签与歌词".into()
+                } else {
+                    format!("{} 个音乐文件夹", self.settings.library_folders.len())
+                }),
+                vec![
+                    ui::icon_button("manage-library-folders", "settings-2", "管理音乐文件夹")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.library_folders_dialog_open = true;
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                    ui::icon_button("rescan-library", "refresh-cw", "重新扫描")
+                        .when(self.library_busy, |d| d.opacity(0.35))
+                        .on_click(cx.listener(|this, _, _, cx| this.scan_library(cx)))
+                        .into_any_element(),
+                ],
+            ))
             .child(
                 div()
-                    .px_6()
-                    .pt_4()
-                    .pb_4()
+                    .px(px(ui::metrics::GUTTER))
+                    .pb(px(12.))
                     .flex_none()
                     .flex()
                     .flex_col()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(heading("让收藏井然有序"))
-                            .child(div().flex_1())
-                            .child(
-                                ui::icon_button(
-                                    "manage-library-folders",
-                                    "settings-2",
-                                    "管理音乐文件夹",
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.library_folders_dialog_open = true;
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(
-                                ui::icon_button("rescan-library", "refresh-cw", "重新扫描")
-                                    .when(self.library_busy, |d| d.opacity(0.35))
-                                    .on_click(cx.listener(|this, _, _, cx| this.scan_library(cx))),
-                            ),
-                    )
-                    .child(
-                        label(if self.settings.library_folders.len() == 1 {
-                            self.settings.library_folders[0].path.display().to_string()
-                        } else if self.settings.library_folders.is_empty() {
-                            "导入音乐，整理标签与歌词".into()
-                        } else {
-                            format!("{} 个音乐文件夹", self.settings.library_folders.len())
-                        })
-                        .truncate(),
-                    )
+                    .gap(px(10.))
                     .child(
                         div()
                             .w_full()
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .gap(px(8.))
                             .child(
                                 div()
                                     .flex_1()
                                     .flex_basis(px(340.))
                                     .max_w(px(420.))
                                     .min_w(px(150.))
-                                    .child(TextInput::new(&self.library_filter).prefix(ui::icon(
-                                        "search",
-                                        15.,
-                                        muted(),
-                                    ))),
+                                    .child(
+                                        TextInput::new(&self.library_filter)
+                                            .h(px(34.))
+                                            .prefix(ui::icon("search", 15., muted())),
+                                    ),
                             )
                             .child(div().flex_1())
                             .child(
-                                ui::icon_button(
-                                    "library-group-folders",
-                                    "blocks",
-                                    if self.settings.library_group_by_folder {
-                                        "取消按文件夹分组"
-                                    } else {
-                                        "按文件夹分组"
-                                    },
-                                )
-                                .when(self.settings.library_group_by_folder, |d| {
-                                    d.bg(theme_color(0xeaf1fd, 0x35445d))
-                                })
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.settings.library_group_by_folder =
-                                            !this.settings.library_group_by_folder;
-                                        this.library_collapsed_folders.clear();
-                                        this.persist_preferences(cx);
-                                    },
-                                )),
-                            )
-                            .child(
-                                ui::icon_button(
-                                    "library-batch",
-                                    if self.library_batch {
-                                        "x"
-                                    } else {
-                                        "list-checks"
-                                    },
-                                    if self.library_batch {
-                                        "退出批量管理"
-                                    } else {
-                                        "批量管理 · Ctrl+A 全选"
-                                    },
-                                )
-                                .when(self.library_batch, |d| {
-                                    d.bg(theme_color(0xeaf1fd, 0x35445d))
-                                })
-                                .on_click(cx.listener(
-                                    |this, _, window, cx| {
-                                        this.library_batch = !this.library_batch;
-                                        this.focus_handle.focus(window);
-                                        cx.notify();
-                                    },
-                                )),
-                            )
-                            .child(self.library_sort_menu())
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .flex()
-                                    .p(px(2.))
-                                    .rounded(px(9.))
-                                    .border_1()
-                                    .border_color(line())
-                                    .children(
-                                        [
-                                            (true, "layout-grid", "宫格视图"),
-                                            (false, "list", "列表视图"),
-                                        ]
-                                        .into_iter()
-                                        .map(
-                                            |(on, icon, tip)| {
-                                                ui::icon_button(
-                                                    if on {
-                                                        "library-grid"
-                                                    } else {
-                                                        "library-list-view"
-                                                    },
-                                                    icon,
-                                                    tip,
-                                                )
-                                                .when(grid == on, |d| {
-                                                    d.bg(theme_color(0xf0f1f3, 0x393b40))
-                                                })
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.settings.library_grid = on;
-                                                    this.scrollers
-                                                        .library
-                                                        .scroll_to_item(0, ScrollStrategy::Top);
-                                                    this.persist_preferences(cx);
-                                                }))
+                                ui::control_track()
+                                    .child(
+                                        ui::toggle_button(
+                                            "library-group-folders",
+                                            "blocks",
+                                            if self.settings.library_group_by_folder {
+                                                "取消按文件夹分组"
+                                            } else {
+                                                "按文件夹分组"
                                             },
+                                            self.settings.library_group_by_folder,
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.settings.library_group_by_folder =
+                                                    !this.settings.library_group_by_folder;
+                                                this.library_collapsed_folders.clear();
+                                                this.persist_preferences(cx);
+                                            }),
                                         ),
-                                    ),
+                                    )
+                                    .child(
+                                        ui::toggle_button(
+                                            "library-batch",
+                                            if self.library_batch {
+                                                "x"
+                                            } else {
+                                                "list-checks"
+                                            },
+                                            if self.library_batch {
+                                                "退出批量管理"
+                                            } else {
+                                                "批量管理 · Ctrl+A 全选"
+                                            },
+                                            self.library_batch,
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, window, cx| {
+                                                this.library_batch = !this.library_batch;
+                                                this.focus_handle.focus(window);
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    )
+                                    .child(self.library_sort_menu()),
+                            )
+                            .child(
+                                ui::control_track().children(
+                                    [
+                                        (true, "layout-grid", "宫格视图"),
+                                        (false, "list", "列表视图"),
+                                    ]
+                                    .into_iter()
+                                    .map(|(on, glyph, tip)| {
+                                        ui::toggle_button(
+                                            if on {
+                                                "library-grid"
+                                            } else {
+                                                "library-list-view"
+                                            },
+                                            glyph,
+                                            tip,
+                                            grid == on,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.settings.library_grid = on;
+                                                this.scrollers
+                                                    .library
+                                                    .scroll_to_item(0, ScrollStrategy::Top);
+                                                this.persist_preferences(cx);
+                                            }),
+                                        )
+                                    }),
+                                ),
                             ),
                     )
                     .when(self.matching_busy, |d| {
@@ -1028,12 +991,12 @@ impl MusicDesk {
             .when(!grid && count > 0, |d| {
                 d.child(
                     div()
-                        .px(px(37.))
-                        .pb_2()
+                        .px(px(ui::metrics::GUTTER))
+                        .pb(px(8.))
                         .flex_none()
                         .flex()
                         .items_center()
-                        .gap_3()
+                        .gap(px(12.))
                         .child(label("歌曲 / 歌手 / 专辑").flex_1().min_w_0())
                         .when(self.workspace_width >= 680., |d| {
                             d.child(label("时长").w(px(48.)).flex_none())
@@ -1072,55 +1035,44 @@ impl MusicDesk {
                 .iter()
                 .filter(|t| self.selected_paths.contains(&t.path))
                 .all(|t| t.writable);
-        div()
+        let hint = if self.matching_busy {
+            self.status.clone()
+        } else if self.library_busy {
+            "正在扫描音乐文件…".into()
+        } else if count > 0 && !writable {
+            "所选文件包含暂不支持标签写入的格式".into()
+        } else if self.library_batch {
+            "单击增减选择 · Shift 连选 · Ctrl+A 全选 · Esc 退出".into()
+        } else if self.settings.library_double_click_matches {
+            "双击匹配标签 · 右键查看更多".into()
+        } else {
+            "双击编辑标签 · 右键查看更多".into()
+        };
+        let summary = if count > 0 {
+            format!("已选 {count} 首 · {hint}")
+        } else {
+            format!("{visible} 首歌曲 · {hint}")
+        };
+        let mut actions = Vec::new();
+        if writable && !self.matching_busy {
+            actions.push(
+                ui::button("auto-match-selection", "自动匹配")
+                    .child(ui::icon("scan-search", 14., muted()))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let tracks = this
+                            .library_tracks
+                            .iter()
+                            .filter(|t| this.selected_paths.contains(&t.path) && t.writable)
+                            .cloned()
+                            .collect();
+                        this.run_auto_match(tracks, false, cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+        ui::status_bar(summary, actions)
             .relative()
             .children(ui::layout_probe("library-footer"))
-            .flex_none()
-            .h(px(56.))
-            .px_6()
-            .flex()
-            .items_center()
-            .gap_3()
-            .border_t_1()
-            .border_color(line())
-            .child(label(if count > 0 {
-                format!("已选 {count} 首")
-            } else {
-                format!("{visible} 首歌曲")
-            }))
-            .child(
-                div().flex_1().min_w_0().child(
-                    label(if self.matching_busy {
-                        self.status.clone()
-                    } else if self.library_busy {
-                        "正在扫描音乐文件…".into()
-                    } else if count > 0 && !writable {
-                        "所选文件包含暂不支持标签写入的格式".into()
-                    } else if self.library_batch {
-                        "单击增减选择 · Shift 连选 · Ctrl+A 全选 · Esc 退出".into()
-                    } else if self.settings.library_double_click_matches {
-                        "双击匹配标签 · 右键查看更多".into()
-                    } else {
-                        "双击编辑标签 · 右键查看更多".into()
-                    })
-                    .truncate(),
-                ),
-            )
-            .when(writable && !self.matching_busy, |d| {
-                d.child(
-                    ui::button("auto-match-selection", "自动匹配")
-                        .child(ui::icon("scan-search", 14., muted()))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let tracks = this
-                                .library_tracks
-                                .iter()
-                                .filter(|t| this.selected_paths.contains(&t.path) && t.writable)
-                                .cloned()
-                                .collect();
-                            this.run_auto_match(tracks, false, cx);
-                        })),
-                )
-            })
     }
 }
 #[cfg(test)]

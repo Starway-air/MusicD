@@ -965,110 +965,118 @@ impl MusicDesk {
             .min_h_0()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .flex_none()
-                    .px_4()
-                    .py_3()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        ui::icon_button("lyric-back", "arrow-left", "返回标签编辑").on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.lyric_editor_open = false;
-                                this.lyric_calibration.stop();
-                                this.playback = None;
-                                this.lyric_analysis_cancel.store(true, Ordering::Relaxed);
-                                this.cancel_timeline_drag();
-                                cx.notify();
-                            }),
-                        ),
-                    )
-                    .child(heading("歌词工作台"))
-                    .child(div().flex_1())
-                    .child(
-                        ui::icon_button("lyric-import", "file-input", "导入歌词").on_click(
+            .child(ui::page_header_parts(
+                vec![
+                    ui::icon_button("lyric-back", "arrow-left", "返回标签编辑")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.lyric_editor_open = false;
+                            this.lyric_calibration.stop();
+                            this.playback = None;
+                            this.lyric_analysis_cancel.store(true, Ordering::Relaxed);
+                            this.cancel_timeline_drag();
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ],
+                "歌词工作台",
+                Some(
+                    self.selected_library_path
+                        .as_ref()
+                        .and_then(|path| path.file_name())
+                        .map(|name| {
+                            format!(
+                                "{} · 逐句、原文与打轴共用同一份歌词",
+                                name.to_string_lossy()
+                            )
+                        })
+                        .unwrap_or_else(|| "逐句、原文与打轴共用同一份歌词".into()),
+                ),
+                vec![
+                    ui::icon_button("lyric-import", "file-input", "导入歌词")
+                        .on_click(
                             cx.listener(|this, _, window, cx| {
                                 this.lyric_exchange(true, window, cx)
                             }),
-                        ),
-                    )
-                    .child(
-                        ui::icon_button("lyric-export", "file-output", "导出歌词（按下方格式）")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.request_lyric_output(1, window, cx)
-                            })),
-                    )
-                    .child(
-                        ui::icon_button("lyric-undo", "undo-2", "撤销 · Ctrl+Z").on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.undo_lyric_edit(false, window, cx)
-                            }),
-                        ),
-                    )
-                    .child(
-                        ui::icon_button("lyric-redo", "redo-2", "重做 · Ctrl+Shift+Z").on_click(
+                        )
+                        .into_any_element(),
+                    ui::icon_button("lyric-export", "file-output", "导出歌词（按下方格式）")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.request_lyric_output(1, window, cx)
+                        }))
+                        .into_any_element(),
+                    ui::icon_button("lyric-undo", "undo-2", "撤销 · Ctrl+Z")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.undo_lyric_edit(false, window, cx)
+                        }))
+                        .into_any_element(),
+                    ui::icon_button("lyric-redo", "redo-2", "重做 · Ctrl+Shift+Z")
+                        .on_click(
                             cx.listener(|this, _, window, cx| {
                                 this.undo_lyric_edit(true, window, cx)
                             }),
-                        ),
-                    ),
-            )
+                        )
+                        .into_any_element(),
+                ],
+            ))
             .child(
                 div()
-                    .px_4()
-                    .pb_2()
+                    .px(px(ui::metrics::GUTTER))
+                    .pb(px(12.))
                     .flex_none()
                     .flex()
-                    .gap_1()
-                    .children(
-                        [
-                            (lyrics::Mode::Preview, "预览"),
-                            (lyrics::Mode::Lines, "逐句"),
-                            (lyrics::Mode::Raw, "原文"),
-                            (lyrics::Mode::Timing, "打轴"),
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, (tab, title))| {
-                            ui::segment(
-                                ("lyric-mode", i),
-                                title,
-                                mode == tab
-                                    || (tab == lyrics::Mode::Lines && mode == lyrics::Mode::Words),
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| {
-                                    if !this.flush_lyric_inputs(window, cx) {
-                                        return;
-                                    }
-                                    let source = this.lyrics_input.read(cx).value().to_string();
-                                    if let Err(e) = lyrics::validate_source(&source) {
-                                        this.status = format!("请先修正歌词原文：{e}");
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        ui::control_track().children(
+                            [
+                                (lyrics::Mode::Preview, "预览"),
+                                (lyrics::Mode::Lines, "逐句"),
+                                (lyrics::Mode::Raw, "原文"),
+                                (lyrics::Mode::Timing, "打轴"),
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, (tab, title))| {
+                                ui::track_segment(
+                                    ("lyric-mode", i),
+                                    title,
+                                    mode == tab
+                                        || (tab == lyrics::Mode::Lines
+                                            && mode == lyrics::Mode::Words),
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        if !this.flush_lyric_inputs(window, cx) {
+                                            return;
+                                        }
+                                        let source = this.lyrics_input.read(cx).value().to_string();
+                                        if let Err(e) = lyrics::validate_source(&source) {
+                                            this.status = format!("请先修正歌词原文：{e}");
+                                            cx.notify();
+                                            return;
+                                        }
+                                        this.lyric_document = lyrics::Document::parse(&source);
+                                        this.lyric_calibration.stop();
+                                        this.lyric_mode = tab;
+                                        if tab == lyrics::Mode::Calibration {
+                                            this.playback = None;
+                                        }
+                                        if tab == lyrics::Mode::Structure {
+                                            this.lyric_structure_select(0, window, cx);
+                                        }
+                                        this.lyric_select_line(
+                                            this.lyric_line.min(
+                                                this.lyric_document.lines.len().saturating_sub(1),
+                                            ),
+                                            window,
+                                            cx,
+                                        );
+                                        this.lyric_word_select(this.lyric_word, window, cx);
                                         cx.notify();
-                                        return;
-                                    }
-                                    this.lyric_document = lyrics::Document::parse(&source);
-                                    this.lyric_calibration.stop();
-                                    this.lyric_mode = tab;
-                                    if tab == lyrics::Mode::Calibration {
-                                        this.playback = None;
-                                    }
-                                    if tab == lyrics::Mode::Structure {
-                                        this.lyric_structure_select(0, window, cx);
-                                    }
-                                    this.lyric_select_line(
-                                        this.lyric_line
-                                            .min(this.lyric_document.lines.len().saturating_sub(1)),
-                                        window,
-                                        cx,
-                                    );
-                                    this.lyric_word_select(this.lyric_word, window, cx);
-                                    cx.notify();
-                                },
-                            ))
-                        }),
+                                    },
+                                ))
+                            }),
+                        ),
                     )
                     .child(div().flex_1())
                     .child(
@@ -1081,14 +1089,19 @@ impl MusicDesk {
                             })),
                     )
                     .child(
-                        ui::segment("lyric-simplified", "简", false).on_click(cx.listener(
-                            |this, _, window, cx| this.convert_lyric_chinese(false, window, cx),
-                        )),
-                    )
-                    .child(
-                        ui::segment("lyric-traditional", "繁", false).on_click(cx.listener(
-                            |this, _, window, cx| this.convert_lyric_chinese(true, window, cx),
-                        )),
+                        ui::control_track()
+                            .child(ui::track_segment("lyric-simplified", "简", false).on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.convert_lyric_chinese(false, window, cx)
+                                }),
+                            ))
+                            .child(
+                                ui::track_segment("lyric-traditional", "繁", false).on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.convert_lyric_chinese(true, window, cx)
+                                    }),
+                                ),
+                            ),
                     ),
             )
             .when(

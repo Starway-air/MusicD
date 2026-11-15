@@ -3,7 +3,7 @@ use crate::{theme_color, theme_rgba, ui, workspace::label};
 use anyhow::{Context as AnyhowContext, Result, bail};
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme, StyledExt,
+    StyledExt,
     button::Button,
     input::{InputState, TextInput},
     popup_menu::PopupMenuExt,
@@ -85,13 +85,26 @@ struct WorkbenchDragPreview(String);
 impl Render for WorkbenchDragPreview {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
             .px(px(12.))
             .py(px(8.))
-            .rounded(px(6.))
-            .bg(theme_color(0xf7f8fa, 0x242528))
+            .rounded(px(ui::metrics::RADIUS_CONTROL))
+            .bg(ui::tokens::raised())
             .border_1()
-            .border_color(crate::workspace::line())
-            .child(self.0.clone())
+            .border_color(ui::tokens::accent_line())
+            .shadow_md()
+            .opacity(0.96)
+            .child(ui::icon("grip", 14., ui::tokens::accent()))
+            .child(
+                div()
+                    .max_w(px(220.))
+                    .truncate()
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .child(self.0.clone()),
+            )
     }
 }
 
@@ -437,6 +450,10 @@ impl crate::MusicDesk {
                             let visible = visible_paths.clone();
                             let shown = display.clone();
                             let selected = this.workbench_selected_assets.contains(&path);
+                            let file_name = path
+                                .file_name()
+                                .map(|name| name.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| shown.clone());
                             div()
                                 .id(("workbench-asset", index))
                                 .children(ui::layout_probe("workbench-grouped-asset"))
@@ -446,10 +463,10 @@ impl crate::MusicDesk {
                                 .pr(px(14.))
                                 .flex()
                                 .items_center()
-                                .gap_2()
-                                .rounded(px(6.))
-                                .when(selected, |d| d.bg(theme_rgba(0x3984f018, 0x80aef926)))
-                                .hover(|style| style.bg(theme_rgba(0x00000008, 0xffffff0a)))
+                                .gap(px(8.))
+                                .rounded(px(ui::metrics::RADIUS_CONTROL))
+                                .when(selected, |d| d.bg(ui::tokens::accent_soft()))
+                                .hover(|style| style.bg(ui::tokens::subtle()))
                                 .child(ui::icon(
                                     if is_workspace_file(&path)
                                         && !crate::domain::supported_audio_path(&path)
@@ -459,7 +476,7 @@ impl crate::MusicDesk {
                                         "file-audio"
                                     },
                                     15.,
-                                    theme_color(0x777b80, 0xa4a7ab),
+                                    ui::tokens::text_tertiary(),
                                 ))
                                 .child(
                                     div()
@@ -468,24 +485,26 @@ impl crate::MusicDesk {
                                         .relative()
                                         .flex()
                                         .flex_col()
-                                        .gap_1()
                                         .children(ui::layout_probe(
                                             "workbench-grouped-asset-content",
                                         ))
                                         .child(
-                                            div().text_ellipsis().text_size(px(12.)).child(
-                                                path.file_name()
-                                                    .map(|name| name.to_string_lossy().into_owned())
-                                                    .unwrap_or_else(|| shown.clone()),
-                                            ),
-                                        )
-                                        .child(
                                             div()
                                                 .text_ellipsis()
-                                                .text_size(px(10.))
-                                                .text_color(crate::workspace::muted())
-                                                .child(shown),
-                                        ),
+                                                .text_size(px(13.))
+                                                .line_height(px(18.))
+                                                .child(file_name.clone()),
+                                        )
+                                        .when(shown != file_name, |d| {
+                                            d.child(
+                                                div()
+                                                    .text_ellipsis()
+                                                    .text_size(px(11.))
+                                                    .line_height(px(15.))
+                                                    .text_color(ui::tokens::text_tertiary())
+                                                    .child(shown),
+                                            )
+                                        }),
                                 )
                                 .child(label(
                                     path.extension()
@@ -610,8 +629,8 @@ impl crate::MusicDesk {
                                             ),
                                         ),
                                 )
-                                .drag_over::<WorkbenchReorderDrag>(|d, _, _, cx| {
-                                    d.border_1().border_color(cx.theme().drag_border)
+                                .drag_over::<WorkbenchReorderDrag>(|d, _, _, _| {
+                                    d.border_1().border_color(ui::tokens::accent())
                                 })
                                 .on_drag(
                                     WorkbenchReorderDrag {
@@ -620,7 +639,7 @@ impl crate::MusicDesk {
                                     },
                                     |drag, _, _, cx| {
                                         cx.new(|_| {
-                                            WorkbenchDragPreview(format!("移动流程：{}", drag.id))
+                                            WorkbenchDragPreview(format!("移动流程 · {}", drag.id))
                                         })
                                     },
                                 )
@@ -679,13 +698,18 @@ impl crate::MusicDesk {
             .min_h_0()
             .flex()
             .flex_col()
+            .child(ui::page_header(
+                "批量整理，一步到位",
+                Some("导入文件组成工作集，再用流程批量重命名、复制或移动".into()),
+                Vec::new(),
+            ))
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .px(px(20.))
-                    .pb(px(20.))
+                    .px(px(ui::metrics::GUTTER))
+                    .pb(px(ui::metrics::GUTTER))
                     .flex()
                     .when(self.compact_layout, |d| d.flex_col())
                     .when(!self.compact_layout, |d| d.flex_row())
@@ -700,9 +724,10 @@ impl crate::MusicDesk {
                             .flex()
                             .flex_col()
                             .relative()
-                            .rounded(px(10.))
+                            .rounded(px(ui::metrics::RADIUS_CARD))
                             .border_1()
-                            .border_color(theme_rgba(0x00000014, 0xffffff18))
+                            .border_color(ui::tokens::border_soft())
+                            .bg(ui::tokens::raised())
                             .child(
                                 div()
                                     .children(ui::layout_probe("workbench-files-header"))
@@ -715,13 +740,21 @@ impl crate::MusicDesk {
                                         div()
                                             .flex_1()
                                             .min_w_0()
-                                            .text_size(px(14.))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .child(format!(
-                                                "工作文件 · {} · {} 个目录",
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(8.))
+                                            .child(
+                                                div()
+                                                    .text_size(px(13.))
+                                                    .line_height(px(20.))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .child("工作文件"),
+                                            )
+                                            .child(label(format!(
+                                                "{} 个文件 · {} 个目录",
                                                 state.assets.len(),
                                                 state.folders.len()
-                                            )),
+                                            ))),
                                     )
                                     .child(ui::icon_button("workbench-import-files", "file-input", "导入文件").on_click(
                                         cx.listener(|this, _, window, cx| this.workbench_pick_files(window, cx)),
@@ -803,9 +836,10 @@ impl crate::MusicDesk {
                             .flex()
                             .flex_col()
                             .children(ui::layout_probe("workbench-flow-panel"))
-                            .rounded(px(10.))
+                            .rounded(px(ui::metrics::RADIUS_CARD))
                             .border_1()
-                            .border_color(theme_rgba(0x00000014, 0xffffff18))
+                            .border_color(ui::tokens::border_soft())
+                            .bg(ui::tokens::raised())
                             .child(
                                 div()
                                     .children(ui::layout_probe("workbench-flow-header"))
@@ -818,9 +852,17 @@ impl crate::MusicDesk {
                                         div()
                                             .flex_1()
                                             .min_w_0()
-                                            .text_size(px(14.))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .child(format!("自动化流程 · {}", state.workflows.len())),
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(8.))
+                                            .child(
+                                                div()
+                                                    .text_size(px(13.))
+                                                    .line_height(px(20.))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .child("自动化流程"),
+                                            )
+                                            .child(label(format!("{} 个", state.workflows.len()))),
                                     )
                                     .child(ui::icon_button("workbench-new-flow", "plus", "新建流程").on_click(
                                         cx.listener(|this, _, window, cx| this.workbench_add_flow(window, cx)),
@@ -1047,6 +1089,7 @@ impl crate::MusicDesk {
                                             "workbench-add-action",
                                             selected_step.and_then(|id| steps.iter().position(|step| step.id == id)),
                                             &custom_action_menu,
+                                            self.compact_layout,
                                         ))
                                         .child(div().flex().gap_2()
                                             .child(TextInput::new(&self.workbench_parameter_input).w_full().h(px(100.)))
@@ -1166,47 +1209,81 @@ impl crate::MusicDesk {
             div()
                 .id(("workbench-editor-step", index))
                 .w_full()
-                .min_h(px(48.))
-                .px(px(9.))
+                .min_h(px(44.))
+                .px(px(8.))
                 .py(px(4.))
                 .flex()
                 .items_center()
-                .gap_1()
-                .rounded(px(7.))
+                .gap(px(6.))
+                .rounded(px(ui::metrics::RADIUS_CONTROL))
+                .border_1()
+                .border_color(gpui::transparent_black())
                 .cursor(CursorStyle::OpenHand)
-                .when(active, |d| d.bg(theme_rgba(0x3984f018, 0x80aef926)))
-                .child(ui::icon("grip", 13., crate::workspace::muted()))
-                .child(div().flex_1().min_w_0().text_ellipsis().child(format!(
-                    "{}. {}",
-                    index + 1,
-                    action_label(&step.action_id, &self.workbench_state.custom_actions)
-                )))
+                .when(active, |d| {
+                    d.bg(ui::tokens::accent_soft())
+                        .border_color(ui::tokens::accent_line())
+                })
+                .child(ui::icon("grip", 13., ui::tokens::text_tertiary()))
                 .child(
-                    ui::icon_button(("editor-step-up", index), "arrow-up", "上移")
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|_, _, _, cx| cx.stop_propagation()),
-                        )
-                        .on_click(cx.listener({
-                            let flow_id = flow_id.clone();
-                            move |this, _, _, cx| {
-                                this.workbench_move_step(&flow_id, &up_id, false, cx)
-                            }
-                        })),
+                    div()
+                        .flex_none()
+                        .size(px(20.))
+                        .rounded(px(6.))
+                        .bg(if active {
+                            ui::tokens::raised()
+                        } else {
+                            ui::tokens::inset()
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(11.))
+                        .line_height(px(16.))
+                        .text_color(ui::tokens::text_secondary())
+                        .child(format!("{}", index + 1)),
                 )
                 .child(
-                    ui::icon_button(("editor-step-down", index), "arrow-down", "下移")
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|_, _, _, cx| cx.stop_propagation()),
-                        )
-                        .on_click(cx.listener({
-                            let flow_id = flow_id.clone();
-                            move |this, _, _, cx| {
-                                this.workbench_move_step(&flow_id, &down_id, true, cx)
-                            }
-                        })),
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(13.))
+                        .line_height(px(18.))
+                        .text_ellipsis()
+                        .child(action_label(
+                            &step.action_id,
+                            &self.workbench_state.custom_actions,
+                        )),
                 )
+                .when(!self.compact_layout, |d| {
+                    d.child(
+                        ui::icon_button(("editor-step-up", index), "arrow-up", "上移")
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|_, _, _, cx| cx.stop_propagation()),
+                            )
+                            .on_click(cx.listener({
+                                let flow_id = flow_id.clone();
+                                move |this, _, _, cx| {
+                                    this.workbench_move_step(&flow_id, &up_id, false, cx)
+                                }
+                            })),
+                    )
+                })
+                .when(!self.compact_layout, |d| {
+                    d.child(
+                        ui::icon_button(("editor-step-down", index), "arrow-down", "下移")
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|_, _, _, cx| cx.stop_propagation()),
+                            )
+                            .on_click(cx.listener({
+                                let flow_id = flow_id.clone();
+                                move |this, _, _, cx| {
+                                    this.workbench_move_step(&flow_id, &down_id, true, cx)
+                                }
+                            })),
+                    )
+                })
                 .child(
                     ui::icon_button(("editor-step-remove", index), "x", "移除动作")
                         .on_mouse_down(
@@ -1230,8 +1307,8 @@ impl crate::MusicDesk {
                     },
                     |_drag, _, _, cx| cx.new(|_| WorkbenchDragPreview("移动动作".into())),
                 )
-                .drag_over::<WorkbenchReorderDrag>(|d, _, _, cx| {
-                    d.border_1().border_color(cx.theme().drag_border)
+                .drag_over::<WorkbenchReorderDrag>(|d, _, _, _| {
+                    d.border_1().border_color(ui::tokens::accent())
                 })
                 .on_drop(cx.listener({
                     let target = step_id.clone();
@@ -1244,9 +1321,9 @@ impl crate::MusicDesk {
                 }))
                 .into_any_element()
         });
-        let selected_parameters = if let Some(step) = selected_action {
-            let fields =
-                workflow_action_inputs(&step, &self.workbench_state.custom_actions)
+        let selected_parameters =
+            if let Some(step) = selected_action {
+                let fields = workflow_action_inputs(&step, &self.workbench_state.custom_actions)
                     .into_iter()
                     .enumerate()
                     .map(|(input_index, input)| {
@@ -1256,148 +1333,167 @@ impl crate::MusicDesk {
                         div()
                             .w_full()
                             .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(div().w(px(150.)).flex_none().child(label(label_text)))
-                            .child(match input.kind {
-                                InputKind::Choice => {
-                                    let field = field.clone();
-                                    let current = field
-                                        .as_ref()
-                                        .map(|field| field.read(cx).value().to_string())
-                                        .unwrap_or_default();
-                                    let button_label = if current.is_empty() {
-                                        "选择...".to_string()
-                                    } else {
-                                        current.clone()
-                                    };
-                                    Button::new(("workbench-choice", input_index))
-                                        .label(button_label)
-                                        .popup_menu({
-                                            let choices = input.choices.clone();
-                                            let input_id = input.id.clone();
-                                            move |mut menu, _, _| {
-                                                for value in &choices {
-                                                    menu = menu.menu_with_check(
-                                                        value.clone(),
-                                                        value == &current,
-                                                        Box::new(WorkbenchSetChoice {
-                                                            input_id: input_id.clone(),
-                                                            value: value.clone(),
-                                                        }),
-                                                    );
-                                                }
-                                                menu
-                                            }
-                                        })
-                                        .into_any_element()
-                                }
-                                InputKind::Boolean => {
-                                    let field = field.clone();
-                                    let checked = field
-                                        .as_ref()
-                                        .is_some_and(|field| field.read(cx).value() == "true");
-                                    div()
-                                        .id(("workbench-boolean", input_index))
-                                        .flex_1()
-                                        .min_w_0()
-                                        .child(
-                                            gpui_component::checkbox::Checkbox::new((
-                                                "workbench-boolean-check",
-                                                input_index,
-                                            ))
-                                            .checked(checked)
-                                            .label(if checked { "是" } else { "否" })
-                                            .on_click(move |value, window, app| {
-                                                if let Some(field) = &field {
-                                                    field.update(app, |input, cx| {
-                                                        input.set_value(
-                                                            value.to_string(),
-                                                            window,
-                                                            cx,
-                                                        )
-                                                    });
-                                                }
-                                            }),
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(label(label_text))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(match input.kind {
+                                        InputKind::Choice => {
+                                            let field = field.clone();
+                                            let current = field
+                                                .as_ref()
+                                                .map(|field| field.read(cx).value().to_string())
+                                                .unwrap_or_default();
+                                            let button_label = if current.is_empty() {
+                                                "选择...".to_string()
+                                            } else {
+                                                current.clone()
+                                            };
+                                            Button::new(("workbench-choice", input_index))
+                                                .label(button_label)
+                                                .popup_menu({
+                                                    let choices = input.choices.clone();
+                                                    let input_id = input.id.clone();
+                                                    move |mut menu, _, _| {
+                                                        for value in &choices {
+                                                            menu = menu.menu_with_check(
+                                                                value.clone(),
+                                                                value == &current,
+                                                                Box::new(WorkbenchSetChoice {
+                                                                    input_id: input_id.clone(),
+                                                                    value: value.clone(),
+                                                                }),
+                                                            );
+                                                        }
+                                                        menu
+                                                    }
+                                                })
+                                                .into_any_element()
+                                        }
+                                        InputKind::Boolean => {
+                                            let field = field.clone();
+                                            let checked = field.as_ref().is_some_and(|field| {
+                                                field.read(cx).value() == "true"
+                                            });
+                                            div()
+                                                .id(("workbench-boolean", input_index))
+                                                .flex_1()
+                                                .min_w_0()
+                                                .child(
+                                                    gpui_component::checkbox::Checkbox::new((
+                                                        "workbench-boolean-check",
+                                                        input_index,
+                                                    ))
+                                                    .checked(checked)
+                                                    .label(if checked { "是" } else { "否" })
+                                                    .on_click(move |value, window, app| {
+                                                        if let Some(field) = &field {
+                                                            field.update(app, |input, cx| {
+                                                                input.set_value(
+                                                                    value.to_string(),
+                                                                    window,
+                                                                    cx,
+                                                                )
+                                                            });
+                                                        }
+                                                    }),
+                                                )
+                                                .into_any_element()
+                                        }
+                                        _ => ui::field(
+                                            field
+                                                .map(|field| TextInput::new(&field).w_full())
+                                                .unwrap_or_else(|| {
+                                                    TextInput::new(&self.workbench_parameter_input)
+                                                        .w_full()
+                                                }),
                                         )
-                                        .into_any_element()
-                                }
-                                _ => field
-                                    .map(|field| TextInput::new(&field).flex_1().min_w_0())
-                                    .unwrap_or_else(|| {
-                                        TextInput::new(&self.workbench_parameter_input)
-                                            .flex_1()
-                                            .min_w_0()
+                                        .w(px(360.))
+                                        .into_any_element(),
                                     })
-                                    .into_any_element(),
-                            })
-                            .when(input.kind == InputKind::Folder, |d| {
-                                d.child(
-                                    ui::icon_button(
-                                        ("workbench-editor-pick-folder", input_index),
-                                        "folder-open",
-                                        "选择目录",
-                                    )
-                                    .on_click(cx.listener(
-                                        |this, _, window, cx| {
-                                            this.workbench_pick_destination(window, cx)
-                                        },
-                                    )),
-                                )
-                            })
+                                    .when(input.kind == InputKind::Folder, |d| {
+                                        d.child(
+                                            ui::icon_button(
+                                                ("workbench-editor-pick-folder", input_index),
+                                                "folder-open",
+                                                "选择目录",
+                                            )
+                                            .on_click(
+                                                cx.listener(|this, _, window, cx| {
+                                                    this.workbench_pick_destination(window, cx)
+                                                }),
+                                            ),
+                                        )
+                                    }),
+                            )
                             .into_any_element()
                     })
                     .collect::<Vec<_>>();
-            div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .children(ui::layout_probe("workbench-editor-parameter-panel"))
-                .child(
-                    div()
-                        .text_size(px(14.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(action_label(
-                            &step.action_id,
-                            &self.workbench_state.custom_actions,
-                        )),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .flex()
-                        .flex_col()
-                        .gap_3()
-                        .scrollable(ScrollbarAxis::Vertical)
-                        .child(label("动作参数"))
-                        .children(fields)
-                        .children(ui::layout_probe("workbench-editor-parameter-fields"))
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(theme_color(0x777b80, 0xa4a7ab))
-                                .child(parameter_help),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .children(ui::layout_probe("workbench-editor-parameter-panel"))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .line_height(px(18.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(action_label(
+                                &step.action_id,
+                                &self.workbench_state.custom_actions,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.))
+                            .scrollable(ScrollbarAxis::Vertical)
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .line_height(px(16.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(ui::tokens::text_tertiary())
+                                    .child("动作参数"),
+                            )
+                            .children(fields)
+                            .children(ui::layout_probe("workbench-editor-parameter-fields"))
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .line_height(px(16.))
+                                    .text_color(ui::tokens::text_tertiary())
+                                    .child(parameter_help),
+                            ),
+                    )
+                    .child(div().w_full().flex().justify_end().child(
+                        ui::button("workbench-editor-save-parameter", "保存步骤参数").on_click(
+                            cx.listener(|this, _, _, cx| this.workbench_save_parameter(cx)),
                         ),
-                )
-                .child(
-                    ui::button("workbench-editor-save-parameter", "保存步骤参数")
-                        .on_click(cx.listener(|this, _, _, cx| this.workbench_save_parameter(cx))),
-                )
-                .into_any_element()
-        } else {
-            div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(crate::workspace::muted())
-                .child("选择左侧动作以编辑参数")
-                .into_any_element()
-        };
+                    ))
+                    .into_any_element()
+            } else {
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(crate::workspace::muted())
+                    .child("选择左侧动作以编辑参数")
+                    .into_any_element()
+            };
 
         div()
             .id("workbench-editor-overlay")
@@ -1408,47 +1504,28 @@ impl crate::MusicDesk {
             .items_center()
             .justify_center()
             .px(px(16.))
-            .bg(rgba(0x00000090))
-            .child(
-                div()
+            .bg(rgba(0x000000aa))
+            .child(ui::dialog_entrance(
+                "workbench-editor-entrance",
+                ui::dialog_panel()
                     .id("workbench-editor-modal")
                     .children(ui::layout_probe("workbench-editor-modal"))
                     .w_full()
                     .max_w(px(1040.))
-                    .h(px(if self.compact_layout { 500. } else { 680. }))
-                    .max_h(px(if self.compact_layout { 520. } else { 720. }))
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .rounded(px(12.))
-                    .border_1()
-                    .border_color(crate::workspace::line())
-                    .bg(theme_color(0xf7f8fa, 0x242528))
-                    .shadow_md()
-                    .child(
-                        div()
-                            .w_full()
-                            .px(px(20.))
-                            .py(px(14.))
-                            .flex()
-                            .items_center()
-                            .border_b_1()
-                            .border_color(crate::workspace::line())
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .text_size(px(16.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("编辑自动化流程"),
-                            )
-                            .child(
-                                ui::icon_button("workbench-editor-close", "x", "关闭编辑器")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.workbench_editor_open = false;
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
+                    .h(px(if self.compact_layout { 470. } else { 660. }))
+                    .max_h(px(if self.compact_layout { 500. } else { 680. }))
+                    .child(ui::dialog_header(
+                        "编辑自动化流程",
+                        Some("步骤从上到下逐文件执行，可整行拖动调整顺序".into()),
+                        Some(
+                            ui::icon_button("workbench-editor-close", "x", "关闭编辑器")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.workbench_editor_open = false;
+                                    cx.notify();
+                                }))
+                                .into_any_element(),
+                        ),
+                    ))
                     .child(
                         div()
                             .flex_1()
@@ -1468,37 +1545,48 @@ impl crate::MusicDesk {
                                     .child(
                                         div()
                                             .flex()
-                                            .gap_2()
+                                            .gap(px(8.))
                                             .child(
                                                 div()
                                                     .flex_1()
                                                     .min_w_0()
                                                     .flex()
                                                     .flex_col()
-                                                    .gap_1()
+                                                    .gap(px(4.))
                                                     .child(label("流程名称"))
-                                                    .child(
+                                                    .child(ui::field(
                                                         TextInput::new(&self.workbench_name_input)
                                                             .w_full(),
-                                                    ),
+                                                    )),
                                             )
                                             .child(
                                                 div()
-                                                    .w(px(110.))
+                                                    .w(px(if self.compact_layout {
+                                                        90.
+                                                    } else {
+                                                        110.
+                                                    }))
                                                     .flex_none()
                                                     .flex()
                                                     .flex_col()
-                                                    .gap_1()
+                                                    .gap(px(4.))
                                                     .child(label("并行度"))
-                                                    .child(
+                                                    .child(ui::field(
                                                         TextInput::new(
                                                             &self.workbench_parallelism_input,
                                                         )
                                                         .w_full(),
-                                                    ),
+                                                    )),
                                             ),
                                     )
-                                    .child(label("执行顺序 · 拖动调整"))
+                                    .child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .line_height(px(16.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(ui::tokens::text_tertiary())
+                                            .child("执行顺序 · 拖动整行调整"),
+                                    )
                                     .child(
                                         div()
                                             .flex_1()
@@ -1518,13 +1606,22 @@ impl crate::MusicDesk {
                                                     .children(step_rows),
                                             ),
                                     )
-                                    .children(workbench_add_action_controls(
-                                        "workbench-editor-add-action",
-                                        selected_step.as_deref().and_then(|id| {
-                                            steps.iter().position(|step| step.id == id)
-                                        }),
-                                        &custom_action_menu_names,
-                                    )),
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .flex()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .gap(px(6.))
+                                            .children(workbench_add_action_controls(
+                                                "workbench-editor-add-action",
+                                                selected_step.as_deref().and_then(|id| {
+                                                    steps.iter().position(|step| step.id == id)
+                                                }),
+                                                &custom_action_menu_names,
+                                                self.compact_layout,
+                                            )),
+                                    ),
                             )
                             .child(
                                 div()
@@ -1595,7 +1692,7 @@ impl crate::MusicDesk {
                                     })),
                             ),
                     ),
-            )
+            ))
             .into_any_element()
     }
 
@@ -1610,49 +1707,27 @@ impl crate::MusicDesk {
                     .iter()
                     .any(|action| action.id == id)
             });
-        div()
-            .id("workbench-action-library-overlay")
-            .absolute()
-            .inset_0()
-            .occlude()
-            .flex()
-            .items_center()
-            .justify_center()
-            .px(px(16.))
-            .bg(rgba(0x00000090))
-            .child(
-                div()
+        ui::modal_scrim("workbench-action-library-overlay").child(ui::dialog_entrance(
+                "workbench-action-entrance",
+                ui::dialog_panel()
                     .id("workbench-action-library")
                     .children(ui::layout_probe("workbench-action-library"))
                     .w_full()
                     .max_w(px(1080.))
-                    .h(px(if self.compact_layout { 500. } else { 640. }))
-                    .max_h(px(if self.compact_layout { 520. } else { 680. }))
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(crate::workspace::line())
-                    .bg(theme_color(0xf7f8fa, 0x242528))
-                    .shadow_md()
-                    .child(
-                        div()
-                            .w_full()
-                            .px(px(18.))
-                            .py(px(12.))
-                            .flex()
-                            .items_center()
-                            .border_b_1()
-                            .border_color(crate::workspace::line())
-                            .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child("动作库"))
-                            .child(ui::icon_button("workbench-action-close", "x", "关闭动作库").on_click(
-                                cx.listener(|this, _, _, cx| {
+                    .h(px(if self.compact_layout { 484. } else { 640. }))
+                    .max_h(px(if self.compact_layout { 500. } else { 680. }))
+                    .child(ui::dialog_header(
+                        "动作库",
+                        Some("内置动作的执行实现由 Rust 提供；自定义动作可编辑并在隔离 worker 运行样例".into()),
+                        Some(
+                            ui::icon_button("workbench-action-close", "x", "关闭动作库")
+                                .on_click(cx.listener(|this, _, _, cx| {
                                     this.workbench_action_editor_open = false;
                                     cx.notify();
-                                }),
-                            )),
-                    )
+                                }))
+                                .into_any_element(),
+                        ),
+                    ))
                     .child(
                         div()
                             .flex_1()
@@ -1695,12 +1770,14 @@ impl crate::MusicDesk {
                                                     .w_full()
                                                     .px(px(12.))
                                                     .py(px(8.))
-                                                    .when(selected.as_deref() == Some(action.id.as_str()), |d| d.bg(theme_rgba(0x3984f018, 0x80aef926)))
+                                                    .rounded(px(ui::metrics::RADIUS_CONTROL))
+                                                    .when(selected.as_deref() == Some(action.id.as_str()), |d| d.bg(ui::tokens::accent_soft()))
+                                                    .hover(|d| d.bg(ui::tokens::subtle()))
                                                     .flex()
                                                     .flex_col()
-                                                    .child(div().text_size(px(12.)).text_ellipsis().child(action.name.clone()))
-                                                    .child(div().text_size(px(10.)).text_color(crate::workspace::muted()).child(format!("{} · {} · v{}", action.id, action_execution_status(&action.id), action.version)))
-                                                    .child(ui::icon("pencil", 13., crate::workspace::muted()))
+                                                    .gap(px(2.))
+                                                    .child(div().text_size(px(13.)).line_height(px(18.)).text_ellipsis().child(action.name.clone()))
+                                                    .child(div().text_size(px(11.)).line_height(px(15.)).text_color(ui::tokens::text_tertiary()).text_ellipsis().child(format!("{} · {} · v{}", action.id, action_execution_status(&action.id), action.version)))
                                                     .on_click(cx.listener(move |this, _, window, cx| this.workbench_select_action(&id, window, cx)))
                                                     .into_any_element()
                                             })),
@@ -1768,17 +1845,40 @@ impl crate::MusicDesk {
                                             .child(TextInput::new(&self.workbench_action_code_input).h(px(220.)))
                                             .child(label("样例输入 JSON"))
                                             .child(TextInput::new(&self.workbench_action_sample_input).h(px(88.))))
-                                        .child(div().max_h(px(64.)).text_size(px(11.)).text_color(theme_color(0x666a70, 0xa4a7ab)).child(self.workbench_action_test_result.clone()))
+                                        .child(div().max_h(px(64.)).text_size(px(11.)).text_color(ui::tokens::text_tertiary()).child(self.workbench_action_test_result.clone()))
                                     )
                                     )
-                                    .child(div().flex_none().flex().justify_end().gap_2().pt(px(8.))
-                                        .when(!selected_builtin, |d| d.child(ui::button("workbench-action-run-sample", if self.workbench_action_test_busy { "运行中" } else { "运行样例" }).on_click(cx.listener(|this, _, _, cx| this.workbench_test_action_sample(cx)))))
-                                        .child(ui::primary_button("workbench-action-validate", "check", "校验并保存").on_click(cx.listener(|this, _, window, cx| this.workbench_save_action(window, cx))))
-                                        .children(ui::layout_probe("workbench-action-footer"))
-                                    ),
-                            ),
-                    ),
-            )
+                            )
+                            )
+                            .child(ui::dialog_footer(
+                                Some(self.workbench_action_test_result.clone()),
+                                vec![
+                                    ui::button(
+                                        "workbench-action-run-sample",
+                                        if self.workbench_action_test_busy {
+                                            "运行中…"
+                                        } else {
+                                            "运行样例"
+                                        },
+                                    )
+                                    .when(!selected_builtin, |d| {
+                                        d.on_click(cx.listener(|this, _, _, cx| {
+                                            this.workbench_test_action_sample(cx)
+                                        }))
+                                    })
+                                    .when(selected_builtin, |d| d.opacity(0.4).cursor_default())
+                                    .into_any_element(),
+                                    ui::primary_button(
+                                        "workbench-action-validate",
+                                        "check",
+                                        "校验并保存",
+                                    )
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.workbench_save_action(window, cx)
+                                    }))
+                                    .into_any_element(),
+                                ],
+                            ))))
             .into_any_element()
     }
 
@@ -2330,72 +2430,61 @@ impl crate::MusicDesk {
                     }
                 )
             });
-        div()
-            .id("workbench-action-import-review")
+        ui::modal_scrim("workbench-action-import-review")
             .children(ui::layout_probe("workbench-action-import-review"))
-            .absolute()
-            .inset_0()
-            .occlude()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(rgba(0x00000080))
-            .px(px(16.))
-            .child(
-                div()
+            .child(ui::dialog_entrance(
+                "workbench-action-import-entrance",
+                ui::dialog_panel()
                     .w_full()
-                    .max_w(px(460.))
-                    .px(px(22.))
-                    .py(px(18.))
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(crate::workspace::line())
-                    .bg(theme_color(0xf7f8fa, 0x242528))
-                    .shadow_md()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
+                    .max_w(px(480.))
+                    .child(ui::dialog_header(
+                        title,
+                        Some(format!("{} · {}", incoming.name, incoming.id)),
+                        Some(
+                            ui::icon_button("workbench-action-import-close", "x", "取消导入")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.workbench_pending_action_import = None;
+                                    cx.notify();
+                                }))
+                                .into_any_element(),
+                        ),
+                    ))
                     .child(
                         div()
-                            .text_size(px(16.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
-                    )
-                    .child(label(format!("{} · {}", incoming.name, incoming.id)))
-                    .child(label(format!("版本：{version}")))
-                    .child(label(format!("{}\n{permissions}", incoming.license)))
-                    .child(label("安装后会保存动作源码；自定义脚本执行器尚未启用。"))
-                    .child(
-                        div()
+                            .px(px(20.))
+                            .py(px(16.))
                             .flex()
-                            .justify_end()
-                            .gap_2()
-                            .child(
-                                ui::button("workbench-action-import-cancel", "取消").on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.workbench_pending_action_import = None;
-                                        cx.notify();
-                                    }),
-                                ),
+                            .flex_col()
+                            .gap(px(8.))
+                            .child(label(format!("版本：{version}")))
+                            .child(label(format!("{}\n{permissions}", incoming.license)))
+                            .child(label("安装后会保存动作源码；自定义脚本执行器尚未启用。")),
+                    )
+                    .child(ui::dialog_footer(
+                        Some("导入前请核对来源与权限声明".into()),
+                        vec![
+                            ui::button("workbench-action-import-cancel", "取消")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.workbench_pending_action_import = None;
+                                    cx.notify();
+                                }))
+                                .into_any_element(),
+                            ui::primary_button(
+                                "workbench-action-import-confirm",
+                                "check",
+                                if existing.is_some() {
+                                    "替换动作"
+                                } else {
+                                    "安装动作"
+                                },
                             )
-                            .child(
-                                ui::primary_button(
-                                    "workbench-action-import-confirm",
-                                    "check",
-                                    if existing.is_some() {
-                                        "替换动作"
-                                    } else {
-                                        "安装动作"
-                                    },
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, window, cx| {
-                                        this.workbench_confirm_action_import(window, cx)
-                                    },
-                                )),
-                            ),
-                    ),
-            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.workbench_confirm_action_import(window, cx)
+                            }))
+                            .into_any_element(),
+                        ],
+                    )),
+            ))
             .into_any_element()
     }
 
@@ -2462,74 +2551,73 @@ impl crate::MusicDesk {
             .map(|flow| flow.name.as_str())
             .collect::<Vec<_>>()
             .join("、");
-        div()
-            .id("workbench-flow-import-review")
+        ui::modal_scrim("workbench-flow-import-review")
             .children(ui::layout_probe("workbench-flow-import-review"))
-            .absolute()
-            .inset_0()
-            .occlude()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(rgba(0x00000080))
-            .px(px(16.))
-            .child(
-                div()
+            .child(ui::dialog_entrance(
+                "workbench-flow-import-entrance",
+                ui::dialog_panel()
                     .w_full()
-                    .max_w(px(520.))
-                    .max_h(px(500.))
-                    .px(px(22.))
-                    .py(px(18.))
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(crate::workspace::line())
-                    .bg(theme_color(0xf7f8fa, 0x242528))
-                    .shadow_md()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_size(px(16.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("审阅流程包导入"),
-                    )
-                    .child(label(format!("流程：{flow_summary}")))
-                    .child(label(format!("待安装动作：{}", actions.len())))
+                    .max_w(px(540.))
+                    .max_h(px(520.))
+                    .child(ui::dialog_header(
+                        "审阅流程包导入",
+                        Some(format!(
+                            "{} 条流程 · {} 个待安装动作",
+                            flow_summary,
+                            actions.len()
+                        )),
+                        Some(
+                            ui::icon_button("workbench-flow-import-close", "x", "取消导入")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.workbench_pending_flow_import = None;
+                                    cx.notify();
+                                }))
+                                .into_any_element(),
+                        ),
+                    ))
                     .child(
                         div()
                             .flex_1()
                             .min_h_0()
-                            .max_h(px(300.))
-                            .scrollable(ScrollbarAxis::Vertical)
-                            .child(label(action_summary)),
-                    )
-                    .child(label(
-                        "确认后会同时安装以上动作和流程；已有同 ID 动作不会被替换。",
-                    ))
-                    .child(
-                        div()
+                            .max_h(px(320.))
+                            .px(px(20.))
+                            .py(px(16.))
                             .flex()
-                            .justify_end()
-                            .gap_2()
-                            .child(ui::button("workbench-flow-import-cancel", "取消").on_click(
-                                cx.listener(|this, _, _, cx| {
+                            .flex_col()
+                            .gap(px(8.))
+                            .child(label(format!("流程：{flow_summary}")))
+                            .child(label("包含的动作"))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .scrollable(ScrollbarAxis::Vertical)
+                                    .child(label(action_summary)),
+                            ),
+                    )
+                    .child(ui::dialog_footer(
+                        Some("已有同 ID 动作不会被替换".into()),
+                        vec![
+                            ui::button("workbench-flow-import-cancel", "取消")
+                                .on_click(cx.listener(|this, _, _, cx| {
                                     this.workbench_pending_flow_import = None;
                                     cx.notify();
+                                }))
+                                .into_any_element(),
+                            ui::primary_button(
+                                "workbench-flow-import-confirm",
+                                "check",
+                                "安装并导入",
+                            )
+                            .on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.workbench_confirm_flow_import(cx)
                                 }),
-                            ))
-                            .child(
-                                ui::primary_button(
-                                    "workbench-flow-import-confirm",
-                                    "check",
-                                    "安装并导入",
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| this.workbench_confirm_flow_import(cx),
-                                )),
-                            ),
-                    ),
-            )
+                            )
+                            .into_any_element(),
+                        ],
+                    )),
+            ))
             .into_any_element()
     }
 
@@ -3353,11 +3441,26 @@ fn workbench_add_action_controls(
     id: &'static str,
     selected_index: Option<usize>,
     custom_action_names: &[String],
+    compact: bool,
 ) -> Vec<AnyElement> {
     let placements = match selected_index {
         Some(index) => vec![
-            ("选中项前添加", Some(index)),
-            ("选中项后添加", Some(index + 1)),
+            (
+                if compact {
+                    "前插入"
+                } else {
+                    "选中项前添加"
+                },
+                Some(index),
+            ),
+            (
+                if compact {
+                    "后插入"
+                } else {
+                    "选中项后添加"
+                },
+                Some(index + 1),
+            ),
         ],
         None => vec![("添加到末尾", None)],
     };

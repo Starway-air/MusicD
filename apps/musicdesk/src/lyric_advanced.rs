@@ -3,6 +3,16 @@ use crate::workspace::{label, line, surface};
 use crate::*;
 use gpui::{prelude::*, *};
 use gpui_component::input::TextInput;
+/// Small caps-style section label used inside tool dialogs.
+fn calibration_section(text: &'static str) -> gpui::Div {
+    gpui::div()
+        .mt(gpui::px(6.))
+        .text_size(gpui::px(11.))
+        .line_height(gpui::px(16.))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(crate::ui::tokens::text_tertiary())
+        .child(text)
+}
 impl MusicDesk {
     pub(crate) fn lyric_structure_select(
         &mut self,
@@ -82,20 +92,33 @@ impl MusicDesk {
                     .filter_map(|i| entries.get(i))
                     .map(|e| {
                         let index = e.id;
+                        let selected = index == this.lyric_structure_node;
+                        let timing = if e.fields[1].is_empty() {
+                            e.fields[0].clone()
+                        } else {
+                            format!("{} – {}", e.fields[0], e.fields[1])
+                        };
+                        let meta = [e.fields[2].as_str(), e.fields[3].as_str()]
+                            .into_iter()
+                            .filter(|value| !value.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(" · ");
                         div()
                             .id(("ttml-node", index))
                             .relative()
                             .w_full()
                             .min_w_0()
-                            .h(px(48.))
-                            .px_3()
+                            .h(px(40.))
+                            .pl(px(10. + (e.depth.min(7) * 14) as f32))
+                            .pr(px(12.))
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .gap(px(8.))
                             .border_b_1()
                             .border_color(line())
-                            .when(index == this.lyric_structure_node, |d| d.bg(surface()))
-                            .child(div().w(px((e.depth.min(7) * 12) as f32)).flex_none())
+                            .cursor_pointer()
+                            .when(selected, |d| d.bg(ui::tokens::accent_soft()))
+                            .hover(|d| d.bg(ui::tokens::subtle()))
                             .child(ui::icon(
                                 if e.kind == "div" {
                                     "folder-open"
@@ -104,22 +127,47 @@ impl MusicDesk {
                                 } else {
                                     "audio-lines"
                                 },
-                                16.,
-                                theme_color(0x68707b, 0xaeb8c6),
+                                14.,
+                                if selected {
+                                    ui::tokens::accent()
+                                } else {
+                                    ui::tokens::text_tertiary()
+                                },
                             ))
                             .child(
-                                label(if e.ruby {
-                                    "注音".to_owned()
-                                } else {
-                                    e.kind.clone()
-                                })
-                                .w(px(36.))
-                                .flex_none(),
+                                div()
+                                    .flex_none()
+                                    .h(px(18.))
+                                    .px(px(6.))
+                                    .rounded(px(6.))
+                                    .bg(if selected {
+                                        ui::tokens::raised()
+                                    } else {
+                                        ui::tokens::inset()
+                                    })
+                                    .text_size(px(11.))
+                                    .line_height(px(18.))
+                                    .text_color(ui::tokens::text_secondary())
+                                    .child(if e.ruby {
+                                        "注音".to_owned()
+                                    } else {
+                                        e.kind.clone()
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .max_w(px(150.))
+                                    .truncate()
+                                    .text_size(px(11.))
+                                    .line_height(px(16.))
+                                    .text_color(ui::tokens::text_tertiary())
+                                    .child(meta),
                             )
                             .child(
                                 div()
                                     .flex_1()
-                                    .h(px(48.))
+                                    .h(px(40.))
                                     .min_w_0()
                                     .flex()
                                     .flex_col()
@@ -161,24 +209,31 @@ impl MusicDesk {
                                                 .text_center()
                                                 .child(e.text.clone()),
                                         )
-                                        .child(
-                                            label(
-                                                [
-                                                    e.fields[4].as_str(),
-                                                    e.fields[2].as_str(),
-                                                    e.fields[3].as_str(),
-                                                ]
-                                                .into_iter()
-                                                .filter(|s| !s.is_empty())
-                                                .collect::<Vec<_>>()
-                                                .join(" · "),
-                                            )
-                                            .w_full()
-                                            .truncate(),
+                                        .when(
+                                            !e.fields[4].is_empty(),
+                                            |d| {
+                                                d.child(
+                                                    label(e.fields[4].clone())
+                                                        .w_full()
+                                                        .text_center()
+                                                        .truncate()
+                                                        .text_size(px(11.)),
+                                                )
+                                            },
                                         )
                                     }),
                             )
-                            .child(label(e.fields[0].clone()).w(px(85.)).truncate())
+                            .child(
+                                div()
+                                    .w(px(96.))
+                                    .flex_none()
+                                    .text_size(px(11.))
+                                    .line_height(px(16.))
+                                    .text_color(ui::tokens::text_tertiary())
+                                    .text_right()
+                                    .truncate()
+                                    .child(timing),
+                            )
                             .children(ui::layout_probe("ttml-tree-row"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if this.flush_lyric_structure(window, cx) {
@@ -222,93 +277,107 @@ impl MusicDesk {
         let group = entry.as_ref().is_some_and(|e| e.kind == "div");
         let content = div()
             .id("ttml-controls")
-            .w_full()
+            .w(px((self.workspace_width - 48.).max(320.)))
             .min_w_0()
-            .py_2()
+            .py(px(8.))
             .flex()
             .flex_col()
-            .gap_2()
+            .gap(px(10.))
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
-                    .gap_1()
-                    .children(
-                        [
-                            (
-                                "ttml-wrap",
-                                "folder-open",
-                                "创建分组",
-                                ttml_editor::Action::Wrap,
-                            ),
-                            (
-                                "ttml-ungroup",
-                                "minus",
-                                "解除分组",
-                                ttml_editor::Action::Ungroup,
-                            ),
-                            (
-                                "ttml-prev",
-                                "arrow-up",
-                                "同级上移",
-                                ttml_editor::Action::Previous,
-                            ),
-                            (
-                                "ttml-next",
-                                "arrow-down",
-                                "同级下移",
-                                ttml_editor::Action::Next,
-                            ),
-                            (
-                                "ttml-indent",
-                                "skip-forward",
-                                "移入前一个分组",
-                                ttml_editor::Action::Indent,
-                            ),
-                            (
-                                "ttml-outdent",
-                                "skip-back",
-                                "移出当前分组",
-                                ttml_editor::Action::Outdent,
-                            ),
-                            (
-                                "ttml-ruby",
-                                "whole-word",
-                                "为所选句或词添加注音，然后选择新增的注音容器编辑",
-                                ttml_editor::Action::Ruby,
-                            ),
-                            (
-                                "ttml-unruby",
-                                "trash-2",
-                                "移除注音，保留原字",
-                                ttml_editor::Action::RemoveRuby,
-                            ),
-                        ]
-                        .into_iter()
-                        .filter(|(id, _, _, _)| match *id {
-                            "ttml-ungroup" => group,
-                            "ttml-unruby" => ruby,
-                            "ttml-ruby" => !ruby && !group,
-                            _ => true,
-                        })
-                        .map(|(id, icon, title, action)| {
-                            ui::icon_button(id, icon, title).on_click(cx.listener(
-                                move |this, _, window, cx| {
-                                    this.lyric_structure_action(action, window, cx)
-                                },
-                            ))
-                        }),
-                    )
+                    .items_center()
+                    .gap(px(8.))
+                    .pr(px(10.))
+                    .child(label("结构操作"))
+                    .child(div().flex_1())
                     .child(
-                        ui::icon_button("ttml-apply", "check", "应用字段修改").on_click(
-                            cx.listener(|this, _, window, cx| {
+                        ui::button("ttml-apply", "应用字段修改")
+                            .child(ui::icon("check", 14., ui::tokens::text_secondary()))
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 this.flush_lyric_structure(window, cx);
-                            }),
-                        ),
+                            })),
                     ),
             )
             .child(
-                div().flex().flex_wrap().gap_2().children(
+                div().flex().child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(2.))
+                        .p(px(2.))
+                        .rounded(px(10.))
+                        .bg(ui::tokens::subtle())
+                        .children(
+                            [
+                                (
+                                    "ttml-wrap",
+                                    "folder-open",
+                                    "创建分组",
+                                    ttml_editor::Action::Wrap,
+                                ),
+                                (
+                                    "ttml-ungroup",
+                                    "minus",
+                                    "解除分组",
+                                    ttml_editor::Action::Ungroup,
+                                ),
+                                (
+                                    "ttml-prev",
+                                    "arrow-up",
+                                    "同级上移",
+                                    ttml_editor::Action::Previous,
+                                ),
+                                (
+                                    "ttml-next",
+                                    "arrow-down",
+                                    "同级下移",
+                                    ttml_editor::Action::Next,
+                                ),
+                                (
+                                    "ttml-indent",
+                                    "skip-forward",
+                                    "移入前一个分组",
+                                    ttml_editor::Action::Indent,
+                                ),
+                                (
+                                    "ttml-outdent",
+                                    "skip-back",
+                                    "移出当前分组",
+                                    ttml_editor::Action::Outdent,
+                                ),
+                                (
+                                    "ttml-ruby",
+                                    "whole-word",
+                                    "为所选句或词添加注音，然后选择新增的注音容器编辑",
+                                    ttml_editor::Action::Ruby,
+                                ),
+                                (
+                                    "ttml-unruby",
+                                    "trash-2",
+                                    "移除注音，保留原字",
+                                    ttml_editor::Action::RemoveRuby,
+                                ),
+                            ]
+                            .into_iter()
+                            .filter(|(id, _, _, _)| match *id {
+                                "ttml-ungroup" => group,
+                                "ttml-unruby" => ruby,
+                                "ttml-ruby" => !ruby && !group,
+                                _ => true,
+                            })
+                            .map(|(id, icon, title, action)| {
+                                ui::icon_button(id, icon, title).on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        this.lyric_structure_action(action, window, cx)
+                                    },
+                                ))
+                            }),
+                        ),
+                ),
+            )
+            .child(
+                div().flex().flex_wrap().gap(px(12.)).children(
                     (0..9)
                         .filter(|i| {
                             if ruby {
@@ -319,13 +388,20 @@ impl MusicDesk {
                         })
                         .map(|i| {
                             div()
-                                .min_w(px(175.))
-                                .flex_1()
+                                .flex_basis(px(200.))
+                                .min_w(px(180.))
+                                .max_w(px(240.))
+                                .flex_grow()
                                 .flex()
                                 .flex_col()
-                                .gap_1()
+                                .gap(px(4.))
                                 .child(label(ttml_editor::LABELS[i]))
-                                .child(TextInput::new(&self.lyric_structure_inputs[i]))
+                                .child(
+                                    ui::field(
+                                        TextInput::new(&self.lyric_structure_inputs[i]).w_full(),
+                                    )
+                                    .w_full(),
+                                )
                         }),
                 ),
             )
@@ -418,60 +494,68 @@ impl MusicDesk {
             .id("calibration-view")
             .size_full()
             .overflow_y_scroll()
-            .p_4()
+            .px(px(20.))
+            .py(px(16.))
             .flex()
             .flex_col()
-            .gap_3()
+            .gap(px(10.))
             .child(label(
                 "听到鼓点后，按空格、G 或点击跟拍。先听 4 拍，再连续跟拍 16 次。",
             ))
-            .child(label(
-                "测量按键相对音频采样时钟的延迟；不会自动改动歌词时间。",
-            ))
-            .child(label("鼓点速度"))
+            .child(calibration_section("鼓点速度"))
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .children([90, 120, 150].into_iter().map(|bpm| {
-                        ui::segment(
-                            ("calibration-bpm", bpm as u32),
-                            format!("{bpm} BPM"),
-                            c.bpm == bpm as u32,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if this.lyric_calibration.audio.is_none() {
-                                this.lyric_calibration.bpm = bpm as u32;
-                                this.lyric_calibration.offsets.clear();
-                                this.lyric_calibration.result = None;
-                                cx.notify();
-                            }
-                        }))
-                    })),
-            )
-            .child(label("以哪个按键时刻计算延迟"))
-            .child(
-                div().flex().flex_wrap().gap_2().children(
-                    [
-                        calibration::Judge::Down,
-                        calibration::Judge::Up,
-                        calibration::Judge::Midpoint,
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, judge)| {
-                        ui::segment(("calibration-judge", i), judge.label(), c.judge == judge)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if this.lyric_calibration.audio.is_none() {
-                                    this.lyric_calibration.judge = judge;
-                                    this.lyric_calibration.offsets.clear();
-                                    this.lyric_calibration.result = None;
-                                    cx.notify();
-                                }
-                            }))
-                    }),
-                ),
+                    .child(
+                        ui::control_track().children([90, 120, 150].into_iter().map(|bpm| {
+                            ui::track_segment(
+                                ("calibration-bpm", bpm as u32),
+                                format!("{bpm} BPM"),
+                                c.bpm == bpm as u32,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    if this.lyric_calibration.audio.is_none() {
+                                        this.lyric_calibration.bpm = bpm as u32;
+                                        this.lyric_calibration.offsets.clear();
+                                        this.lyric_calibration.result = None;
+                                        cx.notify();
+                                    }
+                                },
+                            ))
+                        })),
+                    )
+                    .child(calibration_section("以哪个按键时刻计算延迟"))
+                    .child(
+                        div().flex().child(
+                            ui::control_track().children(
+                                [
+                                    calibration::Judge::Down,
+                                    calibration::Judge::Up,
+                                    calibration::Judge::Midpoint,
+                                ]
+                                .into_iter()
+                                .enumerate()
+                                .map(|(i, judge)| {
+                                    ui::track_segment(
+                                        ("calibration-judge", i),
+                                        judge.label(),
+                                        c.judge == judge,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            if this.lyric_calibration.audio.is_none() {
+                                                this.lyric_calibration.judge = judge;
+                                                this.lyric_calibration.offsets.clear();
+                                                this.lyric_calibration.result = None;
+                                                cx.notify();
+                                            }
+                                        },
+                                    ))
+                                }),
+                            ),
+                        ),
+                    ),
             )
             .child(div().flex().gap_2().children((0..4).map(|i| {
                 div().h(px(12.)).flex_1().rounded(px(6.)).bg(
@@ -565,60 +649,33 @@ impl MusicDesk {
         self.lyric_calibration_open = false;
         cx.notify();
     }
-    pub(crate) fn render_calibration_dialog(&self, cx: &mut Context<Self>) -> Div {
-        div()
-            .absolute()
-            .inset_0()
-            .bg(rgba(0x00000066))
-            .p_4()
-            .flex()
-            .items_center()
-            .justify_center()
-            .occlude()
-            .child(
-                div()
-                    .relative()
-                    .children(ui::layout_probe("calibration-dialog"))
-                    .size_full()
-                    .max_w(px(600.))
-                    .max_h(px(520.))
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .rounded(px(14.))
-                    .bg(theme_color(0xffffff, 0x222326))
-                    .border_1()
-                    .border_color(crate::workspace::line())
-                    .shadow_lg()
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .px_4()
-                            .py_3()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("校准打轴按键延迟"),
+    pub(crate) fn render_calibration_dialog(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        ui::modal_scrim("calibration-overlay").child(ui::dialog_entrance(
+            "calibration-entrance",
+            ui::dialog_panel()
+                .relative()
+                .children(ui::layout_probe("calibration-dialog"))
+                .w_full()
+                .max_w(px(600.))
+                .max_h(px(560.))
+                .child(ui::dialog_header(
+                    "校准打轴按键延迟",
+                    Some("按音频采样时钟测量按键延迟，不会改动歌词时间".into()),
+                    Some(
+                        ui::icon_button("close-calibration", "x", "关闭校准 · Esc")
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.close_lyric_calibration(cx)),
                             )
-                            .child(
-                                ui::icon_button("close-calibration", "x", "关闭校准 · Esc")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.close_lyric_calibration(cx)
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_hidden()
-                            .child(self.render_lyric_calibration(cx)),
+                            .into_any_element(),
                     ),
-            )
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .child(self.render_lyric_calibration(cx)),
+                ),
+        ))
     }
 }

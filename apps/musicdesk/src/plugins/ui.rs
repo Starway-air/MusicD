@@ -139,16 +139,28 @@ impl MusicDesk {
             .gap_3()
             .child(ui::group(Some("导入来源"), vec![
                 div()
-                    .p_3()
+                    .px(px(16.))
+                    .py(px(14.))
                     .flex()
                     .flex_col()
-                    .gap_2()
+                    .gap(px(10.))
                     .child(crate::workspace::label("支持 LX .js、Lyrico ZIP 和订阅目录；导入即运行来源代码"))
-                    .child(TextInput::new(&self.plugin_input).h(px(88.)))
+                    .child(
+                        div()
+                            .w_full()
+                            .rounded(px(ui::metrics::RADIUS_CONTROL))
+                            .border_1()
+                            .border_color(ui::tokens::border_soft())
+                            .bg(ui::tokens::subtle())
+                            .px(px(10.))
+                            .py(px(8.))
+                            .child(TextInput::new(&self.plugin_input).h(px(64.))),
+                    )
                     .child(div()
                         .flex()
                         .flex_wrap()
-                        .gap_2()
+                        .items_center()
+                        .gap(px(8.))
                         .child(ui::button("plugin-import-url", if self.plugin_busy { "处理中…" } else { "导入 / 订阅" })
                             .when(!self.plugin_busy, |d| d.on_click(cx.listener(|this, _, _, cx| {
                                 this.plugin_import(this.plugin_input.read(cx).value().to_string(), cx);

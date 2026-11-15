@@ -30,7 +30,7 @@ impl Render for MusicDesk {
             Page::Search => self
                 .render_search(cx, muted, ink, accent)
                 .into_any_element(),
-            Page::Queue => self.render_queue(cx, muted, ink).into_any_element(),
+            Page::Queue => self.render_queue(cx).into_any_element(),
             Page::Library => self.render_library(cx, muted, ink).into_any_element(),
             Page::Workbench => self.render_workbench(cx).into_any_element(),
             Page::Settings => self.render_preferences(cx).into_any_element(),
@@ -47,7 +47,7 @@ impl Render for MusicDesk {
             .text_size(px(13.))
             // Paint the glass tint once. The sidebar itself has no extra background.
             .bg(if self.settings.glass_sidebar {
-                theme_rgba(0xf0f1f3c8, 0x202226b8)
+                theme_rgba(0xf6f7f9fa, 0x202226d8)
             } else {
                 theme_rgba(0xedeef0ff, 0x252629ff)
             })
@@ -192,7 +192,7 @@ impl Render for MusicDesk {
                     .h_full()
                     .flex()
                     .flex_col()
-                    .bg(theme_color(0xffffff, 0x1c1c1e))
+                    .bg(ui::tokens::canvas())
                     .child(self.page_header(cx))
                     .child(
                         div()
@@ -348,20 +348,20 @@ impl MusicDesk {
             .when(!self.settings.sidebar_open, |d| {
                 d.child(self.header_navigation(cx))
             })
-            .when(self.page != Page::Settings, |d| {
-                d.child(
-                    div()
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(match self.page {
-                            Page::Search => "音乐搜索",
-                            Page::Queue => "下载队列",
-                            Page::Library => "本地曲库",
-                            Page::Workbench => "工作台",
-                            Page::Settings => "设置",
-                        }),
-                )
-            })
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .line_height(px(20.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(ui::tokens::text_secondary())
+                    .child(match self.page {
+                        Page::Search => "音乐搜索",
+                        Page::Queue => "下载队列",
+                        Page::Library => "本地曲库",
+                        Page::Workbench => "工作台",
+                        Page::Settings => "设置",
+                    }),
+            )
             .when(
                 self.page == Page::Settings && !self.settings.sidebar_open,
                 |d| {
