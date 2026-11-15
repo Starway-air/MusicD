@@ -1333,6 +1333,31 @@ impl MusicDesk {
 }
 
 impl MusicDesk {
+    /// Updates the raw source after an in-place document edit without reparsing:
+    /// the edited `lyric_document` stays authoritative and keeps its line ids.
+    pub(crate) fn replace_lyric_source_keeping_document(
+        &mut self,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let previous = self.lyrics_input.read(cx).value().to_string();
+        if previous == text {
+            return;
+        }
+        *self.scrollers.lyric_layout.borrow_mut() = None;
+        let anchor =
+            self.lyric_document
+                .lines
+                .get(self.lyric_line)
+                .map(|line| edit_journal::LineAnchor {
+                    time_ms: line.time_ms,
+                    text: line.text.clone(),
+                });
+        self.lyric_journal.record(&previous, &text, anchor);
+        self.lyrics_input
+            .update(cx, |state, cx| state.set_value(text, window, cx));
+    }
     pub(crate) fn replace_lyric_source(
         &mut self,
         text: String,

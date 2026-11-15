@@ -7,7 +7,9 @@ impl MusicDesk {
     pub(crate) fn sync_lyric_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // TTML is the working format so changing a sentence cannot discard word/secondary tracks.
         let text = self.lyric_document.render(lyrics::Output::Ttml);
-        self.replace_lyric_source(text, window, cx);
+        // The document was just edited in place; reparsing would throw away the
+        // stable line ids the edit is anchored to, so only the source text changes.
+        self.replace_lyric_source_keeping_document(text, window, cx);
         self.status = match self.lyric_document.validate() {
             Ok(()) => "歌词草稿已更新".into(),
             Err(e) => format!("请修正时间轴：{e}"),
