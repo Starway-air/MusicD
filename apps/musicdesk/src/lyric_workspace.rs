@@ -131,7 +131,9 @@ impl MusicDesk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let index = self.lyric_document.clamp_word(self.lyric_line, index);
         self.lyric_word = index;
+        self.lyric_word_line = self.lyric_document.line_id(self.lyric_line);
         if let Some(w) = self
             .lyric_document
             .lines

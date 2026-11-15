@@ -214,6 +214,7 @@ struct MusicDesk {
     _input_subscriptions: Vec<Subscription>,
     lyric_document: lyrics::Document,
     lyric_line_id: Option<lyrics::LineId>,
+    lyric_word_line: Option<lyrics::LineId>,
     lyric_line: usize,
     lyric_text: Entity<InputState>,
     lyric_time: Entity<InputState>,
@@ -777,6 +778,7 @@ fn main() {
                             _input_subscriptions: Vec::new(),
                             lyric_document: Default::default(),
                             lyric_line_id: None,
+                            lyric_word_line: None,
                             lyric_line: 0,
                             lyric_text: cx
                                 .new(|cx| InputState::new(window, cx).placeholder("当前句歌词")),

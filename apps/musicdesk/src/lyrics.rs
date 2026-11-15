@@ -156,6 +156,16 @@ impl Document {
         self.lines.iter().position(|line| line.id == id)
     }
 
+    /// Number of timed words on one line (0 when the line has none).
+    pub fn word_count(&self, line: usize) -> usize {
+        self.lines.get(line).map_or(0, |line| line.words.len())
+    }
+
+    /// Keeps a word cursor inside one line after the text changed.
+    pub fn clamp_word(&self, line: usize, word: usize) -> usize {
+        let count = self.word_count(line);
+        if count == 0 { 0 } else { word.min(count - 1) }
+    }
     /// Carries ids of lines that kept their timestamp and text across a reparse.
     pub fn carry_ids_from(&mut self, previous: &Document) {
         let available: Vec<(LineId, Option<u64>, &str)> = previous
@@ -1391,6 +1401,15 @@ mod workbench_regressions {
             spl.lines[0].words
         );
     }
+    #[test]
+    fn word_cursors_are_clamped_to_the_current_line() {
+        let document = Document::parse("[1000,3000](1000,1000,0)风(2000,1000,0)穿");
+        assert_eq!(document.word_count(0), 2);
+        assert_eq!(document.clamp_word(0, 5), 1);
+        assert_eq!(document.clamp_word(0, 1), 1);
+        assert_eq!(document.clamp_word(9, 3), 0, "a missing line has no words");
+    }
+
     #[test]
     fn parsed_lines_get_unique_ids_and_can_be_looked_up() {
         let document = Document::parse("[00:01.000]第一句\n[00:02.000]第二句");

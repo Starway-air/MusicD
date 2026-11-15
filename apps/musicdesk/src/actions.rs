@@ -1227,6 +1227,13 @@ impl MusicDesk {
         };
         self.lyric_line = index;
         self.lyric_line_id = Some(line.id);
+        self.lyric_word = self
+            .lyric_document
+            .clamp_word(self.lyric_line, self.lyric_word);
+        if self.lyric_word_line.is_some_and(|id| id != line.id) {
+            self.lyric_word = 0;
+        }
+        self.lyric_word_line = Some(line.id);
         for (input, value) in [
             (
                 &self.lyric_end,
@@ -1278,6 +1285,10 @@ impl MusicDesk {
                     .min(self.lyric_document.lines.len().saturating_sub(1))
             });
         self.lyric_line_id = self.lyric_document.line_id(self.lyric_line);
+        self.lyric_word = self
+            .lyric_document
+            .clamp_word(self.lyric_line, self.lyric_word);
+        self.lyric_word_line = self.lyric_line_id;
         self.lyrics_input
             .update(cx, |s, cx| s.set_value(text, window, cx));
     }
@@ -1297,17 +1308,21 @@ impl MusicDesk {
             return;
         }
         *self.scrollers.lyric_layout.borrow_mut() = None;
+        let previous_document = std::mem::take(&mut self.lyric_document);
         self.lyric_document = lyrics::Document::parse(&text);
+        self.lyric_document.carry_ids_from(&previous_document);
         self.lyric_converted = false;
         self.lyric_capture_last = None;
         self.lyrics_input
             .update(cx, |s, cx| s.set_value(text, window, cx));
-        self.lyric_select_line(
-            self.lyric_line
-                .min(self.lyric_document.lines.len().saturating_sub(1)),
-            window,
-            cx,
-        );
+        let target_line = self
+            .lyric_line_id
+            .and_then(|id| self.lyric_document.line_index(id))
+            .unwrap_or_else(|| {
+                self.lyric_line
+                    .min(self.lyric_document.lines.len().saturating_sub(1))
+            });
+        self.lyric_select_line(target_line, window, cx);
         self.lyric_word_select(self.lyric_word, window, cx);
         if self.lyric_mode == lyrics::Mode::Structure {
             self.lyric_structure_select(self.lyric_structure_node, window, cx);
