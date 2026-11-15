@@ -94,11 +94,21 @@ fn grid_geometry(width: f32, height: f32) -> (usize, f32) {
 impl MusicDesk {
     pub(crate) fn library_indices(&self, cx: &App) -> Vec<usize> {
         let query = self.library_filter.read(cx).value().to_lowercase();
+        // The trigram index decides membership once it is ready for this query;
+        // until then (or for small libraries) fall back to the substring scan.
+        let indexed = self
+            .library_filter_paths
+            .as_ref()
+            .filter(|(text, _)| *text == query.trim())
+            .map(|(_, paths)| paths);
         let mut indices: Vec<_> = self
             .library_tracks
             .iter()
             .enumerate()
             .filter(|(_, t)| {
+                if let Some(paths) = indexed {
+                    return paths.contains(&t.path);
+                }
                 query.is_empty()
                     || format!(
                         "{} {} {} {}",
@@ -127,6 +137,42 @@ impl MusicDesk {
             });
         }
         indices
+    }
+    /// Keeps the FTS-backed filter set in sync with the filter input.
+    ///
+    /// Small libraries stay on the cheap in-memory substring scan; bigger ones
+    /// query the SQLite trigram index off the UI thread.
+    pub(crate) fn refresh_library_filter(&mut self, cx: &mut Context<Self>) {
+        let query = self.library_filter.read(cx).value().trim().to_lowercase();
+        if query.is_empty() || self.library_tracks.len() < 200 {
+            self.library_filter_paths = None;
+            return;
+        }
+        let Some(index) = self.library_index.clone() else {
+            self.library_filter_paths = None;
+            return;
+        };
+        let lookup = query.clone();
+        let task = cx.background_executor().spawn(async move {
+            let index = index.lock().ok()?;
+            index.search(&lookup, 5000).ok()
+        });
+        cx.spawn(async move |this, cx| {
+            let Some(rows) = task.await else {
+                return;
+            };
+            let paths: std::collections::HashSet<_> =
+                rows.into_iter().map(|row| row.path).collect();
+            let _ = this.update(cx, |this, cx| {
+                let current = this.library_filter.read(cx).value().trim().to_lowercase();
+                if current != query {
+                    return;
+                }
+                this.library_filter_paths = Some((query.clone(), paths));
+                cx.notify();
+            });
+        })
+        .detach();
     }
     pub(crate) fn select_all_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use gpui::Focusable;

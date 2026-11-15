@@ -180,6 +180,8 @@ struct MusicDesk {
     folder_dialog_open: bool,
     directory_watch: HashMap<std::path::PathBuf, watcher::DirectoryWatch>,
     library_scanner: Arc<std::sync::Mutex<watcher::Scanner>>,
+    library_index: Option<index::SharedIndex>,
+    library_filter_paths: Option<(String, std::collections::HashSet<std::path::PathBuf>)>,
     matching_busy: bool,
     match_done: usize,
     match_total: usize,
@@ -590,6 +592,9 @@ fn main() {
                     let album_input = cx.new(|cx| InputState::new(window, cx).placeholder("专辑"));
                     let lyrics_input =
                         cx.new(|cx| InputState::new(window, cx).multi_line().placeholder("歌词"));
+                    let library_index: Option<index::SharedIndex> =
+                        index::LibraryIndex::open_default()
+                            .map(|index| Arc::new(std::sync::Mutex::new(index)));
                     let view = cx.new(|cx| {
                         let settings = settings::load_settings();
                         let dark_mode = settings.appearance.is_dark(matches!(
@@ -737,12 +742,15 @@ fn main() {
                             library_busy: false,
                             folder_dialog_open: false,
                             directory_watch: Default::default(),
-                            library_scanner: Arc::new(std::sync::Mutex::new(
-                                watcher::Scanner::new(
-                                    index::LibraryIndex::open_default()
-                                        .map(|index| Arc::new(std::sync::Mutex::new(index))),
-                                ),
-                            )),
+                            library_scanner: {
+                                let shared = index::LibraryIndex::open_default()
+                                    .map(|index| Arc::new(std::sync::Mutex::new(index)));
+                                Arc::new(std::sync::Mutex::new(watcher::Scanner::new(
+                                    shared.clone(),
+                                )))
+                            },
+                            library_index: library_index.clone(),
+                            library_filter_paths: None,
                             matching_busy: false,
                             match_done: 0,
                             match_total: 0,
@@ -863,7 +871,12 @@ fn main() {
                             });
                         let filter_subscription = cx.subscribe(
                             &this.library_filter,
-                            |_, _, _: &gpui_component::input::InputEvent, cx| cx.notify(),
+                            |this, _, event: &gpui_component::input::InputEvent, cx| {
+                                if matches!(event, gpui_component::input::InputEvent::Change) {
+                                    this.refresh_library_filter(cx);
+                                }
+                                cx.notify();
+                            },
                         );
                         this._input_subscriptions = vec![query_subscription, filter_subscription];
                         for input in [

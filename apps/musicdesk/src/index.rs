@@ -12,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 /// Metadata snapshot stored for a file whose size and mtime still match.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -109,8 +109,24 @@ impl LibraryIndex {
                 metadata TEXT NOT NULL,
                 duration INTEGER NOT NULL,
                 writable INTEGER NOT NULL
+            );
+            -- Trigram indexing keeps CJK subtitles searchable, unlike the
+            -- default tokenizer which treats a whole CJK run as one token.
+            CREATE VIRTUAL TABLE IF NOT EXISTS tracks_fts USING fts5(
+                path UNINDEXED,
+                title,
+                artist,
+                album,
+                tokenize = 'trigram'
             );",
         )?;
+        if version == 1 {
+            self.connection.execute_batch(
+                "INSERT INTO tracks_fts (path, title, artist, album)
+                 SELECT path, '', '', '' FROM tracks
+                 WHERE path NOT IN (SELECT path FROM tracks_fts);",
+            )?;
+        }
         self.connection
             .pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(())
@@ -162,6 +178,26 @@ impl LibraryIndex {
                 i64::from(track.writable),
             ],
         )?;
+        self.sync_fts(path)?;
+        Ok(())
+    }
+
+    /// Mirrors one track into the trigram index after each upsert.
+    fn sync_fts(&self, path: &Path) -> Result<()> {
+        let path_key = path.to_string_lossy();
+        self.connection.execute(
+            "DELETE FROM tracks_fts WHERE path = ?1",
+            params![path_key.as_ref()],
+        )?;
+        self.connection.execute(
+            "INSERT INTO tracks_fts (path, title, artist, album)
+             SELECT path,
+                    json_extract(metadata, '$.title'),
+                    json_extract(metadata, '$.artist'),
+                    json_extract(metadata, '$.album')
+             FROM tracks WHERE path = ?1",
+            params![path_key.as_ref()],
+        )?;
         Ok(())
     }
 
@@ -179,9 +215,14 @@ impl LibraryIndex {
         drop(rows);
         drop(statement);
         for path in &stale {
+            let path_key = path.to_string_lossy();
             self.connection.execute(
                 "DELETE FROM tracks WHERE path = ?1",
-                params![path.to_string_lossy().as_ref()],
+                params![path_key.as_ref()],
+            )?;
+            self.connection.execute(
+                "DELETE FROM tracks_fts WHERE path = ?1",
+                params![path_key.as_ref()],
             )?;
         }
         Ok(stale.len())
@@ -195,6 +236,148 @@ impl LibraryIndex {
     }
 }
 
+/// One row returned by a paged or searched query.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct IndexedTrack {
+    pub path: std::path::PathBuf,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub duration_seconds: u64,
+}
+
+impl LibraryIndex {
+    /// One page of tracks ordered by title (then path), for list virtualization.
+    ///
+    /// The library page still renders the in-memory view; this API is the piece
+    /// the paged view will consume next.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn page(&self, offset: usize, limit: usize) -> Result<Vec<IndexedTrack>> {
+        let mut statement = self.connection.prepare(
+            "SELECT path,
+                    json_extract(metadata, '$.title'),
+                    json_extract(metadata, '$.artist'),
+                    json_extract(metadata, '$.album'),
+                    duration
+             FROM tracks
+             ORDER BY lower(json_extract(metadata, '$.title')), path
+             LIMIT ?1 OFFSET ?2",
+        )?;
+        let rows = statement.query_map(params![limit.max(1) as i64, offset as i64], |row| {
+            Ok(IndexedTrack {
+                path: PathBuf::from(row.get::<_, String>(0)?),
+                title: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                artist: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                album: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                duration_seconds: row.get::<_, i64>(4).unwrap_or(0).max(0) as u64,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Full-text search over title/artist/album, newest-first by path.
+    ///
+    /// Queries shorter than three characters cannot use the trigram index and
+    /// fall back to a LIKE scan.
+    pub(crate) fn search(&self, query: &str, limit: usize) -> Result<Vec<IndexedTrack>> {
+        let query = query.trim();
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+        let limit = limit.clamp(1, 5000) as i64;
+        if query.chars().count() >= 3 {
+            let mut statement = self.connection.prepare(
+                "SELECT t.path,
+                        json_extract(t.metadata, '$.title'),
+                        json_extract(t.metadata, '$.artist'),
+                        json_extract(t.metadata, '$.album'),
+                        t.duration
+                 FROM tracks_fts f
+                 JOIN tracks t ON t.path = f.path
+                 WHERE tracks_fts MATCH ?1
+                 ORDER BY lower(json_extract(t.metadata, '$.title')), t.path
+                 LIMIT ?2",
+            )?;
+            let pattern = format!("\"{}\"", query.replace('"', "\"\""));
+            let rows = statement.query_map(params![pattern, limit], |row| {
+                Ok(IndexedTrack {
+                    path: PathBuf::from(row.get::<_, String>(0)?),
+                    title: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                    artist: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    album: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                    duration_seconds: row.get::<_, i64>(4).unwrap_or(0).max(0) as u64,
+                })
+            })?;
+            let mut matches = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+            // Filenames are not part of the trigram index, so file-name hits are
+            // merged in with a LIKE pass to keep the old filter semantics.
+            let like = format!("%{}%", query.to_lowercase());
+            let mut statement = self.connection.prepare(
+                "SELECT path,
+                        json_extract(metadata, '$.title'),
+                        json_extract(metadata, '$.artist'),
+                        json_extract(metadata, '$.album'),
+                        duration
+                 FROM tracks
+                 WHERE lower(path) LIKE ?1
+                 ORDER BY lower(json_extract(metadata, '$.title')), path
+                 LIMIT ?2",
+            )?;
+            let rows = statement.query_map(params![like, limit], |row| {
+                Ok(IndexedTrack {
+                    path: PathBuf::from(row.get::<_, String>(0)?),
+                    title: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                    artist: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    album: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                    duration_seconds: row.get::<_, i64>(4).unwrap_or(0).max(0) as u64,
+                })
+            })?;
+            for row in rows.collect::<rusqlite::Result<Vec<_>>>()? {
+                if !matches.iter().any(|item| item.path == row.path) {
+                    matches.push(row);
+                }
+            }
+            return Ok(matches);
+        }
+        let like = format!(
+            "%{}%",
+            query
+                .replace('\\', "\\\\")
+                .replace('%', "\\%")
+                .replace('_', "\\_")
+        );
+        let mut statement = self.connection.prepare(
+            "SELECT path,
+                    json_extract(metadata, '$.title'),
+                    json_extract(metadata, '$.artist'),
+                    json_extract(metadata, '$.album'),
+                    duration
+             FROM tracks
+             WHERE path LIKE ?1 ESCAPE '\\'
+                OR json_extract(metadata, '$.title') LIKE ?1 ESCAPE '\\'
+                OR json_extract(metadata, '$.artist') LIKE ?1 ESCAPE '\\'
+             ORDER BY lower(json_extract(metadata, '$.title')), path
+             LIMIT ?2",
+        )?;
+        let rows = statement.query_map(params![like, limit], |row| {
+            Ok(IndexedTrack {
+                path: PathBuf::from(row.get::<_, String>(0)?),
+                title: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                artist: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                album: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                duration_seconds: row.get::<_, i64>(4).unwrap_or(0).max(0) as u64,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fts_count(&self) -> i64 {
+        self.connection
+            .query_row("SELECT COUNT(*) FROM tracks_fts", [], |row| row.get(0))
+            .unwrap_or(0)
+    }
+}
 /// Index handle shared between the scanner and the UI thread.
 pub(crate) type SharedIndex = std::sync::Arc<std::sync::Mutex<LibraryIndex>>;
 
@@ -274,6 +457,76 @@ mod tests {
         }
     }
 
+    #[test]
+    fn pages_follow_title_order_without_overlap() {
+        let db = temp_db().with_extension("sqlite");
+        let index = LibraryIndex::open(&db).unwrap();
+        for (order, name) in ["Delta", "Alpha", "Charlie", "Bravo", "Echo"]
+            .iter()
+            .enumerate()
+        {
+            let path = PathBuf::from(format!("{name}.mp3"));
+            index
+                .store(&path, 10, order as u128, &track(&path, name))
+                .unwrap();
+        }
+        let first = index.page(0, 2).unwrap();
+        let second = index.page(2, 2).unwrap();
+        let third = index.page(4, 2).unwrap();
+        assert_eq!(
+            first.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(),
+            ["Alpha", "Bravo"]
+        );
+        assert_eq!(
+            second.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(),
+            ["Charlie", "Delta"]
+        );
+        assert_eq!(
+            third.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(),
+            ["Echo"]
+        );
+        std::fs::remove_file(db).ok();
+    }
+
+    #[test]
+    fn trigram_search_matches_cjk_substrings_and_short_queries_fall_back() {
+        let db = temp_db().with_extension("sqlite");
+        let index = LibraryIndex::open(&db).unwrap();
+        for (order, name) in ["夜航·测试曲目 000", "夜航·测试曲目 001", "另一首歌"]
+            .into_iter()
+            .enumerate()
+        {
+            let path = PathBuf::from(format!("track-{order}.mp3"));
+            index
+                .store(&path, 10, order as u128, &track(&path, name))
+                .unwrap();
+        }
+        let matches = index.search("测试曲目", 10).unwrap();
+        assert_eq!(matches.len(), 2, "trigram should match the CJK substring");
+        let short = index.search("夜航", 10).unwrap();
+        assert_eq!(short.len(), 2, "two-character queries fall back to LIKE");
+        assert!(index.search("不存在的歌", 10).unwrap().is_empty());
+        let by_file = index.search("track-0", 10).unwrap();
+        assert_eq!(by_file.len(), 1, "file-name hits stay searchable");
+        std::fs::remove_file(db).ok();
+    }
+
+    #[test]
+    fn updating_or_pruning_a_track_keeps_the_search_index_in_sync() {
+        let db = temp_db().with_extension("sqlite");
+        let index = LibraryIndex::open(&db).unwrap();
+        let path = Path::new("a.mp3");
+        index.store(path, 10, 1, &track(path, "旧标题")).unwrap();
+        assert_eq!(index.fts_count(), 1);
+        index.store(path, 20, 2, &track(path, "新标题")).unwrap();
+        assert_eq!(index.fts_count(), 1, "an update replaces its FTS row");
+        assert!(index.search("旧标题", 10).unwrap().is_empty());
+        assert_eq!(index.search("新标题", 10).unwrap().len(), 1);
+        index.prune(&HashSet::new()).unwrap();
+        assert_eq!(index.fts_count(), 0, "pruning drops the FTS row too");
+        assert_eq!(index.row_count(), 0);
+        std::fs::remove_file(db).ok();
+    }
     #[test]
     fn unchanged_files_are_restored_and_changed_files_are_not() {
         let db = temp_db().with_extension("sqlite");

@@ -27,6 +27,7 @@
 - 2026-11-16 匹配体验：①自动匹配改为“按来源分批（每批 4 个）+ 高置信度（≥0.95）提前结束”，提前结束时丢弃剩余来源请求；②匹配中的进度提示改为底部“自动匹配”按钮位置的加载动画（三个脉冲点）+ 计数 + 停止；③结束后弹出“匹配完成”弹窗列出成功/失败/总数与前 50 条失败原因；④候选排序过滤掉没有标题的占位行，封面搜索不再列出没有封面地址的结果，自动匹配取不到封面时明确报“该来源没有可用封面”，不再静默留空。
 - 2026-11-16 偶发失败根因：`cancelled_segmented_download_cleans_partial_file` / `verify_ranges` 的断言在数下载目录里的“文件个数”，而下载目录位于 `%TEMP%` 下，外部进程（杀软实时扫描/索引器一类）会在同一目录短暂创建 0 字节的 `CANCEL-ARTIST.MP3.PART.tmp`（大小写与我们的 `cancel-artist.mp3.part` 不同，几毫秒后自行消失），于是被误判为残留/多出文件。实测捕获：`is_dir=false len=0 created=+300ms`，且断言后立即枚举该目录已为空。修复：断言改为只校验真正的契约——`*.part` 必须为空、成功时目标文件存在、取消时不得留下完成文件；生产代码的临时文件清理改为 `remove_partial`（NotFound 直接返回，其余瞬时错误最多重试 5 次、20ms 起递增），避免外部句柄未关闭时一次删除失败就永久残留。验证：`--test-threads=16` 连跑 150 次全量测试 **0 失败**（修复前约每 60 次出现 1–2 次）。
 - 真实设备交互验收（2026-11-16）：新增 `scripts/verify-ui-interaction.ps1` 与 debug 夹具 `overlay-stack`（三层：LibraryFolders/MatchPicker/MatchReport）。脚本用 `keybd_event` 连发三次 Escape，应用在 `dismiss_top_layer` 里追加 `esc-trace.jsonl`，实测顺序为 `match-picker → library-folders → none`；随后用 `mouse_event` 从 `sidebar-resize` 探针位置拖动 80 逻辑像素，`settings.json` 的 `sidebar_width` 由 240 变为 318 并持久化。结论：Escape 逐层关闭与侧栏拖拽在真实输入下有效（几何探针只能证明布局，这份脚本证明输入路径）。
+- 曲库索引分页与 FTS（2026-11-16，③a）：`library-index.sqlite` 增加 FTS5 `tracks_fts`（trigram 分词，中文子串可搜），写入/清理时同步维护；新增 `LibraryIndex::page(offset, limit)`（按标题排序，供分页视图）与 `search(query, limit)`（≥3 字符走 trigram，短查询回退 LIKE，文件名命中单独用 LIKE 合并以保持原筛选语义）。曲库筛选已接入：曲目数 ≥200 且索引可用时，输入变化后在后台线程查 FTS，结果作为筛选集合；小于 200 或查询未就绪时仍用内存子串扫描，避免抖动。7 个索引单测覆盖分页边界、CJK 子串、文件名命中、更新与清理后的索引同步。分页 API 尚未被列表渲染消费（下一段 ③b）。
 - 设计复盘见 [design-review.md](design-review.md)：列出会推翻的十项实现（巨型状态、布尔浮层、索引数组建模、列表装配重复、异步无作用域、歌词整串模型、曲库无索引、动作执行器、拖拽交互、验收方式）与 P0/P1/P2 路线。已落地其中最小一步：`layout.rs` 的 Escape 改由 `OverlayPresence` + `top_overlay()` 单一有序判定，并加单元测试；浮层状态本身仍是布尔字段，栈化留给 P0。
 - TTML 分组/注音工具（未提交）：结构树 48px → 40px，行内改节点图标 + `div/p/span` 类别徽标 + 声部/角色 + 居中文本 + 右对齐时间段（`开始 – 结束`），选中强调底色、悬停浅底色；操作按钮收进一条分段轨道，“应用字段修改”移到标题行右侧；字段面板改为最多三列、每个输入有边框字段壳，并显式绑定内容宽度，避免右侧字段被裁。注音行的第二行不再重复显示声部。
 - 流程编辑器（未提交）：步骤行 44px（拖动把手 + 序号方标 + 13px 动作名 + 上/下/移除），选中行强调底色与描边；拖动落点用强调色描边；“前插入/后插入”收成一行并可在窄窗口缩短；参数面板字段名改到输入框上方、输入带字段壳、“保存步骤参数”右对齐；`WorkbenchDragPreview` 改为圆角卡片 + 强调描边 + 计数图标。窄窗口隐藏上移/下移按钮（保留整行拖动），并恢复名称与并行度同排以满足步骤列表 ≥100px 的验收约束。
@@ -34,11 +35,11 @@
 
 ## 验证与产物
 
-已推送代码提交 `7707072` 已通过 `cargo fmt --all -- --check`、`cargo clippy -p musicdesk --all-targets --locked -- -D warnings`、`cargo test -p musicdesk --locked`（173 passed、0 failed、4 ignored）、Debug 与隔离 Release 构建、`git diff --check`。
+已推送代码提交 `7707072` 已通过 `cargo fmt --all -- --check`、`cargo clippy -p musicdesk --all-targets --locked -- -D warnings`、`cargo test -p musicdesk --locked`（176 passed、0 failed、4 ignored）、Debug 与隔离 Release 构建、`git diff --check`。
 
 本轮 UI 统一改动（未提交）已通过：
 
-- `cargo fmt --all -- --check`、`cargo clippy -p musicdesk --all-targets --locked -- -D warnings`、`cargo test -p musicdesk --locked`：173 passed、0 failed、4 ignored
+- `cargo fmt --all -- --check`、`cargo clippy -p musicdesk --all-targets --locked -- -D warnings`、`cargo test -p musicdesk --locked`：176 passed、0 failed、4 ignored
 - `cargo build -p musicdesk`
 - `scripts/verify-ui-layout.ps1`：`library`、`settings-sources`、`queue`、`workbench`、`lyrics-structure` 在 `820x560`/侧栏 240 通过；`library`、`library-grouped`、`settings-general`、`workbench-scroll`、`lyrics-wrapped`、`tags` 在 `1280x800`/侧栏 360 通过
 - 二级界面探针：`candidates`、`library-folders-dialog`、`workbench-editor`、`workbench-actions`、`workbench-action-review`、`workbench-flow-review`、`lyrics-calibration` 在 `820x560` 通过；`candidates`、`cover-candidates`、`workbench-editor`、`workbench-actions`、`tags`、`library-menu` 在 `1280x800`/侧栏 360 通过
