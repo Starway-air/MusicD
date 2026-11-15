@@ -398,7 +398,56 @@ impl crate::MusicDesk {
         );
         let count = display_rows.len();
         let scroll_y = -f32::from(ScrollHandleOffsetable::offset(&self.scrollers.workbench).y);
-        let sticky_group = sticky_workbench_group(&display_rows, scroll_y);
+        let sticky_overlay: Option<AnyElement> = sticky_workbench_group(&display_rows, scroll_y)
+            .map(|(key, title, group_count, offset_y)| {
+                let collapsed = self.workbench_collapsed_groups.contains(&key);
+                let toggle_key = key.clone();
+                div()
+                    .id("workbench-sticky-group")
+                    .children(ui::layout_probe("workbench-sticky-group"))
+                    .absolute()
+                    .top(px(offset_y))
+                    .left_0()
+                    .right_0()
+                    .h(px(WORKBENCH_GROUP_ROW_HEIGHT))
+                    .px(px(14.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .border_b_1()
+                    .border_color(crate::workspace::line())
+                    .bg(ui::tokens::subtle())
+                    .child(ui::icon(
+                        if collapsed {
+                            "chevron-right"
+                        } else {
+                            "arrow-down"
+                        },
+                        14.,
+                        ui::tokens::text_tertiary(),
+                    ))
+                    .child(ui::icon("folder", 15., theme_color(0x6886a8, 0xa5bfdc)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(title),
+                    )
+                    .child(label(format!("{} 项", group_count)))
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            if !this.workbench_collapsed_groups.remove(&toggle_key) {
+                                this.workbench_collapsed_groups.insert(toggle_key.clone());
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .into_any_element()
+            });
         let view = cx.entity().downgrade();
         let rows = uniform_list("workbench-assets", count, move |range, _, cx| {
             view.update(cx, |this, cx| {
@@ -781,54 +830,16 @@ impl crate::MusicDesk {
                                 div()
                                     .flex_1()
                                     .min_h_0()
-                                    .relative()
-                                    .children(ui::layout_probe("workbench-assets-viewport"))
-                                    .size_full()
                                     .overflow_hidden()
-                                    .child(rows)
-                                    .child(self.scrollers.workbench_motion.region(
-                                        crate::smooth_scroll::Target::Uniform(
-                                            self.scrollers.workbench.clone(),
-                                        ),
-                                    ))
-                                    .child(crate::smooth_scroll::vertical_bar(
+                                    .child(ui::list_viewport(
+                                        &self.scrollers.workbench_motion,
                                         &self.scrollers.workbench_bar,
                                         &self.scrollers.workbench,
-                                    ))
-                            .when_some(sticky_group, |d, (key, title, group_count, offset_y)| {
-                                let collapsed = self.workbench_collapsed_groups.contains(&key);
-                                let toggle_key = key.clone();
-                                d.child(
-                                    div()
-                                        .id("workbench-sticky-group")
-                                        .children(ui::layout_probe("workbench-sticky-group"))
-                                        .absolute()
-                                        .top(px(offset_y))
-                                        .left_0()
-                                        .right_0()
-                                        .h(px(WORKBENCH_GROUP_ROW_HEIGHT))
-                                        .px(px(14.))
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .border_b_1()
-                                        .border_color(crate::workspace::line())
-                                        .bg(theme_color(0xf7f8fa, 0x242528))
-                                        .child(ui::icon(if collapsed { "chevron-right" } else { "arrow-down" }, 14., crate::workspace::muted()))
-                                        .child(ui::icon("folder", 15., theme_color(0x6886a8, 0xa5bfdc)))
-                                        .child(div().flex_1().text_size(px(12.)).font_weight(FontWeight::MEDIUM).child(title))
-                                        .child(label(format!("{} 项", group_count)))
-                                        .cursor_pointer()
-                                        .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            if !this.workbench_collapsed_groups.remove(&toggle_key) {
-                                                this.workbench_collapsed_groups.insert(toggle_key.clone());
-                                            }
-                                            cx.notify();
-                                        })),
-                                )
-                            })
-                            ),
+                                        Some("workbench-assets-viewport"),
+                                        sticky_overlay,
+                                        rows.into_any_element(),
+                                    )),
+                            )
                     )
                     .child(
                         div()
@@ -888,18 +899,14 @@ impl crate::MusicDesk {
                                     .h(px(if self.compact_layout { 110. } else { 260. }))
                                     .flex_none()
                                     .min_h_0()
-                                    .relative()
                                     .overflow_hidden()
-                                    .children(ui::layout_probe("workbench-flow-list"))
-                                    .child(flow_rows)
-                                    .child(self.scrollers.workbench_flows_motion.region(
-                                        crate::smooth_scroll::Target::Uniform(
-                                            self.scrollers.workbench_flows.clone(),
-                                        ),
-                                    ))
-                                    .child(crate::smooth_scroll::vertical_bar(
+                                    .child(ui::list_viewport(
+                                        &self.scrollers.workbench_flows_motion,
                                         &self.scrollers.workbench_flows_bar,
                                         &self.scrollers.workbench_flows,
+                                        Some("workbench-flow-list"),
+                                        None,
+                                        flow_rows.into_any_element(),
                                     )),
                             )
                             .when_some(

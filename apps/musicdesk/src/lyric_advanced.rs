@@ -252,19 +252,14 @@ impl MusicDesk {
             .size_full()
             .min_w_0()
             .min_h_0()
-            .relative()
             .overflow_hidden()
-            .child(list)
-            .child(
-                self.scrollers
-                    .structure_motion
-                    .region(crate::smooth_scroll::Target::Uniform(
-                        self.scrollers.structure.clone(),
-                    )),
-            )
-            .child(crate::smooth_scroll::vertical_bar(
+            .child(ui::list_viewport(
+                &self.scrollers.structure_motion,
                 &self.scrollers.structure_bar,
                 &self.scrollers.structure,
+                None,
+                None,
+                list.into_any_element(),
             ))
             .into_any_element()
     }
