@@ -1,6 +1,8 @@
 //! Ordered modal stack. One source of truth for which layer is on top,
 //! which layer Escape dismisses and how overlays are stacked when drawn.
 
+use gpui::IntoElement;
+
 /// Modal layers, bottom to top. Order of the enum is the stacking order.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Overlay {
@@ -59,6 +61,11 @@ impl OverlayStack {
         let top = self.top()?;
         self.pop(top);
         Some(top)
+    }
+
+    /// Layers from bottom to top, for a single ordered render pass.
+    pub(crate) fn layers(&self) -> &[Overlay] {
+        &self.stack
     }
 
     #[cfg(test)]
@@ -197,6 +204,31 @@ impl crate::MusicDesk {
             }
             OverlayKind::SettingsPage => self.close_settings(cx),
         }
+    }
+}
+
+impl crate::MusicDesk {
+    /// One root-level pass draws the page-independent modals in stack order.
+    /// The workflow editor and action library stay inside the workbench page
+    /// because they read its local step/flow state.
+    pub(crate) fn render_overlays(&self, cx: &mut gpui::Context<Self>) -> Vec<gpui::AnyElement> {
+        let mut layers = Vec::new();
+        for overlay in self.overlays.layers() {
+            match overlay {
+                Overlay::LibraryFolders => layers.push(self.render_library_folders_dialog(cx)),
+                Overlay::MatchPicker => {
+                    layers.push(self.render_match_picker(cx).into_any_element())
+                }
+                Overlay::CoverViewer => {
+                    layers.push(self.render_cover_viewer(cx).into_any_element())
+                }
+                Overlay::Calibration => {
+                    layers.push(self.render_calibration_dialog(cx).into_any_element())
+                }
+                Overlay::WorkflowEditor | Overlay::ActionLibrary => {}
+            }
+        }
+        layers
     }
 }
 #[cfg(test)]

@@ -92,14 +92,6 @@ impl MusicDesk {
                         }),
                     ),
             )
-            .when(
-                self.overlay_open(crate::overlays::Overlay::CoverViewer),
-                |d| d.child(self.render_cover_viewer(cx)),
-            )
-            .when(
-                self.overlay_open(crate::overlays::Overlay::MatchPicker),
-                |d| d.child(self.render_match_picker(cx)),
-            )
     }
     pub(crate) fn open_match_picker(&mut self, scope: MatchScope, cx: &mut Context<Self>) {
         if self.matching_busy {
@@ -113,7 +105,7 @@ impl MusicDesk {
         self.find_candidates(cx);
         cx.notify();
     }
-    fn render_match_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_match_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
         ui::modal_scrim("match-dialog-overlay").child(ui::dialog_entrance(
             "match-dialog-entrance",
             ui::dialog_panel()
@@ -123,6 +115,7 @@ impl MusicDesk {
                 .max_w(px(720.))
                 .h(px(if self.compact_layout { 420. } else { 560. }))
                 .max_h(px(640.))
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| this.dismiss_top_layer(cx)))
                 .child(ui::dialog_header(
                     match self.match_scope {
                         MatchScope::Single(3) => "匹配并覆盖歌词",
@@ -889,7 +882,7 @@ impl MusicDesk {
 }
 
 impl MusicDesk {
-    fn render_cover_viewer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_cover_viewer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let side = (self.workspace_width - 80.)
             .min(self.workspace_height - 140.)
             .clamp(160., 700.);
@@ -902,6 +895,7 @@ impl MusicDesk {
                 .h_full()
                 .max_w(px(1000.))
                 .max_h(px(900.))
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| this.dismiss_top_layer(cx)))
                 .child(
                     div()
                         .flex_none()

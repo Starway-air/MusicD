@@ -661,6 +661,7 @@ impl MusicDesk {
                 .w_full()
                 .max_w(px(600.))
                 .max_h(px(560.))
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| this.dismiss_top_layer(cx)))
                 .child(ui::dialog_header(
                     "校准打轴按键延迟",
                     Some("按音频采样时钟测量按键延迟，不会改动歌词时间".into()),

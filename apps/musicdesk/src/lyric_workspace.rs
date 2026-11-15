@@ -1262,10 +1262,6 @@ impl MusicDesk {
                     .py_1()
                     .child(label(self.status.clone()).truncate()),
             )
-            .when(
-                self.overlay_open(crate::overlays::Overlay::Calibration),
-                |d| d.child(self.render_calibration_dialog(cx)),
-            )
             .when_some(self.lyric_output_intent, |d, intent| {
                 let buttons = div()
                     .flex()

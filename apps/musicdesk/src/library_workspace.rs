@@ -789,62 +789,6 @@ impl MusicDesk {
                 &self.scrollers.library_bar,
                 &self.scrollers.library,
             ));
-        let folder_dialog = self
-            .overlay_open(crate::overlays::Overlay::LibraryFolders)
-            .then(|| {
-                ui::modal_scrim("library-folders-dialog")
-                    .children(ui::layout_probe("library-folders-dialog"))
-                    .child(ui::dialog_entrance(
-                        "library-folders-entrance",
-                        ui::dialog_panel()
-                            .children(ui::layout_probe("library-folders-panel"))
-                            .w_full()
-                            .max_w(px(640.))
-                            .max_h(px(560.))
-                            .child(ui::dialog_header(
-                                "管理音乐文件夹",
-                                Some("每个文件夹可单独设定扫描与新文件匹配策略".into()),
-                                Some(
-                                    ui::icon_button("library-folders-close", "x", "关闭")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.close_overlay(
-                                                crate::overlays::Overlay::LibraryFolders,
-                                                cx,
-                                            );
-                                            cx.notify();
-                                        }))
-                                        .into_any_element(),
-                                ),
-                            ))
-                            .child(
-                                div()
-                                    .id("library-folders-scroll")
-                                    .flex_1()
-                                    .min_h_0()
-                                    .px(px(20.))
-                                    .py(px(16.))
-                                    .scrollable(ScrollbarAxis::Vertical)
-                                    .child(self.library_folder_preferences(cx)),
-                            )
-                            .child(ui::dialog_footer(
-                                Some(format!(
-                                    "{} 个音乐文件夹",
-                                    self.settings.library_folders.len()
-                                )),
-                                vec![
-                                    ui::button("library-folders-done", "完成")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.close_overlay(
-                                                crate::overlays::Overlay::LibraryFolders,
-                                                cx,
-                                            );
-                                            cx.notify();
-                                        }))
-                                        .into_any_element(),
-                                ],
-                            )),
-                    ))
-            });
         div()
             .size_full()
             .relative()
@@ -1033,7 +977,62 @@ impl MusicDesk {
                     }),
             )
             .child(self.library_footer(count, cx))
-            .when_some(folder_dialog, |d, dialog| d.child(dialog))
+    }
+    pub(crate) fn render_library_folders_dialog(&self, cx: &mut Context<Self>) -> AnyElement {
+        ui::modal_scrim("library-folders-dialog")
+            .children(ui::layout_probe("library-folders-dialog"))
+            .child(ui::dialog_entrance(
+                "library-folders-entrance",
+                ui::dialog_panel()
+                    .children(ui::layout_probe("library-folders-panel"))
+                    .w_full()
+                    .max_w(px(640.))
+                    .max_h(px(560.))
+                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                        this.dismiss_top_layer(cx);
+                    }))
+                    .child(ui::dialog_header(
+                        "管理音乐文件夹",
+                        Some("每个文件夹可单独设定扫描与新文件匹配策略".into()),
+                        Some(
+                            ui::icon_button("library-folders-close", "x", "关闭")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.close_overlay(
+                                        crate::overlays::Overlay::LibraryFolders,
+                                        cx,
+                                    );
+                                }))
+                                .into_any_element(),
+                        ),
+                    ))
+                    .child(
+                        div()
+                            .id("library-folders-scroll")
+                            .flex_1()
+                            .min_h_0()
+                            .px(px(20.))
+                            .py(px(16.))
+                            .scrollable(ScrollbarAxis::Vertical)
+                            .child(self.library_folder_preferences(cx)),
+                    )
+                    .child(ui::dialog_footer(
+                        Some(format!(
+                            "{} 个音乐文件夹",
+                            self.settings.library_folders.len()
+                        )),
+                        vec![
+                            ui::button("library-folders-done", "完成")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.close_overlay(
+                                        crate::overlays::Overlay::LibraryFolders,
+                                        cx,
+                                    );
+                                }))
+                                .into_any_element(),
+                        ],
+                    )),
+            ))
+            .into_any_element()
     }
     fn library_footer(&self, visible: usize, cx: &mut Context<Self>) -> Div {
         let count = self.selected_paths.len();

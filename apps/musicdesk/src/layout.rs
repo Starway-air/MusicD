@@ -176,6 +176,7 @@ impl Render for MusicDesk {
                 d.child(self.sidebar_resize_overlay(cx))
             })
             .children(self.render_library_menu(cx))
+            .children(self.render_overlays(cx))
             .children(self.toast.as_ref().and_then(|text| {
                 ui::toast(
                     text.clone().into(),
