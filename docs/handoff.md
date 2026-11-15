@@ -36,7 +36,7 @@
 
 截图来自隔离测试数据目录（`MUSICDESK_TEST_DATA_DIR` + `MUSICDESK_TEST_PAGE`），不访问真实音乐目录或在线来源。布局探针与截图都只能证明所渲染的几何和外观，不代替真实鼠标操作、真实用户目录或第三方服务验证。
 
-隔离 Windows Release 产物（本轮 UI 改动之后构建）：`target/release/musicdesk.exe`，40,730,624 bytes，SHA256 `A373B8F94B6656D747E460CAEC52B457336E583CE65360686F03DC250E094FE6`。此前记录的 `target/workbench-redesign-release/release/musicdesk.exe`（SHA256 `8EC0F7B5…0807`）早于本轮界面改动，只作为旧基线保留。产物位于 Git 忽略目录，不随仓库克隆或提交传递。Release 构建不含 debug fixture，因此截图与隔离数据验收都用 debug 构建；Release 只验证了构建成功与启动后空状态渲染。
+隔离 Windows Release 产物（本轮 UI 改动之后构建）：`target/release/musicdesk.exe`，40,734,720 bytes，SHA256 `2A5A1F914EF13DE984372BE3FEA0BD1124BA27C9B23ED83AD32464BFFCDA5A9B`。此前记录的 `target/workbench-redesign-release/release/musicdesk.exe`（SHA256 `8EC0F7B5…0807`）早于本轮界面改动，只作为旧基线保留。产物位于 Git 忽略目录，不随仓库克隆或提交传递。Release 构建不含 debug fixture，因此截图与隔离数据验收都用 debug 构建；Release 只验证了构建成功与启动后空状态渲染。
 
 `AGENTS.md`、`README.md` 与 `docs/*.md` 仍有未提交修改（上一轮文档清理 + 本轮 UI 说明）；应用源码 8 个文件与 3 个新增 SVG 图标同样未提交。
 
