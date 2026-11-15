@@ -1226,6 +1226,7 @@ impl MusicDesk {
             return;
         };
         self.lyric_line = index;
+        self.lyric_line_id = Some(line.id);
         for (input, value) in [
             (
                 &self.lyric_end,
@@ -1266,6 +1267,17 @@ impl MusicDesk {
         }
         *self.scrollers.lyric_layout.borrow_mut() = None;
         self.lyric_journal.record(&previous, &text);
+        let mut document = lyrics::Document::parse(&text);
+        document.carry_ids_from(&self.lyric_document);
+        self.lyric_document = document;
+        self.lyric_line = self
+            .lyric_line_id
+            .and_then(|id| self.lyric_document.line_index(id))
+            .unwrap_or_else(|| {
+                self.lyric_line
+                    .min(self.lyric_document.lines.len().saturating_sub(1))
+            });
+        self.lyric_line_id = self.lyric_document.line_id(self.lyric_line);
         self.lyrics_input
             .update(cx, |s, cx| s.set_value(text, window, cx));
     }

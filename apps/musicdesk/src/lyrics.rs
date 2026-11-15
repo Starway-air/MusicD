@@ -92,8 +92,17 @@ pub struct Word {
     pub end: u64,
     pub text: String,
 }
+/// Stable identity of a lyric line inside the current document.
+///
+/// Ids are assigned when a document is parsed and carried over across reparses
+/// for lines that kept their timestamp and text, so selection can follow the
+/// line instead of the array index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct LineId(pub u64);
+
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Line {
+    pub id: LineId,
     pub time_ms: Option<u64>,
     pub text: String,
     pub end_ms: Option<u64>,
@@ -103,13 +112,80 @@ pub struct Line {
     pub voice: String,
     pub background: bool,
 }
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Document {
     pub headers: Vec<String>,
     pub lines: Vec<Line>,
     pub word_sync: bool,
     pub original_ttml: Option<String>,
+    next_line_id: u64,
     pub original_lines: Vec<Line>,
+}
+impl Default for Document {
+    fn default() -> Self {
+        Self {
+            headers: Vec::new(),
+            lines: Vec::new(),
+            word_sync: false,
+            original_ttml: None,
+            next_line_id: 1,
+            original_lines: Vec::new(),
+        }
+    }
+}
+
+impl Document {
+    /// Assigns fresh ids to every line and resets the counter.
+    pub fn renumber(&mut self) {
+        for (index, line) in self.lines.iter_mut().enumerate() {
+            line.id = LineId(index as u64 + 1);
+        }
+        // The TTML pass-through compares against this snapshot, so its ids must
+        // match or an untouched document would look edited.
+        for (index, line) in self.original_lines.iter_mut().enumerate() {
+            line.id = LineId(index as u64 + 1);
+        }
+        self.next_line_id = self.lines.len() as u64 + 1;
+    }
+
+    pub fn line_id(&self, index: usize) -> Option<LineId> {
+        self.lines.get(index).map(|line| line.id)
+    }
+
+    pub fn line_index(&self, id: LineId) -> Option<usize> {
+        self.lines.iter().position(|line| line.id == id)
+    }
+
+    /// Carries ids of lines that kept their timestamp and text across a reparse.
+    pub fn carry_ids_from(&mut self, previous: &Document) {
+        let available: Vec<(LineId, Option<u64>, &str)> = previous
+            .lines
+            .iter()
+            .map(|line| (line.id, line.time_ms, line.text.as_str()))
+            .collect();
+        let mut used = std::collections::HashSet::new();
+        for line in &mut self.lines {
+            let found = available.iter().position(|(id, time, text)| {
+                *time == line.time_ms && *text == line.text && !used.contains(id)
+            });
+            match found {
+                Some(position) => {
+                    let (id, _, _) = available[position];
+                    used.insert(id);
+                    line.id = id;
+                }
+                None => line.id = LineId(0),
+            }
+        }
+        let mut next = previous.next_line_id.max(1);
+        for line in &mut self.lines {
+            if line.id == LineId(0) {
+                line.id = LineId(next);
+                next += 1;
+            }
+        }
+        self.next_line_id = next;
+    }
 }
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Output {
@@ -121,6 +197,13 @@ pub enum Output {
 }
 impl Document {
     pub fn parse(text: &str) -> Self {
+        let mut document = Self::parse_untracked(text);
+        document.renumber();
+        document
+    }
+
+    /// Ids are assigned by `parse`; this keeps the parsing body unchanged.
+    fn parse_untracked(text: &str) -> Self {
         let normalized = normalize_import(text);
         let text = normalized.as_str();
         let legacy_qrc = text.contains("LyricContent=")
@@ -1307,6 +1390,35 @@ mod workbench_regressions {
             Document::parse(&spl.render(Output::Spl)).lines[0].words,
             spl.lines[0].words
         );
+    }
+    #[test]
+    fn parsed_lines_get_unique_ids_and_can_be_looked_up() {
+        let document = Document::parse("[00:01.000]第一句\n[00:02.000]第二句");
+        assert_eq!(document.line_id(0), Some(LineId(1)));
+        assert_eq!(document.line_id(1), Some(LineId(2)));
+        assert_eq!(document.line_index(LineId(2)), Some(1));
+        assert_eq!(document.line_index(LineId(99)), None);
+    }
+
+    #[test]
+    fn carrying_ids_follows_the_same_line_across_an_insertion() {
+        let previous = Document::parse("[00:01.000]甲\n[00:02.000]乙");
+        let old_second = previous.line_id(1).unwrap();
+        let mut next = Document::parse("[00:00.500]新\n[00:01.000]甲\n[00:02.000]乙");
+        next.carry_ids_from(&previous);
+        assert_eq!(next.line_index(old_second), Some(2));
+        let unique: std::collections::HashSet<_> = next.lines.iter().map(|l| l.id).collect();
+        assert_eq!(unique.len(), next.lines.len(), "ids stay unique");
+    }
+
+    #[test]
+    fn carrying_ids_renews_a_line_whose_text_changed() {
+        let previous = Document::parse("[00:01.000]甲\n[00:02.000]乙");
+        let old_second = previous.line_id(1).unwrap();
+        let mut edited = Document::parse("[00:01.000]甲\n[00:02.000]乙（改）");
+        edited.carry_ids_from(&previous);
+        assert_ne!(edited.line_id(1), Some(old_second));
+        assert_eq!(edited.line_id(0), previous.line_id(0));
     }
     #[test]
     fn splitting_and_joining_a_word_keeps_sentence_and_timings() {

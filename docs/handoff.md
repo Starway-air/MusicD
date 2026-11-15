@@ -18,7 +18,7 @@
 - P0.3（完成）：新增 `task::TaskScope`（代次 + 取消令牌 + 票根），搜索与候选查询改为“开始即换票、回传校验票根”，异步侧用令牌在 await 后跳过过期结果；关闭候选弹窗会取消进行中的查询。批量自动匹配仍用独立的 `match_cancel`，因为它有单独的“停止匹配”按钮和更长的生命周期。3 个作用域单测固定“换票即失效、取消不改票、新票新令牌”。
 - P1.1a（完成）：新增 `sources.rs`，下载来源从 `[bool; 3]` + `[usize; 3]` 两套数组改为 `DownloadSources`（每个来源一条 `Policy { enabled, priority }`，含稳定标签与平台键）。旧配置在 `load_settings` 里由 `migrate_legacy_sources` 读入并只写新形状；搜索排序、来源 chips、插件来源页与 `source_enabled` 全部改读策略。标签与歌词两类 11 项来源随后也迁到同一 `SourceSet<11>`（`Policy { enabled, priority }`），`tag_source_order`/`lyric_source_order` 字段被删除，顺序改由 priority 派生；`load_settings` 一次性迁移旧数组并补齐短数组的默认值，保存只写新形状。封面能力复用标签策略（`builtin_cover_enabled` 过滤）。
 - P1.2a（完成）：新增 `index.rs`，用 SQLite（`rusqlite` bundled）缓存已读标签：键为路径 + (size, mtime)，命中且指纹一致时直接用缓存元数据，文件改动则回退读盘；每次扫描结束清理已消失文件的记录，删除数据库可安全重建。扫描器通过 `Scanner::new(Option<SharedIndex>)` 接入，索引文件放在数据目录（调试时跟随测试数据目录）。列表仍用内存视图，分页查询与 FTS 留到需要时。
-- P2.1a（完成）：歌词撤销从“整段源码快照栈（50 份）”改为 `edit_journal` 的区间操作日志：每次 `replace_lyric_source` 记录最小 diff（公共前后缀 + 单段替换），撤销回滚该区间、重做再应用；历史上限 200，遇到文本不匹配（外部改动）拒绝执行而不是写坏内容。多字节文本只在字符边界切分，有单测覆盖。结构化 AST（稳定节点 ID）仍未做，是本项的下一半。
+- P2.1a（完成）：歌词撤销从“整段源码快照栈（50 份）”改为 `edit_journal` 的区间操作日志：每次 `replace_lyric_source` 记录最小 diff（公共前后缀 + 单段替换），撤销回滚该区间、重做再应用；历史上限 200，遇到文本不匹配（外部改动）拒绝执行而不是写坏内容。多字节文本只在字符边界切分，有单测覆盖。结构化 AST 第一层（P2.1b-1）已做：`lyrics::Line` 增加稳定 `LineId`，解析时统一编号，`Document::carry_ids_from` 在改词后按“时间戳 + 文本”把旧 ID 交给未变的行、编辑器改原文后选中不再跳到别的句子上；`line_id`/`line_index` 提供双向查找。逐词选择与 TTML 节点身份仍按下标/区间，是下一层。
 - P2.2（完成）：新增 `workbench_actions.rs`，`ActionExecutor` trait + 注册表（重命名/移动/复制三个内置执行器），预览与执行共用同一入口，未接入的动作仍报“动作尚未接入执行器”；执行器状态提示改由注册表判断。每次流程执行追加一行 `workbench-runs.jsonl`（时间、流程 ID/名称、文件数、成功/失败数、前 5 条错误），便于回溯批量操作。
 - 设计复盘见 [design-review.md](design-review.md)：列出会推翻的十项实现（巨型状态、布尔浮层、索引数组建模、列表装配重复、异步无作用域、歌词整串模型、曲库无索引、动作执行器、拖拽交互、验收方式）与 P0/P1/P2 路线。已落地其中最小一步：`layout.rs` 的 Escape 改由 `OverlayPresence` + `top_overlay()` 单一有序判定，并加单元测试；浮层状态本身仍是布尔字段，栈化留给 P0。
 - TTML 分组/注音工具（未提交）：结构树 48px → 40px，行内改节点图标 + `div/p/span` 类别徽标 + 声部/角色 + 居中文本 + 右对齐时间段（`开始 – 结束`），选中强调底色、悬停浅底色；操作按钮收进一条分段轨道，“应用字段修改”移到标题行右侧；字段面板改为最多三列、每个输入有边框字段壳，并显式绑定内容宽度，避免右侧字段被裁。注音行的第二行不再重复显示声部。
@@ -27,11 +27,11 @@
 
 ## 验证与产物
 
-已推送代码提交 `7707072` 已通过 `cargo fmt --all -- --check`、`cargo clippy -p musicdesk --all-targets --locked -- -D warnings`、`cargo test -p musicdesk --locked`（169 passed、0 failed、4 ignored）、Debug 与隔离 Release 构建、`git diff --check`。
+已推送代码提交 `7707072` 已通过 `cargo fmt --all -- --check`、`cargo clippy -p musicdesk --all-targets --locked -- -D warnings`、`cargo test -p musicdesk --locked`（172 passed、0 failed、4 ignored）、Debug 与隔离 Release 构建、`git diff --check`。
 
 本轮 UI 统一改动（未提交）已通过：
 
-- `cargo fmt --all -- --check`、`cargo clippy -p musicdesk --all-targets --locked -- -D warnings`、`cargo test -p musicdesk --locked`：169 passed、0 failed、4 ignored
+- `cargo fmt --all -- --check`、`cargo clippy -p musicdesk --all-targets --locked -- -D warnings`、`cargo test -p musicdesk --locked`：172 passed、0 failed、4 ignored
 - `cargo build -p musicdesk`
 - `scripts/verify-ui-layout.ps1`：`library`、`settings-sources`、`queue`、`workbench`、`lyrics-structure` 在 `820x560`/侧栏 240 通过；`library`、`library-grouped`、`settings-general`、`workbench-scroll`、`lyrics-wrapped`、`tags` 在 `1280x800`/侧栏 360 通过
 - 二级界面探针：`candidates`、`library-folders-dialog`、`workbench-editor`、`workbench-actions`、`workbench-action-review`、`workbench-flow-review`、`lyrics-calibration` 在 `820x560` 通过；`candidates`、`cover-candidates`、`workbench-editor`、`workbench-actions`、`tags`、`library-menu` 在 `1280x800`/侧栏 360 通过
