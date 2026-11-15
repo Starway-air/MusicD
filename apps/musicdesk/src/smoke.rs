@@ -797,7 +797,7 @@ pub(crate) fn source_probe() {
                 _ => serde_json::json!({"error":"cover fetch failed"}),
             }); return;
         }
-        let settings = settings::AppSettings { tag_sources: [false;11], lyric_sources: [false;11], plugin_match_capability: Some(cap), ..Default::default() };
+        let settings = settings::AppSettings { tag_sources: crate::sources::SourceSet::from_legacy([false; 11], std::array::from_fn(|i| i)), lyric_sources: crate::sources::SourceSet::from_legacy([false; 11], std::array::from_fn(|i| i)), plugin_match_capability: Some(cap), ..Default::default() };
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let task = tokio::spawn(async move {
             let provider = ChkszProvider::new(String::new())?;

@@ -1,4 +1,4 @@
-use crate::sources::DownloadSources;
+use crate::sources::{DownloadSources, SourceSet};
 use anyhow::Result;
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
@@ -89,14 +89,8 @@ pub struct AppSettings {
     pub download_directory: PathBuf,
     pub auto_tag_downloads: bool,
     pub auto_tag_new_files: bool,
-    #[serde(deserialize_with = "deserialize_sources")]
-    pub lyric_sources: [bool; 11],
-    #[serde(deserialize_with = "deserialize_order")]
-    pub lyric_source_order: [usize; 11],
-    #[serde(deserialize_with = "deserialize_sources")]
-    pub tag_sources: [bool; 11],
-    #[serde(deserialize_with = "deserialize_order")]
-    pub tag_source_order: [usize; 11],
+    pub lyric_sources: SourceSet<11>,
+    pub tag_sources: SourceSet<11>,
     pub lyric_follow_playback: bool,
     pub lyric_prefer_word: bool,
     pub lyric_input_latency_ms: i64,
@@ -140,14 +134,18 @@ impl Default for AppSettings {
             download_directory: music,
             auto_tag_downloads: false,
             auto_tag_new_files: false,
-            lyric_sources: [
-                true, true, true, true, true, true, true, true, true, true, false,
-            ],
-            lyric_source_order: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
-            tag_sources: [
-                true, true, true, true, true, true, true, true, true, false, false,
-            ],
-            tag_source_order: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+            lyric_sources: SourceSet::from_legacy(
+                [
+                    true, true, true, true, true, true, true, true, true, true, false,
+                ],
+                [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+            ),
+            tag_sources: SourceSet::from_legacy(
+                [
+                    true, true, true, true, true, true, true, true, true, false, false,
+                ],
+                [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+            ),
             lyric_follow_playback: true,
             lyric_prefer_word: true,
             lyric_input_latency_ms: 0,
@@ -203,11 +201,7 @@ pub fn load_settings() -> AppSettings {
             serde_json::from_value::<AppSettings>(value).unwrap_or_default()
         })
         .unwrap_or_default();
-    let mut sorted = settings.lyric_source_order;
-    sorted.sort_unstable();
-    if sorted != [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10] {
-        settings.lyric_source_order = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
-    }
+
     settings.lyric_input_latency_ms = settings.lyric_input_latency_ms.clamp(-500, 500);
     settings.sidebar_width = sidebar_width(settings.sidebar_width, 1400.);
     if settings.library_folders.is_empty()
@@ -230,32 +224,94 @@ pub fn load_settings() -> AppSettings {
     settings
 }
 
-/// Old configs stored the download sources as two arrays; rewrite them into the
+/// Defaults used when a legacy array is shorter than the current source count.
+const DEFAULT_TAG_ENABLED: [bool; 11] = [
+    true, true, true, true, true, true, true, true, true, false, false,
+];
+const DEFAULT_LYRIC_ENABLED: [bool; 11] = [
+    true, true, true, true, true, true, true, true, true, true, false,
+];
+
+fn pad_bools(values: &[bool], defaults: [bool; 11]) -> [bool; 11] {
+    std::array::from_fn(|index| values.get(index).copied().unwrap_or(defaults[index]))
+}
+
+/// Pads a short order with the remaining indices so it stays a permutation.
+fn pad_order(values: &[usize]) -> [usize; 11] {
+    let mut order = [0usize; 11];
+    let mut seen = [false; 11];
+    let mut next = 0;
+    for source in values.iter().copied().chain(0..11) {
+        if source < 11 && !seen[source] {
+            seen[source] = true;
+            order[next] = source;
+            next += 1;
+        }
+    }
+    order
+}
+
+/// Old configs stored each source family as two arrays; rewrite them into the
 /// per-source policy object before deserialising.
+fn migrate_source_pair(
+    object: &mut serde_json::Map<String, serde_json::Value>,
+    enabled_key: &str,
+    order_key: &str,
+    defaults: [bool; 11],
+) {
+    let Some(enabled) = object.get(enabled_key) else {
+        return;
+    };
+    if !enabled.is_array() {
+        return;
+    }
+    let enabled = serde_json::from_value::<Vec<bool>>(enabled.clone()).unwrap_or_default();
+    let order = object
+        .remove(order_key)
+        .and_then(|value| serde_json::from_value::<Vec<usize>>(value).ok())
+        .unwrap_or_default();
+    object.insert(
+        enabled_key.into(),
+        serde_json::json!({
+            "enabled": pad_bools(&enabled, defaults),
+            "order": pad_order(&order),
+        }),
+    );
+}
+
 fn migrate_legacy_sources(value: &mut serde_json::Value) {
     let Some(object) = value.as_object_mut() else {
         return;
     };
-    if object.contains_key("download_sources") {
-        return;
+    if !object.contains_key("download_sources") {
+        let enabled = object.remove("enabled_sources");
+        let order = object.remove("source_order");
+        if enabled.is_some() || order.is_some() {
+            let enabled = enabled
+                .and_then(|value| serde_json::from_value::<[bool; 3]>(value).ok())
+                .unwrap_or([true; 3]);
+            let order = order
+                .and_then(|value| serde_json::from_value::<[usize; 3]>(value).ok())
+                .unwrap_or([0, 1, 2]);
+            object.insert(
+                "download_sources".into(),
+                serde_json::json!({ "enabled": enabled, "order": order }),
+            );
+        }
     }
-    let enabled = object.remove("enabled_sources");
-    let order = object.remove("source_order");
-    if enabled.is_none() && order.is_none() {
-        return;
-    }
-    let enabled = enabled
-        .and_then(|value| serde_json::from_value::<[bool; 3]>(value).ok())
-        .unwrap_or([true; 3]);
-    let order = order
-        .and_then(|value| serde_json::from_value::<[usize; 3]>(value).ok())
-        .unwrap_or([0, 1, 2]);
-    object.insert(
-        "download_sources".into(),
-        serde_json::json!({ "enabled": enabled, "order": order }),
+    migrate_source_pair(
+        object,
+        "tag_sources",
+        "tag_source_order",
+        DEFAULT_TAG_ENABLED,
+    );
+    migrate_source_pair(
+        object,
+        "lyric_sources",
+        "lyric_source_order",
+        DEFAULT_LYRIC_ENABLED,
     );
 }
-
 pub fn save_settings(settings: &AppSettings) -> Result<()> {
     let path = settings_path();
     if let Some(parent) = path.parent() {
@@ -372,64 +428,6 @@ mod tests {
     }
 }
 
-#[cfg(test)]
-mod tag_settings_tests {
-    use super::*;
-    #[test]
-    fn match_field_selection_and_overwrite_policy_survive_restart() {
-        let original = AppSettings {
-            lyric_source_order: [2, 0, 1, 4, 3, 5, 6, 7, 8, 9, 10],
-            lyric_translation: false,
-            lyric_romanization: true,
-            lyric_prefer_word: false,
-            overwrite_existing_tags: true,
-            match_fields: [
-                false, false, false, true, false, false, false, false, true, false, false, false,
-                false, false, false, false, false, false, false, false, false, false,
-            ],
-            ..Default::default()
-        };
-        let stored = serde_json::to_vec(&original).unwrap();
-        let reloaded: AppSettings = serde_json::from_slice(&stored).unwrap();
-        assert!(reloaded.overwrite_existing_tags);
-        assert_eq!(reloaded.match_fields, original.match_fields);
-        assert_eq!(
-            reloaded.lyric_source_order,
-            [2, 0, 1, 4, 3, 5, 6, 7, 8, 9, 10]
-        );
-        assert!(!reloaded.lyric_translation);
-        assert!(reloaded.lyric_romanization);
-        assert!(!reloaded.lyric_prefer_word);
-    }
-}
-
-fn deserialize_fields<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> std::result::Result<[bool; 22], D::Error> {
-    let v = <Vec<bool> as serde::Deserialize>::deserialize(d)?;
-    Ok(std::array::from_fn(|i| v.get(i).copied().unwrap_or(false)))
-}
-fn deserialize_sources<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> std::result::Result<[bool; 11], D::Error> {
-    let v = <Vec<bool> as serde::Deserialize>::deserialize(d)?;
-    Ok(std::array::from_fn(|i| {
-        v.get(i).copied().unwrap_or(i != 10)
-    }))
-}
-fn deserialize_order<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> std::result::Result<[usize; 11], D::Error> {
-    let v = <Vec<usize> as serde::Deserialize>::deserialize(d)?;
-    let mut order = Vec::new();
-    for i in v.into_iter().chain(0..11) {
-        if i < 11 && !order.contains(&i) {
-            order.push(i);
-        }
-    }
-    Ok(std::array::from_fn(|i| order[i]))
-}
-
 pub fn load_lrcshare_key() -> Option<String> {
     #[cfg(debug_assertions)]
     if std::env::var_os("MUSICDESK_TEST_DATA_DIR").is_some() {
@@ -452,43 +450,98 @@ pub fn save_lrcshare_key(key: &str) -> Result<()> {
 }
 
 #[cfg(test)]
+mod tag_settings_tests {
+    use super::*;
+    #[test]
+    fn match_field_selection_and_overwrite_policy_survive_restart() {
+        let original = AppSettings {
+            lyric_sources: SourceSet::from_legacy(
+                DEFAULT_LYRIC_ENABLED,
+                [2, 0, 1, 4, 3, 5, 6, 7, 8, 9, 10],
+            ),
+            lyric_translation: false,
+            lyric_romanization: true,
+            lyric_prefer_word: false,
+            overwrite_existing_tags: true,
+            match_fields: [
+                false, false, false, true, false, false, false, false, true, false, false, false,
+                false, false, false, false, false, false, false, false, false, false,
+            ],
+            ..Default::default()
+        };
+        let stored = serde_json::to_vec(&original).unwrap();
+        let reloaded: AppSettings = serde_json::from_slice(&stored).unwrap();
+        assert!(reloaded.overwrite_existing_tags);
+        assert_eq!(reloaded.match_fields, original.match_fields);
+        assert_eq!(
+            reloaded.lyric_sources.order(),
+            [2, 0, 1, 4, 3, 5, 6, 7, 8, 9, 10]
+        );
+        assert!(!reloaded.lyric_translation);
+        assert!(reloaded.lyric_romanization);
+        assert!(!reloaded.lyric_prefer_word);
+    }
+}
+
+fn deserialize_fields<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<[bool; 22], D::Error> {
+    let v = <Vec<bool> as serde::Deserialize>::deserialize(d)?;
+    Ok(std::array::from_fn(|i| v.get(i).copied().unwrap_or(false)))
+}
+#[cfg(test)]
 mod migration_tests {
-    use super::AppSettings;
+    use super::{AppSettings, migrate_legacy_sources};
+
+    fn load(text: &str) -> AppSettings {
+        let mut value: serde_json::Value = serde_json::from_str(text).unwrap();
+        migrate_legacy_sources(&mut value);
+        serde_json::from_value(value).unwrap()
+    }
+
     #[test]
     fn old_field_and_source_arrays_migrate_without_resetting_preferences() {
-        let s:AppSettings=serde_json::from_str(r#"{"match_fields":[false,true,false,true,false,false,false,false,true],"lyric_sources":[false,true,false,true,false],"lyric_source_order":[2,1,4,0,3],"auto_tag_downloads":true}"#).unwrap();
+        let s = load(
+            r#"{"match_fields":[false,true,false,true,false,false,false,false,true],"lyric_sources":[false,true,false,true,false],"lyric_source_order":[2,1,4,0,3],"auto_tag_downloads":true}"#,
+        );
         assert!(s.auto_tag_downloads);
         assert!(!s.match_fields[0]);
         assert!(s.match_fields[1]);
         assert!(s.match_fields[9..].iter().all(|v| !*v));
-        assert_eq!(&s.lyric_source_order[..5], &[2, 1, 4, 0, 3]);
-        assert_eq!(s.lyric_source_order[10], 10);
-        assert!(!s.lyric_sources[10]);
+        assert_eq!(&s.lyric_sources.order()[..5], &[2, 1, 4, 0, 3]);
+        assert_eq!(s.lyric_sources.order()[10], 10);
+        assert!(!s.lyric_sources.enabled(10));
     }
 }
 
 #[cfg(test)]
 mod independent_source_tests {
-    use super::AppSettings;
+    use super::{AppSettings, migrate_legacy_sources};
+
+    fn load(text: &str) -> AppSettings {
+        let mut value: serde_json::Value = serde_json::from_str(text).unwrap();
+        migrate_legacy_sources(&mut value);
+        serde_json::from_value(value).unwrap()
+    }
+
     #[test]
     fn tag_settings_are_independent_and_migrate_missing_keys() {
-        let old: AppSettings = serde_json::from_str(
+        let old = load(
             r#"{"lyric_sources":[false,false,false,false,false],"lyric_source_order":[2,0,1,4,3]}"#,
-        )
-        .unwrap();
-        assert!(old.tag_sources[0]);
-        assert!(!old.tag_sources[9]);
-        assert_eq!(old.tag_source_order[0], 0);
+        );
+        assert!(old.tag_sources.enabled(0));
+        assert!(!old.tag_sources.enabled(9));
+        assert_eq!(old.tag_sources.order()[0], 0);
         let mut s = old;
-        s.tag_sources[1] = false;
-        s.tag_source_order.swap(0, 2);
+        s.tag_sources.set_enabled(1, false);
+        s.tag_sources.swap(0, 2);
         s.lyric_follow_playback = false;
         let restored: AppSettings =
             serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
-        assert!(!restored.tag_sources[1]);
-        assert_eq!(restored.tag_source_order[0], 2);
-        assert_eq!(restored.lyric_source_order[0], 2);
-        assert!(!restored.lyric_sources[0]);
+        assert!(!restored.tag_sources.enabled(1));
+        assert_eq!(restored.tag_sources.order()[0], 2);
+        assert_eq!(restored.lyric_sources.order()[0], 2);
+        assert!(!restored.lyric_sources.enabled(0));
         assert!(!restored.lyric_follow_playback);
     }
 }

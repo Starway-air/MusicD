@@ -16,9 +16,9 @@ pub struct Candidate {
 
 pub fn sort_by_source_priority(candidates: &mut [Candidate], cap: &str, settings: &AppSettings) {
     let builtins = if cap == "getLyrics" {
-        &settings.lyric_source_order
+        &settings.lyric_sources.order()
     } else {
-        &settings.tag_source_order
+        &settings.tag_sources.order()
     };
     let order = crate::plugins::source_order(cap, builtins);
     candidates.sort_by(|left, right| {
@@ -128,11 +128,13 @@ pub async fn search_candidates_stream(
         .as_deref()
         .unwrap_or("searchSongs");
     if cap == "searchCovers" {
-        for (i, on) in scoped.tag_sources.iter_mut().enumerate() {
-            *on = [0, 1, 2, 4, 5, 6, 7, 8].contains(&i) && crate::plugins::builtin_cover_enabled(i);
+        for index in 0..crate::tag_sources::SOURCES.len() {
+            let enabled = [0, 1, 2, 4, 5, 6, 7, 8].contains(&index)
+                && crate::plugins::builtin_cover_enabled(index);
+            scoped.tag_sources.set_enabled(index, enabled);
         }
     } else if cap == "getLyrics" {
-        scoped.tag_sources = settings.lyric_sources;
+        scoped.tag_sources = settings.lyric_sources.clone();
     }
     let settings = &scoped;
     let (public, custom, plugins) = tokio::join!(
@@ -144,7 +146,7 @@ pub async fn search_candidates_stream(
             }
         },
         async {
-            if provider.has_key() && settings.tag_sources[4] {
+            if provider.has_key() && settings.tag_sources.enabled(4) {
                 let result = provider.search_all(keyword).await.map(|r| r.0);
                 if let (Some(tx), Ok(rows)) = (&updates, &result) {
                     let _ = tx.send(rows.clone());
@@ -168,7 +170,7 @@ pub async fn search_candidates_stream(
     if songs.is_empty() {
         bail!("没有找到匹配候选，请调整关键词或检查来源设置")
     }
-    let order = crate::plugins::source_order(cap, &settings.tag_source_order);
+    let order = crate::plugins::source_order(cap, &settings.tag_sources.order());
     songs.sort_by_key(|song| {
         order
             .iter()
@@ -695,7 +697,7 @@ mod tests {
             score,
         };
         let mut settings = AppSettings::default();
-        settings.tag_source_order.swap(0, 1);
+        settings.tag_sources.swap(0, 1);
         let mut rows = vec![song("netease", "n", 1.0), song("qq", "q", 0.2)];
         sort_by_source_priority(&mut rows, "searchSongs", &settings);
         assert_eq!(rows[0].song.platform, "qq");
@@ -1159,7 +1161,10 @@ mod download_tag_tests {
                 true, true, true, true, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false,
             ],
-            lyric_sources: [false; 11],
+            lyric_sources: crate::sources::SourceSet::from_legacy(
+                [false; 11],
+                std::array::from_fn(|i| i),
+            ),
             ..Default::default()
         };
         let provider = ChkszProvider::new(String::new()).unwrap();

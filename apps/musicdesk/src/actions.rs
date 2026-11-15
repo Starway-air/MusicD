@@ -810,9 +810,8 @@ impl MusicDesk {
         );
         // The lyric-only picker uses lyric settings; tag/cover matching remains independent.
         if self.match_scope == workspace::MatchScope::Single(3) {
-            settings.tag_sources = settings.lyric_sources;
-            settings.tag_sources[7] = false;
-            settings.tag_source_order = settings.lyric_source_order;
+            settings.tag_sources = settings.lyric_sources.clone();
+            settings.tag_sources.set_enabled(7, false);
         }
         self.candidate_searching = true;
         let (ticket, token) = self.candidate_scope.begin();

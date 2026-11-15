@@ -825,7 +825,7 @@ impl MusicDesk {
                         "歌词来源",
                         Some(format!(
                             "已启用 {} 个来源 · 管理来源与搜索顺序",
-                            self.settings.lyric_sources.iter().filter(|on| **on).count()
+                            self.settings.lyric_sources.enabled_count()
                         )),
                         ui::icon("chevron-right", 17., theme_color(0x85878c, 0x929599)),
                     )

@@ -226,10 +226,11 @@ pub async fn best_lyrics_ranked(song: &Song, settings: &AppSettings) -> Result<(
         .filter(|p| p.kind == Kind::Lyrico)
         .collect::<Vec<_>>();
     let mut plugins = plugins;
-    plugins.sort_by_key(|p| super::source_rank("getLyrics", &settings.lyric_source_order, &p.id));
+    plugins
+        .sort_by_key(|p| super::source_rank("getLyrics", &settings.lyric_sources.order(), &p.id));
     let mut best = None;
     for (text, rank) in futures_util::future::join_all(plugins.into_iter().map(|p| async move {
-        let rank = super::source_rank("getLyrics", &settings.lyric_source_order, &p.id);
+        let rank = super::source_rank("getLyrics", &settings.lyric_sources.order(), &p.id);
         let request = request_song(song, &p.id);
         lyric_call(p, request, settings)
             .await

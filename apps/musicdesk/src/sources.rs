@@ -57,41 +57,43 @@ pub(crate) fn download_label(index: usize) -> &'static str {
 }
 
 /// Wire shape: keeps the readable pair of arrays on disk while the runtime
-/// works with per-source policies.
+/// works with per-source policies. Length-tolerant so migrations can fill gaps.
 #[derive(Serialize, Deserialize)]
-struct DownloadSourcesWire {
-    enabled: [bool; 3],
-    order: [usize; 3],
+struct SourceSetWire {
+    #[serde(default)]
+    enabled: Vec<bool>,
+    #[serde(default)]
+    order: Vec<usize>,
 }
 
-/// Download capability policies, indexed like `DOWNLOAD_SOURCES`.
+/// Capability policies for one source family, indexed like its label table.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "DownloadSourcesWire", into = "DownloadSourcesWire")]
-pub(crate) struct DownloadSources {
-    policies: [Policy; DOWNLOAD_SOURCE_COUNT],
+#[serde(from = "SourceSetWire", into = "SourceSetWire")]
+pub(crate) struct SourceSet<const N: usize> {
+    policies: [Policy; N],
 }
 
-impl Default for DownloadSources {
+impl<const N: usize> Default for SourceSet<N> {
     fn default() -> Self {
-        Self::from_legacy([true; 3], [0, 1, 2])
+        Self::from_legacy([true; N], std::array::from_fn(|index| index))
     }
 }
 
-impl DownloadSources {
+impl<const N: usize> SourceSet<N> {
     /// Builds policies from the legacy arrays, sanitising a broken order.
-    pub(crate) fn from_legacy(enabled: [bool; 3], order: [usize; 3]) -> Self {
-        let order = normalize_order(order);
+    pub(crate) fn from_legacy(enabled: [bool; N], order: [usize; N]) -> Self {
+        let order = normalized_order(&order);
         let mut policies = [Policy {
             enabled: true,
             priority: 0,
-        }; DOWNLOAD_SOURCE_COUNT];
+        }; N];
         for (index, policy) in policies.iter_mut().enumerate() {
             let position = order
                 .iter()
                 .position(|source| *source == index)
                 .unwrap_or(index);
             *policy = Policy {
-                enabled: enabled[index],
+                enabled: enabled.get(index).copied().unwrap_or(true),
                 priority: position as u8,
             };
         }
@@ -109,6 +111,12 @@ impl DownloadSources {
         self.policy(index).enabled
     }
 
+    pub(crate) fn set_enabled(&mut self, index: usize, enabled: bool) {
+        if let Some(policy) = self.policies.get_mut(index) {
+            policy.enabled = enabled;
+        }
+    }
+
     pub(crate) fn toggle(&mut self, index: usize) {
         if let Some(policy) = self.policies.get_mut(index) {
             policy.enabled = !policy.enabled;
@@ -119,41 +127,68 @@ impl DownloadSources {
         self.policies.iter().any(|policy| policy.enabled)
     }
 
-    pub(crate) fn enabled_array(&self) -> [bool; 3] {
+    /// Swaps the priority of two source indices; used by the source reorder UI.
+    #[cfg(test)]
+    pub(crate) fn swap(&mut self, left: usize, right: usize) {
+        if self.policies.get(left).is_some() && self.policies.get(right).is_some() {
+            let left_priority = self.policies[left].priority;
+            let right_priority = self.policies[right].priority;
+            self.policies[left].priority = right_priority;
+            self.policies[right].priority = left_priority;
+        }
+    }
+
+    pub(crate) fn enabled_count(&self) -> usize {
+        self.policies.iter().filter(|policy| policy.enabled).count()
+    }
+
+    pub(crate) fn enabled_array(&self) -> [bool; N] {
         std::array::from_fn(|index| self.enabled(index))
     }
 
     /// Source indices from most to least preferred.
-    pub(crate) fn order(&self) -> [usize; 3] {
-        let mut order: [usize; 3] = std::array::from_fn(|index| index);
+    pub(crate) fn order(&self) -> [usize; N] {
+        let mut order: [usize; N] = std::array::from_fn(|index| index);
         order.sort_by_key(|index| self.policy(*index).priority);
         order
     }
 }
 
-impl From<DownloadSourcesWire> for DownloadSources {
-    fn from(wire: DownloadSourcesWire) -> Self {
-        Self::from_legacy(wire.enabled, wire.order)
+impl<const N: usize> From<SourceSetWire> for SourceSet<N> {
+    fn from(wire: SourceSetWire) -> Self {
+        let enabled: [bool; N] =
+            std::array::from_fn(|index| wire.enabled.get(index).copied().unwrap_or(true));
+        let order: [usize; N] =
+            std::array::from_fn(|index| wire.order.get(index).copied().unwrap_or(index));
+        Self::from_legacy(enabled, order)
     }
 }
 
-impl From<DownloadSources> for DownloadSourcesWire {
-    fn from(sources: DownloadSources) -> Self {
+impl<const N: usize> From<SourceSet<N>> for SourceSetWire {
+    fn from(sources: SourceSet<N>) -> Self {
         Self {
-            enabled: sources.enabled_array(),
-            order: sources.order(),
+            enabled: sources.enabled_array().to_vec(),
+            order: sources.order().to_vec(),
         }
     }
 }
 
-fn normalize_order(order: [usize; 3]) -> [usize; 3] {
-    if (0..3).all(|index| order.contains(&index)) {
-        order
-    } else {
-        [0, 1, 2]
+fn normalized_order<const N: usize>(order: &[usize; N]) -> [usize; N] {
+    let mut normalized = [0; N];
+    let mut seen = [false; N];
+    let mut next = 0;
+    for source in order.iter().copied().chain(0..N) {
+        if source < N && !seen[source] {
+            seen[source] = true;
+            normalized[next] = source;
+            next += 1;
+        }
     }
+    normalized
 }
 
+/// Download capability policies (three built-in sources).
+pub(crate) type DownloadSources = SourceSet<DOWNLOAD_SOURCE_COUNT>;
 #[cfg(test)]
 mod tests {
     use super::{DownloadSources, download_index, download_label};
@@ -168,9 +203,9 @@ mod tests {
     }
 
     #[test]
-    fn broken_orders_fall_back_to_source_order() {
+    fn broken_orders_keep_valid_entries_and_append_the_rest() {
         let sources = DownloadSources::from_legacy([true; 3], [1, 1, 8]);
-        assert_eq!(sources.order(), [0, 1, 2]);
+        assert_eq!(sources.order(), [1, 0, 2]);
     }
 
     #[test]

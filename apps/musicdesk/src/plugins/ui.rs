@@ -752,14 +752,16 @@ impl MusicDesk {
             self.settings.download_sources.order().to_vec()
         } else if cap == "getLyrics" {
             self.settings
-                .lyric_source_order
+                .lyric_sources
+                .order()
                 .iter()
                 .copied()
                 .filter(|i| *i != 7)
                 .collect()
         } else {
             self.settings
-                .tag_source_order
+                .tag_sources
+                .order()
                 .iter()
                 .copied()
                 .filter(|i| cap != "searchCovers" || [0, 1, 2, 4, 5, 6, 7, 8].contains(i))
@@ -789,9 +791,9 @@ impl MusicDesk {
                 let enabled = if let Some(i) = builtin {
                     match cap {
                         "musicUrl" => self.settings.download_sources.enabled(i),
-                        "getLyrics" => self.settings.lyric_sources[i],
+                        "getLyrics" => self.settings.lyric_sources.enabled(i),
                         "searchCovers" => super::builtin_cover_enabled(i),
-                        _ => self.settings.tag_sources[i],
+                        _ => self.settings.tag_sources.enabled(i),
                     }
                 } else {
                     p.is_some_and(|p| p.supports(cap))
@@ -878,10 +880,7 @@ impl MusicDesk {
                                                 this.toggle_source(i, cx);
                                                 return;
                                             }
-                                            "getLyrics" => {
-                                                this.settings.lyric_sources[i] =
-                                                    !this.settings.lyric_sources[i]
-                                            }
+                                            "getLyrics" => this.settings.lyric_sources.toggle(i),
                                             "searchCovers" => {
                                                 let key = format!("searchCovers:{toggle}");
                                                 if change(|c| {
@@ -898,10 +897,7 @@ impl MusicDesk {
                                                 cx.notify();
                                                 return;
                                             }
-                                            _ => {
-                                                this.settings.tag_sources[i] =
-                                                    !this.settings.tag_sources[i]
-                                            }
+                                            _ => this.settings.tag_sources.toggle(i),
                                         }
                                         this.persist_preferences(cx);
                                     } else {

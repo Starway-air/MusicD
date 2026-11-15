@@ -292,7 +292,7 @@ pub async fn search_all_stream(
     let mut success = false;
     let mut jobs = (0..SOURCES.len())
         .filter(|i| *i != 4)
-        .filter(|i| settings.tag_sources[*i])
+        .filter(|i| settings.tag_sources.enabled(*i))
         .map(|i| search(i, keyword))
         .collect::<futures_util::stream::FuturesUnordered<_>>();
     while let Some(result) = jobs.next().await {
@@ -663,9 +663,10 @@ pub async fn best(
 ) -> Result<String> {
     let query = format!("{} {}", song.title, song.artist);
     let jobs = settings
-        .lyric_source_order
+        .lyric_sources
+        .order()
         .into_iter()
-        .filter(|i| *i < SOURCES.len() && *i != 7 && settings.lyric_sources[*i])
+        .filter(|i| *i < SOURCES.len() && *i != 7 && settings.lyric_sources.enabled(*i))
         .map(|source| {
             let query = &query;
             async move {
@@ -737,7 +738,7 @@ pub async fn best(
     {
         let rank = crate::plugins::source_rank(
             "getLyrics",
-            &settings.lyric_source_order,
+            &settings.lyric_sources.order(),
             &crate::plugins::builtin_key(source),
         );
         let word = crate::lyrics::Document::parse(&text).word_sync;
