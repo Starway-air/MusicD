@@ -112,6 +112,15 @@ fn store() -> &'static Mutex<Catalog> {
         )
     })
 }
+/// Debug fixtures only: adds a plugin to the in-memory catalog so acceptance
+/// screenshots can render plugin rows without running a real import.
+#[cfg(debug_assertions)]
+pub(crate) fn seed_test_plugin(plugin: Plugin) {
+    let mut state = store().lock().unwrap_or_else(|e| e.into_inner());
+    if !state.plugins.iter().any(|item| item.id == plugin.id) {
+        state.plugins.push(plugin);
+    }
+}
 pub(crate) fn installed(id: &str) -> Option<Plugin> {
     store()
         .lock()

@@ -267,6 +267,56 @@ impl MusicDesk {
                 self.workbench_preview.clear();
             }
             Ok("settings-plugins") => {
+                {
+                    let plugin = |id: &str,
+                                  name: &str,
+                                  kind: crate::plugins::Kind,
+                                  capabilities: &[&str],
+                                  package_id: &str| {
+                        crate::plugins::Plugin {
+                            id: id.into(),
+                            name: name.into(),
+                            version: "1.2.0".into(),
+                            kind,
+                            enabled: true,
+                            capabilities: capabilities.iter().map(|c| (*c).to_string()).collect(),
+                            disabled_capabilities: Vec::new(),
+                            sources: serde_json::Value::Null,
+                            config: serde_json::Value::Null,
+                            manifest: serde_json::Value::Null,
+                            script: String::new(),
+                            subscription: Some("https://example.com/plugins.json".into()),
+                            auto_update: true,
+                            interval_hours: 24,
+                            checked_at: 0,
+                            updated_at: 0,
+                            last_error: None,
+                            package_id: package_id.into(),
+                            package_name: package_id.into(),
+                        }
+                    };
+                    crate::plugins::seed_test_plugin(plugin(
+                        "custom.music",
+                        "示例音乐来源",
+                        crate::plugins::Kind::Lx,
+                        &["musicUrl", "searchSongs"],
+                        "示例插件包",
+                    ));
+                    crate::plugins::seed_test_plugin(plugin(
+                        "custom.lyrics",
+                        "示例歌词来源",
+                        crate::plugins::Kind::Lyrico,
+                        &["getLyrics", "searchCovers"],
+                        "示例插件包",
+                    ));
+                    crate::plugins::seed_test_plugin(plugin(
+                        "custom.backup",
+                        "备用来源",
+                        crate::plugins::Kind::Lx,
+                        &["musicUrl"],
+                        "备用插件包",
+                    ));
+                }
                 self.page = Page::Settings;
                 self.settings_page = preferences::SettingsPage::Plugins;
             }
