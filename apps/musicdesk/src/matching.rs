@@ -79,6 +79,9 @@ pub fn rank(track: &LibraryTrack, songs: Vec<Song>) -> Vec<Candidate> {
     let (title, artist) = identity(track);
     let mut candidates: Vec<_> = songs
         .into_iter()
+        // Sources occasionally return placeholder rows without a title; they
+        // cannot be written anywhere and only make the picker look blank.
+        .filter(|song| !song.title.trim().is_empty())
         .map(|song| {
             let mut score =
                 similarity(&title, &song.title) * if artist.is_empty() { 0.85 } else { 0.60 };
@@ -99,15 +102,6 @@ pub fn rank(track: &LibraryTrack, songs: Vec<Song>) -> Vec<Candidate> {
         .collect();
     candidates.sort_by(|a, b| b.score.total_cmp(&a.score));
     candidates
-}
-pub async fn candidates(
-    provider: &ChkszProvider,
-    track: &LibraryTrack,
-    settings: &AppSettings,
-) -> Result<Vec<Candidate>> {
-    let (title, artist) = identity(track);
-    let songs = search_candidates(provider, &format!("{title} {artist}"), settings).await?;
-    Ok(rank(track, songs))
 }
 pub async fn search_candidates(
     provider: &ChkszProvider,
@@ -286,7 +280,10 @@ async fn candidate_cover(
     let Some(found) = cover_identity(song, &rows) else {
         bail!("未找到相同歌曲的封面，请手动选择");
     };
-    fetch_cover(found.cover_url.as_deref()).await
+    match fetch_cover(found.cover_url.as_deref()).await? {
+        Some(bytes) => Ok(Some(bytes)),
+        None => bail!("该来源没有可用封面，请手动选择"),
+    }
 }
 pub async fn fetch_cover(url: Option<&str>) -> Result<Option<std::sync::Arc<Vec<u8>>>> {
     let Some(url) = url.filter(|u| !u.is_empty()) else {
@@ -626,10 +623,10 @@ pub async fn auto_match(
     if needed.is_empty() {
         return Ok(Some("没有需要补全的可写字段，按设置保留".into()));
     }
-    let matches = candidates(provider, track, settings).await?;
-    let Some(best) = matches.first().filter(|c| c.score >= 0.75) else {
+    let best = best_candidate(provider, track, settings).await?;
+    if best.score < 0.75 {
         bail!("没有足够可信的候选，请手动选择");
-    };
+    }
     let (metadata, warnings) = candidate_metadata(provider, &best.song, &needed, settings).await?;
     let warning = (!warnings.is_empty()).then(|| warnings.join("；"));
     let path = track.path.clone();
@@ -639,6 +636,51 @@ pub async fn auto_match(
     })
     .await??;
     Ok(warning)
+}
+
+/// A match this confident is accepted without waiting for the remaining sources.
+const EARLY_EXIT_SCORE: f64 = 0.95;
+
+/// Streams candidates source by source and stops at the first confident match.
+///
+/// Dropping the search future cancels the sources still in flight, which is what
+/// makes the early exit actually save time.
+async fn best_candidate(
+    provider: &ChkszProvider,
+    track: &LibraryTrack,
+    settings: &AppSettings,
+) -> Result<Candidate> {
+    let (title, artist) = identity(track);
+    let keyword = format!("{title} {artist}");
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let search = search_candidates_stream(provider, &keyword, settings, Some(tx));
+    tokio::pin!(search);
+    let mut best: Option<Candidate> = None;
+    loop {
+        tokio::select! {
+            update = rx.recv() => {
+                let Some(rows) = update else { break };
+                for candidate in rank(track, rows) {
+                    if candidate.score >= EARLY_EXIT_SCORE {
+                        return Ok(candidate);
+                    }
+                    if best.as_ref().is_none_or(|current| candidate.score > current.score) {
+                        best = Some(candidate);
+                    }
+                }
+            }
+            result = &mut search => {
+                let rows = result?;
+                for candidate in rank(track, rows) {
+                    if best.as_ref().is_none_or(|current| candidate.score > current.score) {
+                        best = Some(candidate);
+                    }
+                }
+                break;
+            }
+        }
+    }
+    best.ok_or_else(|| anyhow::anyhow!("没有足够可信的候选，请手动选择"))
 }
 #[cfg(test)]
 mod tests {

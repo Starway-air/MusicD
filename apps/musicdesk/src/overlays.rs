@@ -12,6 +12,7 @@ pub(crate) enum Overlay {
     Calibration,
     WorkflowEditor,
     ActionLibrary,
+    MatchReport,
 }
 
 impl Overlay {
@@ -225,6 +226,7 @@ impl crate::MusicDesk {
                 Overlay::Calibration => {
                     layers.push(self.render_calibration_dialog(cx).into_any_element())
                 }
+                Overlay::MatchReport => layers.push(self.render_match_report_dialog(cx)),
                 Overlay::WorkflowEditor | Overlay::ActionLibrary => {}
             }
         }

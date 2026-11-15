@@ -280,6 +280,9 @@ pub async fn search(source: usize, keyword: &str) -> Result<Vec<Song>> {
     }
     Ok(songs)
 }
+/// How many tag sources are queried at the same time.
+pub const SOURCE_BATCH: usize = 4;
+
 pub async fn search_all(keyword: &str, settings: &AppSettings) -> Result<Vec<Song>> {
     search_all_stream(keyword, settings, None).await
 }
@@ -290,18 +293,26 @@ pub async fn search_all_stream(
 ) -> Result<Vec<Song>> {
     let mut songs = Vec::new();
     let mut success = false;
-    let mut jobs = (0..SOURCES.len())
+    // Query sources in small batches so a burst of requests cannot trip every
+    // source at once, and so a caller that stops early does not leave a dozen
+    // requests in flight.
+    let indices = (0..SOURCES.len())
         .filter(|i| *i != 4)
         .filter(|i| settings.tag_sources.enabled(*i))
-        .map(|i| search(i, keyword))
-        .collect::<futures_util::stream::FuturesUnordered<_>>();
-    while let Some(result) = jobs.next().await {
-        let Ok(rows) = result else { continue };
-        if let Some(tx) = &updates {
-            let _ = tx.send(rows.clone());
+        .collect::<Vec<_>>();
+    for batch in indices.chunks(SOURCE_BATCH) {
+        let mut jobs = batch
+            .iter()
+            .map(|i| search(*i, keyword))
+            .collect::<futures_util::stream::FuturesUnordered<_>>();
+        while let Some(result) = jobs.next().await {
+            let Ok(rows) = result else { continue };
+            if let Some(tx) = &updates {
+                let _ = tx.send(rows.clone());
+            }
+            success = true;
+            songs.extend(rows);
         }
-        success = true;
-        songs.extend(rows);
     }
     if !success {
         bail!("已启用的标签来源暂不可用，请检查网络或来源设置")

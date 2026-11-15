@@ -3,6 +3,14 @@ use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
+/// Result of one batch auto-match, shown in a modal after the run.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct MatchReport {
+    pub total: usize,
+    pub success: usize,
+    pub failed: usize,
+    pub messages: Vec<String>,
+}
 enum DownloadEvent {
     Progress(u64, Option<u64>),
     Phase(String),
@@ -728,6 +736,7 @@ impl MusicDesk {
                             format!("已匹配 {completed}/{total} 首 · 成功 {success} 首"),
                             completed,
                             success,
+                            Vec::new(),
                         ));
                     }
                     if cancel.load(Ordering::Relaxed) {
@@ -747,17 +756,24 @@ impl MusicDesk {
                     format!("\n{}", messages.join("\n"))
                 }
             );
-            let _ = tx.send((true, summary, total, success));
+            let _ = tx.send((true, summary, total, success, messages.clone()));
         });
         cx.spawn(async move |this, cx| {
-            while let Some((done, message, completed, success)) = rx.recv().await {
+            while let Some((done, message, completed, success, details)) = rx.recv().await {
                 let _ = this.update(cx, |this, cx| {
                     this.watch_report = message;
                     this.match_done = completed;
                     this.match_success = success;
                     this.matching_busy = !done;
                     if done {
-                        this.status = "标签匹配任务完成，详情见曲库".into();
+                        this.status = "标签匹配任务完成".into();
+                        this.match_report = Some(MatchReport {
+                            total: this.match_total,
+                            success,
+                            failed: this.match_total.saturating_sub(success),
+                            messages: details.clone(),
+                        });
+                        this.open_overlay(crate::overlays::Overlay::MatchReport, cx);
                         // Reload edited metadata; avoid launching the same failed watch job immediately.
                         let paths = refresh_paths.clone();
                         let task = this.runtime.spawn_blocking(move || {
@@ -820,6 +836,7 @@ impl MusicDesk {
             settings.tag_sources = settings.lyric_sources.clone();
             settings.tag_sources.set_enabled(7, false);
         }
+        let cover_scope = self.match_scope == workspace::MatchScope::Single(8);
         self.candidate_searching = true;
         let (ticket, token) = self.candidate_scope.begin();
         self.candidate_path = Some(path.clone());
@@ -855,7 +872,8 @@ impl MusicDesk {
                         return;
                     }
                     for c in batch {
-                        if (scope == workspace::MatchScope::Single(8) && c.song.cover_url.is_none())
+                        // A cover-only search must not list rows that cannot show a cover.
+                        if (cover_scope && c.song.cover_url.is_none())
                             || (scope == workspace::MatchScope::Single(3)
                                 && c.song.provider_id == "chksz"
                                 && c.song.platform != "netease")

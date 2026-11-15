@@ -302,7 +302,7 @@ impl MusicDesk {
                 | "library-menu"
                 | "library-folders-dialog"
                 | "library-folders-collapsed"
-                | "library-matching",
+                | "library-matching" | "match-report",
             ) => {
                 self.page = Page::Library;
                 let folders_page = std::env::var("MUSICDESK_TEST_PAGE").unwrap_or_default();
@@ -312,6 +312,19 @@ impl MusicDesk {
                     self.match_total = 40;
                     self.match_success = 9;
                     self.watch_report = "已匹配 12/40 首 · 成功 9 首".into();
+                }
+                if folders_page == "match-report" {
+                    self.match_report = Some(crate::actions::MatchReport {
+                        total: 40,
+                        success: 37,
+                        failed: 3,
+                        messages: vec![
+                            "D:\\Music\\A\\broken.mp3：没有足够可信的候选，请手动选择".into(),
+                            "D:\\Music\\B\\live.mp3：封面：该来源没有可用封面，请手动选择".into(),
+                            "D:\\Music\\C\\dup.mp3：附加标签：来源超时".into(),
+                        ],
+                    });
+                    self.open_overlay(crate::overlays::Overlay::MatchReport, cx);
                 }
                 if matches!(
                     folders_page.as_str(),

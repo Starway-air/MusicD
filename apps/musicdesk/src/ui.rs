@@ -603,6 +603,28 @@ pub fn dialog_footer(status: Option<String>, actions: Vec<AnyElement>) -> Div {
         .children(actions)
 }
 
+/// Three pulsing dots used where work is in flight and a spinner would rotate too fast.
+pub fn loading_dots(size: f32) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(3.))
+        .children((0..3).map(move |index| {
+            div()
+                .size(px(size))
+                .rounded_full()
+                .bg(tokens::accent())
+                .with_animation(
+                    ("loading-dot", index as usize),
+                    Animation::new(std::time::Duration::from_millis(680 + index as u64 * 160))
+                        .repeat(),
+                    move |dot, delta| {
+                        let wave = (delta * std::f32::consts::PI).sin();
+                        dot.opacity(0.35 + 0.65 * wave)
+                    },
+                )
+        }))
+}
 /// Fade-and-rise entrance used by every modal panel.
 pub fn dialog_entrance<E>(id: impl Into<ElementId>, panel: E) -> AnimationElement<E>
 where

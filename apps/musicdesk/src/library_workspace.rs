@@ -780,38 +780,18 @@ impl MusicDesk {
             sticky_overlay,
             list.into_any_element(),
         );
-        let header_actions: Vec<AnyElement> =
-            if self.matching_busy && self.match_total > 0 {
-                vec![
-                    div()
-                        .flex_none()
-                        .text_size(px(12.))
-                        .text_color(ui::tokens::text_secondary())
-                        .child(format!(
-                            "自动匹配 {}/{} · 成功 {}",
-                            self.match_done, self.match_total, self.match_success
-                        ))
-                        .into_any_element(),
-                    ui::button("cancel-tag-matching", "停止匹配")
-                        .on_click(cx.listener(|this, _, _, _| {
-                            this.match_cancel.store(true, Ordering::Relaxed)
-                        }))
-                        .into_any_element(),
-                ]
-            } else {
-                vec![
-                    ui::icon_button("manage-library-folders", "settings-2", "管理音乐文件夹")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.open_overlay(crate::overlays::Overlay::LibraryFolders, cx);
-                            cx.notify();
-                        }))
-                        .into_any_element(),
-                    ui::icon_button("rescan-library", "refresh-cw", "重新扫描")
-                        .when(self.library_busy, |d| d.opacity(0.35))
-                        .on_click(cx.listener(|this, _, _, cx| this.scan_library(cx)))
-                        .into_any_element(),
-                ]
-            };
+        let header_actions: Vec<AnyElement> = vec![
+            ui::icon_button("manage-library-folders", "settings-2", "管理音乐文件夹")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.open_overlay(crate::overlays::Overlay::LibraryFolders, cx);
+                    cx.notify();
+                }))
+                .into_any_element(),
+            ui::icon_button("rescan-library", "refresh-cw", "重新扫描")
+                .when(self.library_busy, |d| d.opacity(0.35))
+                .on_click(cx.listener(|this, _, _, cx| this.scan_library(cx)))
+                .into_any_element(),
+        ];
         div()
             .size_full()
             .relative()
@@ -983,6 +963,91 @@ impl MusicDesk {
             )
             .child(self.library_footer(count, cx))
     }
+    pub(crate) fn render_match_report_dialog(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(report) = self.match_report.as_ref() else {
+            return div().into_any_element();
+        };
+        let mut rows: Vec<AnyElement> = Vec::new();
+        if report.messages.is_empty() && report.failed == 0 {
+            rows.push(
+                div()
+                    .w_full()
+                    .py(px(10.))
+                    .child(ui::empty_state(
+                        "check",
+                        "全部匹配成功",
+                        "所选歌曲都已补全，不需要手动处理",
+                    ))
+                    .into_any_element(),
+            );
+        } else {
+            for message in report.messages.iter().take(50) {
+                rows.push(
+                    div()
+                        .w_full()
+                        .px(px(14.))
+                        .py(px(8.))
+                        .text_size(px(12.))
+                        .line_height(px(18.))
+                        .text_color(ui::tokens::text_secondary())
+                        .border_b_1()
+                        .border_color(ui::tokens::border_soft())
+                        .child(message.clone())
+                        .into_any_element(),
+                );
+            }
+        }
+        ui::modal_scrim("match-report-dialog")
+            .children(ui::layout_probe("match-report-dialog"))
+            .child(ui::dialog_entrance(
+                "match-report-entrance",
+                ui::dialog_panel()
+                    .children(ui::layout_probe("match-report-panel"))
+                    .w_full()
+                    .max_w(px(560.))
+                    .max_h(px(480.))
+                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                        this.dismiss_top_layer(cx);
+                    }))
+                    .child(ui::dialog_header(
+                        "匹配完成",
+                        Some(format!(
+                            "成功 {} 首 · 失败 {} 首 · 共 {} 首",
+                            report.success, report.failed, report.total
+                        )),
+                        Some(
+                            ui::icon_button("close-match-report", "x", "关闭")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.match_report = None;
+                                    this.close_overlay(crate::overlays::Overlay::MatchReport, cx);
+                                }))
+                                .into_any_element(),
+                        ),
+                    ))
+                    .child(
+                        div().flex_1().min_h_0().overflow_hidden().child(
+                            div()
+                                .id("match-report-scroll")
+                                .size_full()
+                                .py(px(8.))
+                                .scrollable(ScrollbarAxis::Vertical)
+                                .child(div().w_full().flex().flex_col().children(rows)),
+                        ),
+                    )
+                    .child(ui::dialog_footer(
+                        Some("失败项保持在曲库中，可稍后重试".into()),
+                        vec![
+                            ui::button("match-report-done", "知道了")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.match_report = None;
+                                    this.close_overlay(crate::overlays::Overlay::MatchReport, cx);
+                                }))
+                                .into_any_element(),
+                        ],
+                    )),
+            ))
+            .into_any_element()
+    }
     pub(crate) fn render_library_folders_dialog(&self, cx: &mut Context<Self>) -> AnyElement {
         ui::modal_scrim("library-folders-dialog")
             .children(ui::layout_probe("library-folders-dialog"))
@@ -1068,7 +1133,30 @@ impl MusicDesk {
             format!("{visible} 首歌曲 · {hint}")
         };
         let mut actions = Vec::new();
-        if writable && !self.matching_busy {
+        if self.matching_busy {
+            actions.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(ui::loading_dots(6.))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(ui::tokens::text_secondary())
+                            .child(format!(
+                                "匹配中 {}/{} · 成功 {}",
+                                self.match_done, self.match_total, self.match_success
+                            )),
+                    )
+                    .child(
+                        ui::button("cancel-tag-matching", "停止").on_click(cx.listener(
+                            |this, _, _, _| this.match_cancel.store(true, Ordering::Relaxed),
+                        )),
+                    )
+                    .into_any_element(),
+            );
+        } else if writable {
             actions.push(
                 ui::button("auto-match-selection", "自动匹配")
                     .child(ui::icon("scan-search", 14., muted()))
