@@ -659,7 +659,10 @@ impl crate::MusicDesk {
                                             return;
                                         }
                                         this.workbench_selected_step = None;
-                                        this.workbench_editor_open = true;
+                                        this.open_overlay(
+                                            crate::overlays::Overlay::WorkflowEditor,
+                                            cx,
+                                        );
                                         let parallelism = this
                                             .workbench_state
                                             .workflows
@@ -902,7 +905,7 @@ impl crate::MusicDesk {
                             .when_some(
                                 selected_flow
                                     .clone()
-                                    .filter(|_| self.workbench_editor_open),
+                                    .filter(|_| self.overlay_open(crate::overlays::Overlay::WorkflowEditor)),
                                 |d, flow| {
                                 let flow_id = flow.id.clone();
                                 let steps = flow.steps.clone();
@@ -1146,10 +1149,10 @@ impl crate::MusicDesk {
                             ),
                     ),
             )
-            .when(self.workbench_editor_open, |d| {
+            .when(self.overlay_open(crate::overlays::Overlay::WorkflowEditor), |d| {
                 d.child(self.render_workflow_editor(cx))
             })
-            .when(self.workbench_action_editor_open, |d| {
+            .when(self.overlay_open(crate::overlays::Overlay::ActionLibrary), |d| {
                 d.child(self.render_action_library(cx))
             })
             .when(self.workbench_pending_action_import.is_some(), |d| {
@@ -1520,7 +1523,10 @@ impl crate::MusicDesk {
                         Some(
                             ui::icon_button("workbench-editor-close", "x", "关闭编辑器")
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.workbench_editor_open = false;
+                                    this.close_overlay(
+                                        crate::overlays::Overlay::WorkflowEditor,
+                                        cx,
+                                    );
                                     cx.notify();
                                 }))
                                 .into_any_element(),
@@ -1648,7 +1654,10 @@ impl crate::MusicDesk {
                             .border_color(crate::workspace::line())
                             .child(ui::button("workbench-editor-cancel", "取消").on_click(
                                 cx.listener(|this, _, _, cx| {
-                                    this.workbench_editor_open = false;
+                                    this.close_overlay(
+                                        crate::overlays::Overlay::WorkflowEditor,
+                                        cx,
+                                    );
                                     cx.notify();
                                 }),
                             ))
@@ -1687,7 +1696,10 @@ impl crate::MusicDesk {
                                             flow.parallelism = parallelism;
                                         }
                                         this.workbench_persist(cx);
-                                        this.workbench_editor_open = false;
+                                        this.close_overlay(
+                                            crate::overlays::Overlay::WorkflowEditor,
+                                            cx,
+                                        );
                                         cx.notify();
                                     })),
                             ),
@@ -1722,7 +1734,7 @@ impl crate::MusicDesk {
                         Some(
                             ui::icon_button("workbench-action-close", "x", "关闭动作库")
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.workbench_action_editor_open = false;
+                                    this.close_overlay(crate::overlays::Overlay::ActionLibrary, cx);
                                     cx.notify();
                                 }))
                                 .into_any_element(),
@@ -1889,7 +1901,7 @@ impl crate::MusicDesk {
     }
 
     fn workbench_open_action_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.workbench_action_editor_open = true;
+        self.open_overlay(crate::overlays::Overlay::ActionLibrary, cx);
         self.workbench_action_selected_id = None;
         self.workbench_action_target = ActionTarget::AudioFile;
         self.workbench_action_input_rows.clear();
@@ -2656,7 +2668,7 @@ impl crate::MusicDesk {
         let flow = Workflow::default();
         self.workbench_selected = Some(flow.id.clone());
         self.workbench_selected_step = None;
-        self.workbench_editor_open = true;
+        self.open_overlay(crate::overlays::Overlay::WorkflowEditor, cx);
         self.workbench_state.workflows.push(flow);
         self.workbench_name_input
             .update(cx, |input, cx| input.set_value("新建流程", window, cx));

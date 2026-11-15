@@ -19,6 +19,7 @@ mod lyric_timeline;
 mod lyric_workspace;
 mod lyrics;
 mod matching;
+mod overlays;
 mod plugins;
 mod preferences;
 mod provider;
@@ -121,8 +122,7 @@ struct MusicDesk {
     workbench_metadata_loading: bool,
     workbench_metadata_refresh_pending: bool,
     workbench_collapsed_groups: std::collections::HashSet<String>,
-    workbench_editor_open: bool,
-    workbench_action_editor_open: bool,
+
     workbench_pending_action_import: Option<workbench::CustomAction>,
     workbench_pending_flow_import: Option<workbench::WorkflowBundle>,
     workbench_action_selected_id: Option<String>,
@@ -160,8 +160,8 @@ struct MusicDesk {
     search_generation: u64,
     search_query: String,
     selection_anchor: Option<std::path::PathBuf>,
-    match_picker_open: bool,
-    cover_viewer: bool,
+
+    overlays: overlays::OverlayStack,
     cover_zoom: f32,
     cover_scroll: gpui::ScrollHandle,
     thumbnail_cache: HashMap<String, Option<Arc<gpui::Image>>>,
@@ -170,7 +170,7 @@ struct MusicDesk {
     selected_paths: std::collections::HashSet<std::path::PathBuf>,
     library_filter: Entity<InputState>,
     library_busy: bool,
-    library_folders_dialog_open: bool,
+
     folder_dialog_open: bool,
     directory_watch: HashMap<std::path::PathBuf, watcher::DirectoryWatch>,
     library_scanner: Arc<std::sync::Mutex<watcher::Scanner>>,
@@ -229,7 +229,7 @@ struct MusicDesk {
     lyric_capture_last: Option<(usize, Option<usize>)>,
     lyric_timing_started: Option<(usize, usize)>,
     lyric_output_intent: Option<u8>,
-    lyric_calibration_open: bool,
+
     lyric_analysis: Option<Arc<gpui::Image>>,
     lyric_timeline: lyric_timeline::Timeline,
     lyric_analysis_busy: bool,
@@ -345,7 +345,7 @@ impl MusicDesk {
         self.lyric_redo.clear();
         self.lyric_mode = lyrics::Mode::Preview;
         self.lyric_calibration.stop();
-        self.lyric_calibration_open = false;
+        self.close_overlay(crate::overlays::Overlay::Calibration, cx);
         self.lyric_structure_node = 0;
         self.lyric_analysis_cancel.store(true, Ordering::Relaxed);
         self.lyric_analysis = None;
@@ -595,6 +595,7 @@ fn main() {
                         MusicDesk {
                             #[cfg(target_os = "windows")]
                             tray: None,
+                            overlays: overlays::OverlayStack::default(),
                             focus_handle: cx.focus_handle(),
                             search_input,
                             key_input,
@@ -642,8 +643,6 @@ fn main() {
                             workbench_metadata_loading: false,
                             workbench_metadata_refresh_pending: false,
                             workbench_collapsed_groups: Default::default(),
-                            workbench_editor_open: false,
-                            workbench_action_editor_open: false,
                             workbench_pending_action_import: None,
                             workbench_pending_flow_import: None,
                             workbench_action_selected_id: None,
@@ -715,8 +714,6 @@ fn main() {
                             search_generation: 0,
                             search_query: String::new(),
                             selection_anchor: None,
-                            match_picker_open: false,
-                            cover_viewer: false,
                             cover_zoom: 1.,
                             cover_scroll: gpui::ScrollHandle::new(),
                             thumbnail_cache: Default::default(),
@@ -727,7 +724,6 @@ fn main() {
                                 InputState::new(window, cx).placeholder("筛选标题、歌手或文件名")
                             }),
                             library_busy: false,
-                            library_folders_dialog_open: false,
                             folder_dialog_open: false,
                             directory_watch: Default::default(),
                             library_scanner: Arc::new(std::sync::Mutex::new(
@@ -808,7 +804,6 @@ fn main() {
                             lyric_capture_last: None,
                             lyric_timing_started: None,
                             lyric_output_intent: None,
-                            lyric_calibration_open: false,
                             lyric_analysis: None,
                             lyric_timeline: Default::default(),
                             lyric_analysis_busy: false,

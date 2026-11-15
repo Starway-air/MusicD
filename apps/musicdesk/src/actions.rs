@@ -1017,7 +1017,7 @@ impl MusicDesk {
                         }
                         this.chosen_candidate = Some(index);
                         this.show_candidates = false;
-                        this.match_picker_open = false;
+                        this.close_overlay(crate::overlays::Overlay::MatchPicker, cx);
                         this.status = if staged.is_empty() {
                             "按设置保留已有标签，或此候选没有可用字段；可以直接手动编辑。".into()
                         } else if warnings.is_empty() {

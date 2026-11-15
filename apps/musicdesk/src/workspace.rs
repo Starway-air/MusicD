@@ -822,7 +822,7 @@ impl MusicDesk {
             return;
         }
         self.editor_matching = find;
-        self.match_picker_open = false;
+        self.close_overlay(crate::overlays::Overlay::MatchPicker, cx);
         self.match_scope = MatchScope::Configured;
         self.show_candidates = false;
         self.library_fields = [false; 22];

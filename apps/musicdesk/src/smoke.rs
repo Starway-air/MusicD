@@ -110,12 +110,15 @@ impl MusicDesk {
                 | "workbench-scroll",
             ) => {
                 self.page = Page::Workbench;
-                self.workbench_editor_open =
-                    std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("workbench-editor");
-                self.workbench_action_editor_open = matches!(
+                if std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("workbench-editor") {
+                    self.open_overlay(crate::overlays::Overlay::WorkflowEditor, cx);
+                }
+                if matches!(
                     std::env::var("MUSICDESK_TEST_PAGE").as_deref(),
                     Ok("workbench-actions" | "workbench-action-review")
-                );
+                ) {
+                    self.open_overlay(crate::overlays::Overlay::ActionLibrary, cx);
+                }
                 self.workbench_state.folders = self
                     .library_tracks
                     .first()
@@ -300,8 +303,9 @@ impl MusicDesk {
                 | "library-folders-dialog",
             ) => {
                 self.page = Page::Library;
-                self.library_folders_dialog_open =
-                    std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("library-folders-dialog");
+                if std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("library-folders-dialog") {
+                    self.open_overlay(crate::overlays::Overlay::LibraryFolders, cx);
+                }
                 self.settings.library_grid = std::env::var("MUSICDESK_TEST_PAGE").as_deref()
                     != Ok("library-list")
                     && std::env::var("MUSICDESK_TEST_PAGE").as_deref() != Ok("library-grouped");
@@ -489,10 +493,12 @@ impl MusicDesk {
                     self.set_draft_cover(Some(Arc::new(png.into_inner())));
                     self.draft_original_cover = self.draft_cover.clone();
                 }
-                self.match_picker_open = matches!(
+                if matches!(
                     std::env::var("MUSICDESK_TEST_PAGE").as_deref(),
                     Ok("candidates" | "cover-candidates")
-                );
+                ) {
+                    self.open_overlay(crate::overlays::Overlay::MatchPicker, cx);
+                }
                 if std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("cover-candidates") {
                     self.match_scope = workspace::MatchScope::Single(8);
                     if let Ok(url) = std::env::var("MUSICDESK_TEST_COVER_URL") {
@@ -706,7 +712,7 @@ impl MusicDesk {
                         }
                     }
                     if page == "lyrics-calibration" {
-                        self.lyric_calibration_open = true;
+                        self.open_overlay(crate::overlays::Overlay::Calibration, cx);
                         self.lyric_mode = lyrics::Mode::Preview;
                     }
                     if page == "lyrics-raw" {

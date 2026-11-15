@@ -1,0 +1,239 @@
+//! Ordered modal stack. One source of truth for which layer is on top,
+//! which layer Escape dismisses and how overlays are stacked when drawn.
+
+/// Modal layers, bottom to top. Order of the enum is the stacking order.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Overlay {
+    LibraryFolders,
+    MatchPicker,
+    CoverViewer,
+    Calibration,
+    WorkflowEditor,
+    ActionLibrary,
+}
+
+impl Overlay {
+    /// Lower values are drawn below higher ones; two overlays of the same kind
+    /// cannot be open at once.
+    fn rank(self) -> u8 {
+        self as u8
+    }
+}
+
+/// The stack itself never touches GPUI; callers notify the window.
+#[derive(Default, Debug)]
+pub(crate) struct OverlayStack {
+    stack: Vec<Overlay>,
+}
+
+impl OverlayStack {
+    pub(crate) fn is_open(&self, overlay: Overlay) -> bool {
+        self.stack.contains(&overlay)
+    }
+
+    pub(crate) fn top(&self) -> Option<Overlay> {
+        self.stack
+            .iter()
+            .max_by_key(|overlay| overlay.rank())
+            .copied()
+    }
+
+    /// Returns true when the stack changed.
+    pub(crate) fn push(&mut self, overlay: Overlay) -> bool {
+        if self.is_open(overlay) {
+            return false;
+        }
+        self.stack.push(overlay);
+        self.stack.sort_by_key(|overlay| overlay.rank());
+        true
+    }
+
+    /// Returns true when the overlay was present and got removed.
+    pub(crate) fn pop(&mut self, overlay: Overlay) -> bool {
+        let before = self.stack.len();
+        self.stack.retain(|item| *item != overlay);
+        self.stack.len() != before
+    }
+
+    pub(crate) fn pop_top(&mut self) -> Option<Overlay> {
+        let top = self.top()?;
+        self.pop(top);
+        Some(top)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn kinds(&self) -> Vec<Overlay> {
+        self.stack.clone()
+    }
+}
+
+impl crate::MusicDesk {
+    pub(crate) fn overlay_open(&self, overlay: Overlay) -> bool {
+        self.overlays.is_open(overlay)
+    }
+
+    pub(crate) fn open_overlay(&mut self, overlay: Overlay, cx: &mut gpui::Context<Self>) {
+        if self.overlays.push(overlay) {
+            cx.notify();
+        }
+    }
+
+    /// Matching keeps its picker on screen: Escape must not drop the search context.
+    pub(crate) fn overlay_dismiss_blocked(&self, overlay: Overlay) -> bool {
+        match overlay {
+            Overlay::MatchPicker => self.matching_busy || self.candidate_searching,
+            _ => false,
+        }
+    }
+
+    pub(crate) fn close_overlay(&mut self, overlay: Overlay, cx: &mut gpui::Context<Self>) {
+        if self.overlays.pop(overlay) {
+            cx.notify();
+        }
+    }
+}
+/// Which layer one Escape press dismisses. Order is the visual stacking order.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum OverlayKind {
+    LyricGesture,
+    LibraryMenu,
+    SidebarDrag,
+    SettingsSubpage,
+    LibrarySelection,
+    WorkbenchSelection,
+    SettingsPage,
+}
+
+/// Snapshot of which dismissible layers are currently present.
+#[derive(Clone, Copy, Default, Debug)]
+pub(crate) struct OverlayPresence {
+    pub lyric_gesture: bool,
+    pub library_menu: bool,
+    pub sidebar_drag: bool,
+    pub settings_subpage: bool,
+    pub library_selection: bool,
+    pub workbench_selection: bool,
+    pub settings_page: bool,
+}
+
+/// Pure ordering: the first present layer wins, topmost first.
+pub(crate) fn top_overlay(presence: &OverlayPresence) -> Option<OverlayKind> {
+    use OverlayKind::*;
+    let ordered = [
+        (presence.lyric_gesture, LyricGesture),
+        (presence.library_menu, LibraryMenu),
+        (presence.sidebar_drag, SidebarDrag),
+        (presence.settings_subpage, SettingsSubpage),
+        (presence.library_selection, LibrarySelection),
+        (presence.workbench_selection, WorkbenchSelection),
+        (presence.settings_page, SettingsPage),
+    ];
+    ordered
+        .into_iter()
+        .find_map(|(present, kind)| present.then_some(kind))
+}
+
+impl crate::MusicDesk {
+    /// Escape handling in one place: modal stack first, then transient layers.
+    pub(crate) fn dismiss_top_layer(&mut self, cx: &mut gpui::Context<Self>) {
+        if let Some(overlay) = self.overlays.top() {
+            if !self.overlay_dismiss_blocked(overlay) {
+                self.overlays.pop_top();
+                cx.notify();
+            }
+            return;
+        }
+        self.dismiss_transient_layer(cx);
+    }
+
+    /// Non-mutating snapshot used by `top_overlay` so the order has one source.
+    fn overlay_presence(&self) -> OverlayPresence {
+        let settings_page = self.page == crate::Page::Settings;
+        OverlayPresence {
+            lyric_gesture: self.lyric_output_intent.is_some() || self.timeline_drag_active(),
+            library_menu: self.library_menu.is_some(),
+            sidebar_drag: self.sidebar_drag,
+            settings_subpage: settings_page && self.settings_page.parent() != self.settings_page,
+            library_selection: self.page == crate::Page::Library
+                && !self.editor_open
+                && !self.lyric_editor_open
+                && !self.matching_busy,
+            workbench_selection: self.page == crate::Page::Workbench
+                && !self.workbench_selected_assets.is_empty(),
+            settings_page,
+        }
+    }
+
+    fn dismiss_transient_layer(&mut self, cx: &mut gpui::Context<Self>) {
+        let Some(top) = top_overlay(&self.overlay_presence()) else {
+            return;
+        };
+        match top {
+            OverlayKind::LyricGesture => {
+                self.lyric_output_intent = None;
+                self.cancel_timeline_drag();
+                cx.notify();
+            }
+            OverlayKind::LibraryMenu => {
+                self.library_menu = None;
+                cx.notify();
+            }
+            OverlayKind::SidebarDrag => {
+                self.sidebar_drag = false;
+                self.persist_preferences(cx);
+            }
+            OverlayKind::SettingsSubpage => {
+                self.navigate_settings(self.settings_page.parent(), cx);
+            }
+            OverlayKind::LibrarySelection => {
+                self.library_batch = false;
+                self.selected_paths.clear();
+                cx.notify();
+            }
+            OverlayKind::WorkbenchSelection => {
+                self.workbench_selected_assets.clear();
+                self.workbench_selection_anchor = None;
+                cx.notify();
+            }
+            OverlayKind::SettingsPage => self.close_settings(cx),
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::{Overlay, OverlayStack};
+
+    #[test]
+    fn pushing_keeps_one_entry_per_layer_and_orders_by_rank() {
+        let mut stack = OverlayStack::default();
+        assert!(stack.push(Overlay::ActionLibrary));
+        assert!(stack.push(Overlay::LibraryFolders));
+        assert!(!stack.push(Overlay::ActionLibrary));
+        assert_eq!(
+            stack.kinds(),
+            vec![Overlay::LibraryFolders, Overlay::ActionLibrary]
+        );
+        assert_eq!(stack.top(), Some(Overlay::ActionLibrary));
+    }
+
+    #[test]
+    fn popping_top_walks_back_down_the_stack() {
+        let mut stack = OverlayStack::default();
+        stack.push(Overlay::MatchPicker);
+        stack.push(Overlay::CoverViewer);
+        assert_eq!(stack.pop_top(), Some(Overlay::CoverViewer));
+        assert_eq!(stack.pop_top(), Some(Overlay::MatchPicker));
+        assert_eq!(stack.pop_top(), None);
+        assert!(stack.top().is_none());
+    }
+
+    #[test]
+    fn closing_a_layer_below_the_top_keeps_the_top_open() {
+        let mut stack = OverlayStack::default();
+        stack.push(Overlay::LibraryFolders);
+        stack.push(Overlay::WorkflowEditor);
+        assert!(stack.pop(Overlay::LibraryFolders));
+        assert_eq!(stack.top(), Some(Overlay::WorkflowEditor));
+        assert!(!stack.pop(Overlay::LibraryFolders));
+    }
+}

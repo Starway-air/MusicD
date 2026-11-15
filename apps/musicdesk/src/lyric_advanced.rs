@@ -449,7 +449,7 @@ impl MusicDesk {
                     .update(cx, |this, cx| {
                         if !this.lyric_editor_open
                             || this.page != Page::Library
-                            || !this.lyric_calibration_open
+                            || !this.overlay_open(crate::overlays::Overlay::Calibration)
                         {
                             this.lyric_calibration.stop();
                             return false;
@@ -627,7 +627,10 @@ impl MusicDesk {
                                                 this.settings = next;
                                                 this.lyric_latency = r.delay_ms;
                                                 this.lyric_calibration.stop();
-                                                this.lyric_calibration_open = false;
+                                                this.close_overlay(
+                                                    crate::overlays::Overlay::Calibration,
+                                                    cx,
+                                                );
                                                 this.status =
                                                     format!("已保存输入补偿 {} ms", r.delay_ms);
                                             }
@@ -646,7 +649,7 @@ impl MusicDesk {
     }
     pub(crate) fn close_lyric_calibration(&mut self, cx: &mut Context<Self>) {
         self.lyric_calibration.stop();
-        self.lyric_calibration_open = false;
+        self.close_overlay(crate::overlays::Overlay::Calibration, cx);
         cx.notify();
     }
     pub(crate) fn render_calibration_dialog(&self, cx: &mut Context<Self>) -> impl IntoElement {

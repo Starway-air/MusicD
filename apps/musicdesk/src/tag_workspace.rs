@@ -92,10 +92,14 @@ impl MusicDesk {
                         }),
                     ),
             )
-            .when(self.cover_viewer, |d| d.child(self.render_cover_viewer(cx)))
-            .when(self.match_picker_open, |d| {
-                d.child(self.render_match_picker(cx))
-            })
+            .when(
+                self.overlay_open(crate::overlays::Overlay::CoverViewer),
+                |d| d.child(self.render_cover_viewer(cx)),
+            )
+            .when(
+                self.overlay_open(crate::overlays::Overlay::MatchPicker),
+                |d| d.child(self.render_match_picker(cx)),
+            )
     }
     pub(crate) fn open_match_picker(&mut self, scope: MatchScope, cx: &mut Context<Self>) {
         if self.matching_busy {
@@ -105,7 +109,7 @@ impl MusicDesk {
             .candidates
             .scroll_to_item(0, ScrollStrategy::Top);
         self.match_scope = scope;
-        self.match_picker_open = true;
+        self.open_overlay(crate::overlays::Overlay::MatchPicker, cx);
         self.find_candidates(cx);
         cx.notify();
     }
@@ -129,7 +133,7 @@ impl MusicDesk {
                     Some(
                         ui::icon_button("close-match-dialog", "x", "关闭候选窗口")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.match_picker_open = false;
+                                this.close_overlay(crate::overlays::Overlay::MatchPicker, cx);
                                 cx.notify();
                             }))
                             .into_any_element(),
@@ -426,7 +430,7 @@ impl MusicDesk {
                             cx.listener(|this, e: &MouseDownEvent, window, cx| {
                                 if e.click_count == 2 {
                                     this.focus_handle.focus(window);
-                                    this.cover_viewer = true;
+                                    this.open_overlay(crate::overlays::Overlay::CoverViewer, cx);
                                     this.cover_zoom = 1.;
                                     this.cover_scroll.set_offset(point(px(0.), px(0.)));
                                     cx.notify();
@@ -939,7 +943,7 @@ impl MusicDesk {
                         .child(
                             ui::icon_button("cover-viewer-close", "x", "关闭预览").on_click(
                                 cx.listener(|this, _, _, cx| {
-                                    this.cover_viewer = false;
+                                    this.close_overlay(crate::overlays::Overlay::CoverViewer, cx);
                                     cx.notify();
                                 }),
                             ),

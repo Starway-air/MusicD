@@ -210,7 +210,9 @@ impl MusicDesk {
         if !self.lyric_editor_open || self.page != Page::Library {
             return;
         }
-        if self.lyric_calibration_open && matches!(e.keystroke.key.as_str(), "space" | "g") {
+        if self.overlay_open(crate::overlays::Overlay::Calibration)
+            && matches!(e.keystroke.key.as_str(), "space" | "g")
+        {
             if !e.is_held {
                 self.lyric_calibration.press();
             }
@@ -218,7 +220,7 @@ impl MusicDesk {
             cx.notify();
             return;
         }
-        if self.lyric_calibration_open {
+        if self.overlay_open(crate::overlays::Overlay::Calibration) {
             if e.keystroke.key == "escape" {
                 self.close_lyric_calibration(cx);
             }
@@ -1260,9 +1262,10 @@ impl MusicDesk {
                     .py_1()
                     .child(label(self.status.clone()).truncate()),
             )
-            .when(self.lyric_calibration_open, |d| {
-                d.child(self.render_calibration_dialog(cx))
-            })
+            .when(
+                self.overlay_open(crate::overlays::Overlay::Calibration),
+                |d| d.child(self.render_calibration_dialog(cx)),
+            )
             .when_some(self.lyric_output_intent, |d, intent| {
                 let buttons = div()
                     .flex()
@@ -1835,7 +1838,7 @@ impl MusicDesk {
                             return;
                         }
                         this.playback = None;
-                        this.lyric_calibration_open = true;
+                        this.open_overlay(crate::overlays::Overlay::Calibration, cx);
                         this.focus_handle.focus(window);
                         cx.notify();
                     }),

@@ -10,59 +10,6 @@ use gpui::{prelude::*, *};
 
 actions!(musicdesk, [ToggleSidebar, CloseSettings, SelectLibraryAll]);
 
-/// Which layer one Escape press dismisses. Order is the visual stacking order.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum OverlayKind {
-    LibraryFolders,
-    CoverViewer,
-    Calibration,
-    LyricGesture,
-    LibraryMenu,
-    SidebarDrag,
-    SettingsSubpage,
-    MatchPicker,
-    LibrarySelection,
-    WorkbenchSelection,
-    SettingsPage,
-}
-
-/// Snapshot of which dismissible layers are currently present.
-#[derive(Clone, Copy, Default, Debug)]
-pub(crate) struct OverlayPresence {
-    pub library_folders: bool,
-    pub cover_viewer: bool,
-    pub calibration: bool,
-    pub lyric_gesture: bool,
-    pub library_menu: bool,
-    pub sidebar_drag: bool,
-    pub settings_subpage: bool,
-    pub match_picker: bool,
-    pub library_selection: bool,
-    pub workbench_selection: bool,
-    pub settings_page: bool,
-}
-
-/// Pure ordering: the first present layer wins, topmost first.
-pub(crate) fn top_overlay(presence: &OverlayPresence) -> Option<OverlayKind> {
-    use OverlayKind::*;
-    let ordered = [
-        (presence.library_folders, LibraryFolders),
-        (presence.cover_viewer, CoverViewer),
-        (presence.calibration, Calibration),
-        (presence.lyric_gesture, LyricGesture),
-        (presence.library_menu, LibraryMenu),
-        (presence.sidebar_drag, SidebarDrag),
-        (presence.settings_subpage, SettingsSubpage),
-        (presence.match_picker, MatchPicker),
-        (presence.library_selection, LibrarySelection),
-        (presence.workbench_selection, WorkbenchSelection),
-        (presence.settings_page, SettingsPage),
-    ];
-    ordered
-        .into_iter()
-        .find_map(|(present, kind)| present.then_some(kind))
-}
-
 impl Render for MusicDesk {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::DARK_MODE.store(self.dark_mode, std::sync::atomic::Ordering::Relaxed);
@@ -106,7 +53,7 @@ impl Render for MusicDesk {
             })
             .on_key_up(cx.listener(|this, event: &KeyUpEvent, window, cx| {
                 if this.lyric_editor_open
-                    && this.lyric_calibration_open
+                    && this.overlay_open(crate::overlays::Overlay::Calibration)
                     && matches!(event.keystroke.key.as_str(), "space" | "g")
                 {
                     this.lyric_calibration.release();
@@ -124,7 +71,7 @@ impl Render for MusicDesk {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
                     this.lyric_timeline_release(window, cx);
-                    if this.lyric_calibration_open {
+                    if this.overlay_open(crate::overlays::Overlay::Calibration) {
                         this.lyric_calibration.release();
                     }
                 }),
@@ -147,52 +94,7 @@ impl Render for MusicDesk {
             ))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(cx.listener(|this, _: &CloseSettings, _, cx| {
-                // One ordered predicate decides which layer Escape dismisses.
-                let Some(top) = top_overlay(&this.overlay_presence()) else {
-                    return;
-                };
-                match top {
-                    OverlayKind::LibraryFolders => {
-                        this.library_folders_dialog_open = false;
-                        cx.notify();
-                    }
-                    OverlayKind::CoverViewer => {
-                        this.cover_viewer = false;
-                        cx.notify();
-                    }
-                    OverlayKind::Calibration => this.close_lyric_calibration(cx),
-                    OverlayKind::LyricGesture => {
-                        this.lyric_output_intent = None;
-                        this.cancel_timeline_drag();
-                        cx.notify();
-                    }
-                    OverlayKind::LibraryMenu => {
-                        this.library_menu = None;
-                        cx.notify();
-                    }
-                    OverlayKind::SidebarDrag => {
-                        this.sidebar_drag = false;
-                        this.persist_preferences(cx);
-                    }
-                    OverlayKind::SettingsSubpage => {
-                        this.navigate_settings(this.settings_page.parent(), cx);
-                    }
-                    OverlayKind::MatchPicker => {
-                        this.match_picker_open = false;
-                        cx.notify();
-                    }
-                    OverlayKind::LibrarySelection => {
-                        this.library_batch = false;
-                        this.selected_paths.clear();
-                        cx.notify();
-                    }
-                    OverlayKind::WorkbenchSelection => {
-                        this.workbench_selected_assets.clear();
-                        this.workbench_selection_anchor = None;
-                        cx.notify();
-                    }
-                    OverlayKind::SettingsPage => this.close_settings(cx),
-                }
+                this.dismiss_top_layer(cx);
             }))
             .on_action(cx.listener(
                 |this, event: &crate::workbench::WorkbenchAddAction, window, cx| {
@@ -286,28 +188,6 @@ impl Render for MusicDesk {
 }
 
 impl MusicDesk {
-    /// Non-mutating snapshot used by `top_overlay` so Escape order has one source.
-    fn overlay_presence(&self) -> OverlayPresence {
-        let settings_page = self.page == Page::Settings;
-        OverlayPresence {
-            library_folders: self.library_folders_dialog_open,
-            cover_viewer: self.cover_viewer,
-            calibration: self.lyric_calibration_open,
-            lyric_gesture: self.lyric_output_intent.is_some() || self.timeline_drag_active(),
-            library_menu: self.library_menu.is_some(),
-            sidebar_drag: self.sidebar_drag,
-            settings_subpage: settings_page && self.settings_page.parent() != self.settings_page,
-            match_picker: self.match_picker_open,
-            library_selection: self.page == Page::Library
-                && !self.editor_open
-                && !self.lyric_editor_open
-                && !self.matching_busy,
-            workbench_selection: self.page == Page::Workbench
-                && !self.workbench_selected_assets.is_empty(),
-            settings_page,
-        }
-    }
-
     fn sidebar_resize_handle(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("sidebar-resize")
@@ -581,42 +461,5 @@ impl MusicDesk {
                 .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx)))
                 .into_any_element()
         }))
-    }
-}
-#[cfg(test)]
-mod tests {
-    use super::{OverlayKind, OverlayPresence, top_overlay};
-
-    #[test]
-    fn escape_dismisses_the_topmost_present_layer() {
-        assert_eq!(top_overlay(&OverlayPresence::default()), None);
-        let presence = OverlayPresence {
-            library_folders: true,
-            cover_viewer: true,
-            ..Default::default()
-        };
-        assert_eq!(top_overlay(&presence), Some(OverlayKind::LibraryFolders));
-        let presence = OverlayPresence {
-            settings_page: true,
-            settings_subpage: true,
-            ..Default::default()
-        };
-        assert_eq!(top_overlay(&presence), Some(OverlayKind::SettingsSubpage));
-        let presence = OverlayPresence {
-            settings_page: true,
-            ..Default::default()
-        };
-        assert_eq!(top_overlay(&presence), Some(OverlayKind::SettingsPage));
-        let presence = OverlayPresence {
-            library_selection: true,
-            workbench_selection: true,
-            ..Default::default()
-        };
-        assert_eq!(top_overlay(&presence), Some(OverlayKind::LibrarySelection));
-        let presence = OverlayPresence {
-            lyric_gesture: true,
-            ..Default::default()
-        };
-        assert_eq!(top_overlay(&presence), Some(OverlayKind::LyricGesture));
     }
 }
