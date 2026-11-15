@@ -125,6 +125,11 @@ impl MusicDesk {
         }
         cx.notify();
     }
+    /// Non-mutating check used by the Escape overlay ordering.
+    pub(crate) fn timeline_drag_active(&self) -> bool {
+        self.lyric_timeline.drag.is_some()
+    }
+
     pub(crate) fn cancel_timeline_drag(&mut self) -> bool {
         self.lyric_timeline.drag.take().is_some()
     }

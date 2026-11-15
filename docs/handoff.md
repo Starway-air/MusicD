@@ -13,17 +13,18 @@
 - 工作台文件行只显示一次文件名；文件夹/文件行字号统一到 13px，路径仅在不同于文件名时以 11px 次要行显示。
 - 二级界面（未提交）：新增 `modal_scrim`、`dialog_panel`、`dialog_header`、`dialog_footer`、`dialog_entrance`，并应用到曲库文件夹弹窗、匹配/封面候选、打轴校准、封面预览、流程编辑器、动作库、动作包与流程包导入审阅。动作库补回底部“运行样例 / 校验并保存”（此前重构时曾落在正文行内），左侧动作列表改为 13/11px 两行并去掉多余铅笔图标；候选行加匹配度徽标；文件夹弹窗在无目录时显示空状态，新增“完成”关闭。
 - 动效：弹窗 150ms 淡入 + 8px 上移；提示条 120ms 淡入 + 4px 位移，保留原有 300ms 淡出。
+- 设计复盘见 [design-review.md](design-review.md)：列出会推翻的十项实现（巨型状态、布尔浮层、索引数组建模、列表装配重复、异步无作用域、歌词整串模型、曲库无索引、动作执行器、拖拽交互、验收方式）与 P0/P1/P2 路线。已落地其中最小一步：`layout.rs` 的 Escape 改由 `OverlayPresence` + `top_overlay()` 单一有序判定，并加单元测试；浮层状态本身仍是布尔字段，栈化留给 P0。
 - TTML 分组/注音工具（未提交）：结构树 48px → 40px，行内改节点图标 + `div/p/span` 类别徽标 + 声部/角色 + 居中文本 + 右对齐时间段（`开始 – 结束`），选中强调底色、悬停浅底色；操作按钮收进一条分段轨道，“应用字段修改”移到标题行右侧；字段面板改为最多三列、每个输入有边框字段壳，并显式绑定内容宽度，避免右侧字段被裁。注音行的第二行不再重复显示声部。
 - 流程编辑器（未提交）：步骤行 44px（拖动把手 + 序号方标 + 13px 动作名 + 上/下/移除），选中行强调底色与描边；拖动落点用强调色描边；“前插入/后插入”收成一行并可在窄窗口缩短；参数面板字段名改到输入框上方、输入带字段壳、“保存步骤参数”右对齐；`WorkbenchDragPreview` 改为圆角卡片 + 强调描边 + 计数图标。窄窗口隐藏上移/下移按钮（保留整行拖动），并恢复名称与并行度同排以满足步骤列表 ≥100px 的验收约束。
 - TTML 布局探针验证行与内容列几何中心；本轮补了 150% DPI 下的整窗截图（`target/ui-shots/`），但流程拖动、末项滚动、动作复原仍是真实鼠标验收缺口。弹窗入场动画只能通过截图确认终态，动画过程没有逐帧采样证据。
 
 ## 验证与产物
 
-已推送代码提交 `7707072` 已通过 `cargo fmt --all -- --check`、`cargo clippy -p musicdesk --all-targets --locked -- -D warnings`、`cargo test -p musicdesk --locked`（144 passed、0 failed、4 ignored）、Debug 与隔离 Release 构建、`git diff --check`。
+已推送代码提交 `7707072` 已通过 `cargo fmt --all -- --check`、`cargo clippy -p musicdesk --all-targets --locked -- -D warnings`、`cargo test -p musicdesk --locked`（145 passed、0 failed、4 ignored）、Debug 与隔离 Release 构建、`git diff --check`。
 
 本轮 UI 统一改动（未提交）已通过：
 
-- `cargo fmt --all -- --check`、`cargo clippy -p musicdesk --all-targets --locked -- -D warnings`、`cargo test -p musicdesk --locked`：144 passed、0 failed、4 ignored
+- `cargo fmt --all -- --check`、`cargo clippy -p musicdesk --all-targets --locked -- -D warnings`、`cargo test -p musicdesk --locked`：145 passed、0 failed、4 ignored
 - `cargo build -p musicdesk`
 - `scripts/verify-ui-layout.ps1`：`library`、`settings-sources`、`queue`、`workbench`、`lyrics-structure` 在 `820x560`/侧栏 240 通过；`library`、`library-grouped`、`settings-general`、`workbench-scroll`、`lyrics-wrapped`、`tags` 在 `1280x800`/侧栏 360 通过
 - 二级界面探针：`candidates`、`library-folders-dialog`、`workbench-editor`、`workbench-actions`、`workbench-action-review`、`workbench-flow-review`、`lyrics-calibration` 在 `820x560` 通过；`candidates`、`cover-candidates`、`workbench-editor`、`workbench-actions`、`tags`、`library-menu` 在 `1280x800`/侧栏 360 通过
@@ -32,7 +33,7 @@
 
 截图来自隔离测试数据目录（`MUSICDESK_TEST_DATA_DIR` + `MUSICDESK_TEST_PAGE`），不访问真实音乐目录或在线来源。布局探针与截图都只能证明所渲染的几何和外观，不代替真实鼠标操作、真实用户目录或第三方服务验证。
 
-隔离 Windows Release 产物（本轮 UI 改动之后构建）：`target/release/musicdesk.exe`，40,733,184 bytes，SHA256 `91D66B1BFDD2016EC82E989E9FDB3179B11D216E46D2135351A99862B803E005`。此前记录的 `target/workbench-redesign-release/release/musicdesk.exe`（SHA256 `8EC0F7B5…0807`）早于本轮界面改动，只作为旧基线保留。产物位于 Git 忽略目录，不随仓库克隆或提交传递。Release 构建不含 debug fixture，因此截图与隔离数据验收都用 debug 构建；Release 只验证了构建成功与启动后空状态渲染。
+隔离 Windows Release 产物（本轮 UI 改动之后构建）：`target/release/musicdesk.exe`，40,735,232 bytes，SHA256 `F07DFA126B25B419BC303318FA2FE727848D549FD603E25639D6A416A2C22B2A`。此前记录的 `target/workbench-redesign-release/release/musicdesk.exe`（SHA256 `8EC0F7B5…0807`）早于本轮界面改动，只作为旧基线保留。产物位于 Git 忽略目录，不随仓库克隆或提交传递。Release 构建不含 debug fixture，因此截图与隔离数据验收都用 debug 构建；Release 只验证了构建成功与启动后空状态渲染。
 
 `AGENTS.md`、`README.md` 与 `docs/*.md` 仍有未提交修改（上一轮文档清理 + 本轮 UI 说明）；应用源码 8 个文件与 3 个新增 SVG 图标同样未提交。
 
