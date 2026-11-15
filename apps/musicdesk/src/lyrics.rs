@@ -1533,6 +1533,21 @@ mod advanced_regressions {
         assert_eq!(single.lines[0].words.len(), 1);
     }
     #[test]
+    fn ttml_patching_touches_only_the_edited_line() {
+        let source = r#"<tt xmlns="http://www.w3.org/ns/ttml"><body><div><p begin="1s" end="2s">甲</p><p begin="3s" end="4s">乙</p></div></body></tt>"#;
+        let mut document = Document::parse(source);
+        let before = document.render(Output::Ttml);
+        document.lines[1].text = "乙改".into();
+        let after = document.render(Output::Ttml);
+        let untouched = r#"<p begin="1s" end="2s">甲</p>"#;
+        assert!(before.contains(untouched));
+        assert!(
+            after.contains(untouched),
+            "an untouched line keeps its original markup instead of being re-rendered"
+        );
+        assert!(after.contains("乙改"), "the edited line is patched");
+    }
+    #[test]
     fn ttml_parallel_groups_keep_document_order_and_export_chronologically() {
         let source = r#"<tt><body><div><p begin="3s" end="4s">A</p></div><div><p begin="1s" end="2s">B</p></div></body></tt>"#;
         let d = Document::parse(source);
