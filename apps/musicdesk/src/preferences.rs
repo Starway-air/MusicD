@@ -1118,7 +1118,14 @@ impl MusicDesk {
                 if collapsed {
                     continue;
                 }
-                rows.push(
+                let mut nested = div()
+                    .w_full()
+                    .pl(px(42.))
+                    .border_l_1()
+                    .border_color(ui::tokens::border_soft())
+                    .flex()
+                    .flex_col();
+                nested = nested.child(
                     ui::row(
                         "自动扫描",
                         Some("扫描并纳入曲库".into()),
@@ -1138,7 +1145,7 @@ impl MusicDesk {
                     )
                     .into_any_element(),
                 );
-                rows.push(
+                nested = nested.child(
                     ui::row(
                         "自动匹配标签",
                         Some("新文件进入后自动补全标签".into()),
@@ -1161,6 +1168,7 @@ impl MusicDesk {
                     )
                     .into_any_element(),
                 );
+                rows.push(nested.into_any_element());
             }
         }
         let body = div()
