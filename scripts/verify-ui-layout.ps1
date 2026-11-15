@@ -29,6 +29,9 @@ try {
                 if(Test-Path -LiteralPath $boundsPath){try{$bounds=Get-Content -LiteralPath $boundsPath -Raw | ConvertFrom-Json}catch{}}
                 $needed=if($pageName -like 'library*'){'library-footer'}elseif($pageName -like 'workbench*'){'workbench-root'}elseif($pageName -eq 'settings'){'match-field-grid'}elseif($pageName -in @('candidates','cover-candidates')){'match-dialog'}else{'window'}
                 $ready=$null -ne $bounds -and $null -ne $bounds.$needed
+                if($pageName -like 'settings*'){
+                    $ready=$null -ne $bounds -and @($bounds.PSObject.Properties | Where-Object {$_.Name -like 'settings-control:*'}).Count -gt 0
+                }
             } while(-not $ready -and -not $appProcess.HasExited -and (Get-Date) -lt $deadline)
             Start-Sleep -Milliseconds 1500
             $interaction=$null
@@ -159,8 +162,13 @@ try {
                 if($button.y -lt $footer.y -or ($button.y+$button.height) -gt ($footer.y+$footer.height+1)){throw 'Save button must remain in the fixed footer'}
             }
             if($pageName -like 'settings*'){
-                $edges=@($bounds.PSObject.Properties | Where-Object {$_.Name -like 'settings-control:*'} | ForEach-Object {[math]::Round($_.Value.x+$_.Value.width,1)} | Select-Object -Unique)
-                if($edges.Count -eq 0 -or (($edges | Measure-Object -Maximum).Maximum-($edges | Measure-Object -Minimum).Minimum) -gt 1){throw "Settings controls not aligned: $edges"}
+                $controlProps=@($bounds.PSObject.Properties | Where-Object {$_.Name -like 'settings-control:*'})
+                # Rows built with ui::row emit these probes; pages of cards (plugins) do not.
+                $rowPages=@('settings','settings-general','settings-sources','settings-lyric-sources','settings-tag-sources','settings-cover-sources','settings-download-sources')
+                if($controlProps.Count -eq 0 -and $pageName -in $rowPages){throw "Settings rows are missing layout probes: $pageName"}
+                $edges=@($controlProps | ForEach-Object {[math]::Round($_.Value.x+$_.Value.width,1)} | Select-Object -Unique)
+                if($edges.Count -gt 1 -and (($edges | Measure-Object -Maximum).Maximum-($edges | Measure-Object -Minimum).Minimum) -gt 1){throw "Settings controls not aligned: $edges"}
+                if($edges.Count -eq 0){Write-Warning "No ui::row controls on $pageName; alignment skipped"}
                 $window=$bounds.window
                 foreach($property in $bounds.PSObject.Properties | Where-Object {$_.Name -like 'settings-control:*'}) {
                     $control=$property.Value

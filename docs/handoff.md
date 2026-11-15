@@ -20,6 +20,8 @@
 - P1.2a（完成）：新增 `index.rs`，用 SQLite（`rusqlite` bundled）缓存已读标签：键为路径 + (size, mtime)，命中且指纹一致时直接用缓存元数据，文件改动则回退读盘；每次扫描结束清理已消失文件的记录，删除数据库可安全重建。扫描器通过 `Scanner::new(Option<SharedIndex>)` 接入，索引文件放在数据目录（调试时跟随测试数据目录）。列表仍用内存视图，分页查询与 FTS 留到需要时。
 - P2.1a（完成）：歌词撤销从“整段源码快照栈（50 份）”改为 `edit_journal` 的区间操作日志：每次 `replace_lyric_source` 记录最小 diff（公共前后缀 + 单段替换），撤销回滚该区间、重做再应用；历史上限 200，遇到文本不匹配（外部改动）拒绝执行而不是写坏内容。多字节文本只在字符边界切分，有单测覆盖。结构化 AST 第一层（P2.1b-1）已做：`lyrics::Line` 增加稳定 `LineId`，解析时统一编号，`Document::carry_ids_from` 在改词后按“时间戳 + 文本”把旧 ID 交给未变的行、编辑器改原文后选中不再跳到别的句子上；`line_id`/`line_index` 提供双向查找。逐词选择与 TTML 节点身份仍按下标/区间，是下一层。
 - P2.2（完成）：新增 `workbench_actions.rs`，`ActionExecutor` trait + 注册表（重命名/移动/复制三个内置执行器），预览与执行共用同一入口，未接入的动作仍报“动作尚未接入执行器”；执行器状态提示改由注册表判断。每次流程执行追加一行 `workbench-runs.jsonl`（时间、流程 ID/名称、文件数、成功/失败数、前 5 条错误），便于回溯批量操作。
+- 2026-11-15 P2 交付复核：`verify-ui-layout.ps1` 修了三处——设置页等 `settings-control:*` 探针就绪（原先只等 `window`，冷启动会误判“未对齐”）、对齐检查只对使用 `ui::row` 的页面强制（插件页是卡片，缺探针时明确告警而不是假失败）、成功结束时 `exit 0`。随后全量探针：820×560 共 35 页通过（含 `lyrics-workflows`、`library-shortcuts` 两项交互全绿），1280×800/侧栏 360 共 11 页通过。Release 42,418,176 bytes，SHA256 见上（比 P0 增加约 1.7 MB，来自 bundled SQLite）。
+- 已知缺口：设置-插件页没有 `ui::row` 行，因此没有 `settings-control:*` 对齐探针，只跑几何边界检查。
 - 设计复盘见 [design-review.md](design-review.md)：列出会推翻的十项实现（巨型状态、布尔浮层、索引数组建模、列表装配重复、异步无作用域、歌词整串模型、曲库无索引、动作执行器、拖拽交互、验收方式）与 P0/P1/P2 路线。已落地其中最小一步：`layout.rs` 的 Escape 改由 `OverlayPresence` + `top_overlay()` 单一有序判定，并加单元测试；浮层状态本身仍是布尔字段，栈化留给 P0。
 - TTML 分组/注音工具（未提交）：结构树 48px → 40px，行内改节点图标 + `div/p/span` 类别徽标 + 声部/角色 + 居中文本 + 右对齐时间段（`开始 – 结束`），选中强调底色、悬停浅底色；操作按钮收进一条分段轨道，“应用字段修改”移到标题行右侧；字段面板改为最多三列、每个输入有边框字段壳，并显式绑定内容宽度，避免右侧字段被裁。注音行的第二行不再重复显示声部。
 - 流程编辑器（未提交）：步骤行 44px（拖动把手 + 序号方标 + 13px 动作名 + 上/下/移除），选中行强调底色与描边；拖动落点用强调色描边；“前插入/后插入”收成一行并可在窄窗口缩短；参数面板字段名改到输入框上方、输入带字段壳、“保存步骤参数”右对齐；`WorkbenchDragPreview` 改为圆角卡片 + 强调描边 + 计数图标。窄窗口隐藏上移/下移按钮（保留整行拖动），并恢复名称与并行度同排以满足步骤列表 ≥100px 的验收约束。
@@ -40,7 +42,7 @@
 
 截图来自隔离测试数据目录（`MUSICDESK_TEST_DATA_DIR` + `MUSICDESK_TEST_PAGE`），不访问真实音乐目录或在线来源。布局探针与截图都只能证明所渲染的几何和外观，不代替真实鼠标操作、真实用户目录或第三方服务验证。
 
-隔离 Windows Release 产物（本轮 UI 改动之后构建）：`target/release/musicdesk.exe`，40,734,720 bytes，SHA256 `2A5A1F914EF13DE984372BE3FEA0BD1124BA27C9B23ED83AD32464BFFCDA5A9B`。此前记录的 `target/workbench-redesign-release/release/musicdesk.exe`（SHA256 `8EC0F7B5…0807`）早于本轮界面改动，只作为旧基线保留。产物位于 Git 忽略目录，不随仓库克隆或提交传递。Release 构建不含 debug fixture，因此截图与隔离数据验收都用 debug 构建；Release 只验证了构建成功与启动后空状态渲染。
+隔离 Windows Release 产物（本轮 UI 改动之后构建）：`target/release/musicdesk.exe`，42,418,176 bytes，SHA256 `48771022B0DAD58755557D56813A3BB7CC58B20D5B0B9A4476171FCECDB5844B`。此前记录的 `target/workbench-redesign-release/release/musicdesk.exe`（SHA256 `8EC0F7B5…0807`）早于本轮界面改动，只作为旧基线保留。产物位于 Git 忽略目录，不随仓库克隆或提交传递。Release 构建不含 debug fixture，因此截图与隔离数据验收都用 debug 构建；Release 只验证了构建成功与启动后空状态渲染。
 
 `AGENTS.md`、`README.md` 与 `docs/*.md` 仍有未提交修改（上一轮文档清理 + 本轮 UI 说明）；应用源码 8 个文件与 3 个新增 SVG 图标同样未提交。
 

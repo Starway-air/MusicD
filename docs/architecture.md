@@ -27,9 +27,15 @@ MusicD 是 Rust 2024 单一 Cargo workspace，应用位于 `apps/musicdesk`，�
 | --- | --- |
 | `main.rs`, `layout.rs`, `ui.rs` | 应用状态、窗口和页面路由；`ui.rs` 提供设计 token（`tokens`/`metrics`）、共用控件、页首/状态栏/空状态组件和 debug 布局探针。 |
 | `workspace.rs`, `library_workspace.rs`, `tag_workspace.rs`, `preferences.rs` | 搜索/队列、曲库、标签编辑、设置页面。 |
+| `overlays.rs` | 模态浮层栈（文件夹弹窗/候选/封面/校准/流程编辑器/动作库）：唯一顺序来源，Escape 与遮罩点击都关栈顶，页面无关的浮层由根节点 `render_overlays` 统一绘制。 |
+| `task.rs` | 可取消任务作用域：代次票根 + 取消令牌，搜索与候选查询用它丢弃过期回传。 |
+| `sources.rs` | 来源身份与能力策略：`SourceSet<N>`（`Policy { enabled, priority }`），下载 3 项、标签/歌词各 11 项；旧数组由设置加载时一次性迁移。 |
+| `index.rs` | 曲库标签的 SQLite 缓存：键为路径 + (size, mtime)，指纹不符即回读文件，删库可重建。 |
+| `edit_journal.rs` | 歌词撤销/重做的区间操作日志（最小 diff），只在 UTF-8 字符边界替换。 |
+| `workbench_actions.rs` | 工作台步骤执行器注册表（重命名/移动/复制），预览与执行共用同一分发；未知动作报“执行器未接入”。 |
 | `domain.rs`, `provider.rs`, `search_order.rs`, `download.rs` | 搜索与下载领域模型、来源调用、排序、队列与文件下载。 |
 | `matching.rs`, `tag_sources.rs`, `extra_sources.rs`, `plugins/` | 标签/歌词/封面候选、内置来源、插件生命周期与 worker。 |
-| `workbench.rs` | 工作集、流程和动作定义、导入导出、预览、已接入动作执行。 |
+| `workbench.rs` | 工作集、流程和动作定义、导入导出、预览编排、`workbench-runs.jsonl` 执行记录。 |
 | `lyrics.rs`, `lyric_workspace.rs`, `lyric_advanced.rs`, `ttml_editor.rs` | 歌词模型、编辑器、TTML 结构和注音编辑。 |
 | `lyric_timeline.rs`, `audio_analysis.rs`, `calibration.rs`, `syllables.rs` | 时间轴、波形/频谱、延迟校准、离线英语音节拆分。 |
 | `library.rs`, `selection.rs`, `thumbnails.rs`, `watcher.rs` | 音频标签访问、列表选择、封面缩略图和曲库变化跟踪。 |
