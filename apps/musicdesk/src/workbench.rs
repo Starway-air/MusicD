@@ -52,6 +52,13 @@ pub(crate) struct WorkbenchSetActionTarget {
 
 #[derive(Clone, PartialEq, serde::Deserialize, Action)]
 #[action(no_json)]
+pub(crate) struct WorkbenchSetRunChoice {
+    pub input_id: String,
+    pub value: String,
+}
+
+#[derive(Clone, PartialEq, serde::Deserialize, Action)]
+#[action(no_json)]
 pub(crate) struct WorkbenchSetChoice {
     pub input_id: String,
     pub value: String,
@@ -649,8 +656,8 @@ impl crate::MusicDesk {
                                             )
                                             .when(workbench_busy, |d| d.opacity(0.35))
                                             .on_click(
-                                                cx.listener(move |this, _, _, cx| {
-                                                    this.workbench_execute_flow(&run_id, cx)
+                                                cx.listener(move |this, _, window, cx| {
+                                                    this.workbench_prepare_run(&run_id, window, cx)
                                                 }),
                                             ),
                                         ),
@@ -834,7 +841,8 @@ impl crate::MusicDesk {
                             )
                             .child(
                                 div()
-                                    .flex_1()
+                                    .h(px(if self.compact_layout { 140. } else { 300. }))
+                                    .flex_none()
                                     .min_h_0()
                                     .overflow_hidden()
                                     .child(ui::list_viewport(
@@ -902,7 +910,7 @@ impl crate::MusicDesk {
                             )
                             .child(
                                 div()
-                                    .h(px(if self.compact_layout { 110. } else { 260. }))
+                                    .h(px(if self.compact_layout { 140. } else { 300. }))
                                     .flex_none()
                                     .min_h_0()
                                     .overflow_hidden()
@@ -1174,6 +1182,9 @@ impl crate::MusicDesk {
             .when(self.workbench_pending_flow_import.is_some(), |d| {
                 d.child(self.render_flow_import_review(cx))
             })
+            .when(self.workbench_run_dialog.is_some(), |d| {
+                d.child(self.render_run_dialog(cx))
+            })
             .when(self.workbench_pending_run.is_some(), |d| {
                 d.child(deferred(
                     div().id("workbench-conflict-dialog").absolute().inset_0().occlude().flex().items_center().justify_center().bg(rgba(0x00000070))
@@ -1185,6 +1196,199 @@ impl crate::MusicDesk {
                                 .child(ui::primary_button("workbench-conflict-continue", "play", "仍然并行运行").on_click(cx.listener(|this,_,_,cx| this.workbench_confirm_parallel_run(cx))))))
                 ).into_any_element())
             })
+    }
+
+    fn render_run_dialog(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(dialog) = self.workbench_run_dialog.as_ref() else {
+            return div().into_any_element();
+        };
+        let flow_name = dialog.flow.name.clone();
+        let file_count = dialog.files.len();
+        let preview = dialog.preview.clone();
+        let has_errors = preview
+            .as_ref()
+            .is_some_and(|rows| rows.iter().any(|row| row.error.is_some()));
+        let preview_ready = preview.is_some();
+        let mut fields = Vec::new();
+        for (index, input) in dialog.flow.runtime_inputs.iter().enumerate() {
+            let Some(field) = dialog.fields.get(&input.id) else {
+                continue;
+            };
+            let title = format!("{}{}", input.label, if input.required { " *" } else { "" });
+            let control: AnyElement = match input.kind {
+                InputKind::Boolean => {
+                    let field = field.clone();
+                    let checked = field.read(cx).value() == "true";
+                    gpui_component::checkbox::Checkbox::new(("run-input-bool", index))
+                        .checked(checked)
+                        .label(if checked { "是" } else { "否" })
+                        .on_click(cx.listener(move |_, _, window, cx| {
+                            let next = if field.read(cx).value() == "true" {
+                                "false"
+                            } else {
+                                "true"
+                            };
+                            field.update(cx, |state, cx| state.set_value(next, window, cx));
+                        }))
+                        .into_any_element()
+                }
+                InputKind::Choice => {
+                    let current = field.read(cx).value().to_string();
+                    let input_id = input.id.clone();
+                    Button::new(("run-input-choice", index))
+                        .label(if current.is_empty() {
+                            "选择...".to_string()
+                        } else {
+                            current.clone()
+                        })
+                        .popup_menu({
+                            let choices = input.choices.clone();
+                            move |mut menu, _, _| {
+                                for choice in &choices {
+                                    menu = menu.menu_with_check(
+                                        choice.clone(),
+                                        choice == &current,
+                                        Box::new(WorkbenchSetRunChoice {
+                                            input_id: input_id.clone(),
+                                            value: choice.clone(),
+                                        }),
+                                    );
+                                }
+                                menu
+                            }
+                        })
+                        .into_any_element()
+                }
+                _ => TextInput::new(field).w_full().into_any_element(),
+            };
+            fields.push(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(label(title))
+                    .child(control)
+                    .into_any_element(),
+            );
+        }
+        let preview_rows: Vec<AnyElement> = preview
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|row| {
+                div()
+                    .w_full()
+                    .py(px(3.))
+                    .text_size(px(11.))
+                    .whitespace_normal()
+                    .text_color(if row.error.is_some() {
+                        theme_color(0xc33c46, 0xff858b)
+                    } else {
+                        theme_color(0x696d72, 0xa4a7ab)
+                    })
+                    .child(format!(
+                        "{}  →  {}",
+                        row.source.display(),
+                        row.target
+                            .as_deref()
+                            .map(|path| path.display().to_string())
+                            .unwrap_or_else(|| row
+                                .error
+                                .clone()
+                                .unwrap_or_else(|| "未变更".into()))
+                    ))
+                    .into_any_element()
+            })
+            .collect();
+        ui::modal_scrim("workbench-run-dialog")
+            .child(
+                ui::dialog_panel()
+                    .id("workbench-run-panel")
+                    .children(ui::layout_probe("workbench-run-dialog"))
+                    .w(px(640.))
+                    .max_h(px(560.))
+                    .flex()
+                    .flex_col()
+                    .child(ui::dialog_header(
+                        if preview.is_some() {
+                            "运行预览"
+                        } else {
+                            "运行流程 · 填写输入"
+                        },
+                        Some(format!("{flow_name} · {file_count} 个文件")),
+                        Some(
+                            ui::icon_button("workbench-run-close", "x", "关闭")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.workbench_run_dialog = None;
+                                    cx.notify();
+                                }))
+                                .into_any_element(),
+                        ),
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .px(px(16.))
+                            .py(px(10.))
+                            .child(
+                                div()
+                                    .id("workbench-run-scroll")
+                                    .size_full()
+                                    .scrollable(ScrollbarAxis::Vertical)
+                                    .flex()
+                                    .flex_col()
+                                    .gap_2()
+                                    .when(preview.is_none(), |d| d.children(fields))
+                                    .when_some(preview, |d, rows| {
+                                        let total = rows.len();
+                                        let errors =
+                                            rows.iter().filter(|row| row.error.is_some()).count();
+                                        d.child(label(format!("共 {total} 项，{errors} 项有问题")))
+                                            .children(preview_rows)
+                                    }),
+                            ),
+                    )
+                    .when_some(dialog.error.clone(), |d, error| {
+                        d.child(
+                            div()
+                                .px(px(16.))
+                                .pb(px(8.))
+                                .text_size(px(11.))
+                                .text_color(theme_color(0xc33c46, 0xff858b))
+                                .child(error),
+                        )
+                    })
+                    .child(ui::dialog_footer(
+                        None,
+                        vec![
+                            ui::button("workbench-run-cancel", "取消")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.workbench_run_dialog = None;
+                                    cx.notify();
+                                }))
+                                .into_any_element(),
+                            ui::button("workbench-run-preview", "预览变更")
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.workbench_preview_run(cx)),
+                                )
+                                .into_any_element(),
+                            ui::primary_button("workbench-run-confirm", "play", "执行")
+                                .when(has_errors || !preview_ready, |d| {
+                                    d.opacity(0.4).cursor_default()
+                                })
+                                .when(!has_errors && preview_ready, |d| {
+                                    d.on_click(cx.listener(|this, _, _, cx| {
+                                        this.workbench_execute_from_dialog(cx)
+                                    }))
+                                })
+                                .into_any_element(),
+                        ],
+                    )),
+            )
+            .into_any_element()
     }
 
     fn render_workflow_editor(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1558,7 +1762,7 @@ impl crate::MusicDesk {
                                     .p(px(14.))
                                     .flex()
                                     .flex_col()
-                                    .gap_3()
+                                    .gap_2()
                                     .border_r_1()
                                     .border_color(crate::workspace::line())
                                     .child(
@@ -1597,6 +1801,39 @@ impl crate::MusicDesk {
                                                         .w_full(),
                                                     )),
                                             ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                gpui_component::checkbox::Checkbox::new(
+                                                    "workbench-flow-requires-files",
+                                                )
+                                                .checked(flow.requires_files)
+                                                .label("需要先选择文件对象")
+                                                .on_click(cx.listener({
+                                                    let flow_id = flow_id.clone();
+                                                    move |this, _, _, cx| {
+                                                        if let Some(flow) = this
+                                                            .workbench_state
+                                                            .workflows
+                                                            .iter_mut()
+                                                            .find(|flow| flow.id == flow_id)
+                                                        {
+                                                            flow.requires_files =
+                                                                !flow.requires_files;
+                                                        }
+                                                        this.workbench_persist(cx);
+                                                        cx.notify();
+                                                    }
+                                                })),
+                                            )
+                                            .child(label(format!(
+                                                "运行期输入 {} 个",
+                                                flow.runtime_inputs.len()
+                                            ))),
                                     )
                                     .child(
                                         div()
@@ -3022,7 +3259,14 @@ impl crate::MusicDesk {
         .detach();
     }
 
-    fn workbench_execute_flow(&mut self, flow_id: &str, cx: &mut Context<Self>) {
+    /// First step of a run: ask for run-time inputs (when declared) and build a
+    /// full preview before anything touches the disk.
+    pub(crate) fn workbench_prepare_run(
+        &mut self,
+        flow_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(flow) = self
             .workbench_state
             .workflows
@@ -3033,27 +3277,184 @@ impl crate::MusicDesk {
             self.show_toast("流程已不存在", true, cx);
             return;
         };
-        let files = self.workbench_execution_files();
-        if files.is_empty() {
-            self.show_toast("工作台中没有可执行的文件", false, cx);
+        let files = if flow.requires_files {
+            self.workbench_execution_files()
+        } else {
+            Vec::new()
+        };
+        let needs_objects = flow.steps.iter().filter(|step| step.enabled).any(|step| {
+            self.workbench_state
+                .custom_actions
+                .iter()
+                .chain(
+                    builtin_action_ids()
+                        .into_iter()
+                        .filter_map(builtin_action_definition)
+                        .collect::<Vec<_>>()
+                        .iter(),
+                )
+                .find(|action| action.id == step.action_id)
+                .is_none_or(|action| action.target == ActionTarget::AudioFile)
+        });
+        if files.is_empty() && needs_objects {
+            self.show_toast("这个流程的步骤作用于文件：请先在工作文件里选择", false, cx);
             return;
         }
-        let actions: HashSet<String> = flow
+        let running_actions: HashSet<String> = flow
             .steps
             .iter()
             .filter(|step| step.enabled)
             .map(|step| step.action_id.clone())
             .collect();
-        let objects: HashSet<String> = files.iter().map(|path| path_key(path)).collect();
-        let conflicts = has_workflow_overlap(&actions, &objects, &self.workbench_running_actions);
-        if conflicts {
-            self.workbench_pending_run = Some((flow, files));
-            cx.notify();
+        let running_objects: HashSet<String> = files.iter().map(|path| path_key(path)).collect();
+        if has_workflow_overlap(
+            &running_actions,
+            &running_objects,
+            &self.workbench_running_actions,
+        ) {
+            self.show_toast("另一个流程正在处理相同文件，等它结束后再运行", true, cx);
             return;
         }
-        self.workbench_launch(flow, files, cx);
+        let mut fields = HashMap::new();
+        for input in &flow.runtime_inputs {
+            let value = input
+                .default_value
+                .clone()
+                .unwrap_or_else(|| match input.kind {
+                    InputKind::Boolean => "false".into(),
+                    InputKind::Number => "0".into(),
+                    InputKind::Choice => input.choices.first().cloned().unwrap_or_default(),
+                    _ => String::new(),
+                });
+            let placeholder = input
+                .placeholder
+                .clone()
+                .unwrap_or_else(|| input.label.clone());
+            let entity = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+            entity.update(cx, |state, cx| state.set_value(value, window, cx));
+            fields.insert(input.id.clone(), entity);
+        }
+        self.workbench_run_dialog = Some(RunDialog {
+            flow,
+            files,
+            inputs: serde_json::Map::new(),
+            fields,
+            preview: None,
+            busy: false,
+            error: None,
+        });
+        if self
+            .workbench_run_dialog
+            .as_ref()
+            .is_some_and(|dialog| dialog.flow.runtime_inputs.is_empty())
+        {
+            self.workbench_preview_run(cx);
+        }
+        cx.notify();
     }
 
+    fn workbench_run_input_values(
+        &self,
+        cx: &App,
+    ) -> Result<serde_json::Map<String, serde_json::Value>> {
+        let Some(dialog) = self.workbench_run_dialog.as_ref() else {
+            bail!("运行对话框已关闭");
+        };
+        let mut values = serde_json::Map::new();
+        for input in &dialog.flow.runtime_inputs {
+            let raw = dialog
+                .fields
+                .get(&input.id)
+                .map(|field| field.read(cx).value().to_string())
+                .unwrap_or_default();
+            let value = match input.kind {
+                InputKind::Number => {
+                    let number = raw
+                        .trim()
+                        .parse::<f64>()
+                        .with_context(|| format!("{} 应为数字", input.label))?;
+                    serde_json::json!(number)
+                }
+                InputKind::Boolean => serde_json::Value::Bool(raw.trim() == "true"),
+                InputKind::Choice => {
+                    if !input.choices.iter().any(|choice| choice == &raw) {
+                        bail!("{} 只能从声明的选项中选择", input.label);
+                    }
+                    serde_json::Value::String(raw)
+                }
+                _ => serde_json::Value::String(raw),
+            };
+            values.insert(input.id.clone(), value);
+        }
+        validate_action_input(
+            &dialog.flow.runtime_inputs,
+            &serde_json::Value::Object(values.clone()),
+        )?;
+        Ok(values)
+    }
+
+    fn workbench_preview_run(&mut self, cx: &mut Context<Self>) {
+        if self
+            .workbench_run_dialog
+            .as_ref()
+            .is_none_or(|dialog| dialog.busy)
+        {
+            return;
+        }
+        let inputs = match self.workbench_run_input_values(cx) {
+            Ok(values) => values,
+            Err(error) => {
+                if let Some(dialog) = self.workbench_run_dialog.as_mut() {
+                    dialog.error = Some(format!("{error:#}"));
+                }
+                cx.notify();
+                return;
+            }
+        };
+        let Some(dialog) = self.workbench_run_dialog.as_mut() else {
+            return;
+        };
+        dialog.inputs = inputs.clone();
+        dialog.busy = true;
+        dialog.error = None;
+        let flow = dialog.flow.clone();
+        let files = dialog.files.clone();
+        let actions = self.workbench_state.custom_actions.clone();
+        let task = self
+            .runtime
+            .spawn_blocking(move || preview_workflow(&files, &flow, &actions, &inputs));
+        cx.spawn(async move |this, cx| {
+            let rows = task.await.unwrap_or_else(|error| {
+                vec![PreviewRow::failure(PathBuf::new(), error.to_string())]
+            });
+            let _ = this.update(cx, |this, cx| {
+                if let Some(dialog) = this.workbench_run_dialog.as_mut() {
+                    dialog.busy = false;
+                    dialog.preview = Some(rows);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn workbench_execute_from_dialog(&mut self, cx: &mut Context<Self>) {
+        let Some(dialog) = self.workbench_run_dialog.take() else {
+            return;
+        };
+        let has_errors = dialog
+            .preview
+            .as_ref()
+            .is_some_and(|rows| rows.iter().any(|row| row.error.is_some()));
+        if dialog.preview.is_none() || has_errors {
+            self.workbench_run_dialog = Some(dialog);
+            self.show_toast("预览存在错误，先修正再执行", true, cx);
+            return;
+        }
+        self.workbench_launch(dialog.flow, dialog.files, dialog.inputs, cx);
+        cx.notify();
+    }
     fn workbench_execution_files(&self) -> Vec<PathBuf> {
         if self.workbench_selected_assets.is_empty() {
             self.workbench_state.assets.clone()
@@ -3069,11 +3470,17 @@ impl crate::MusicDesk {
 
     fn workbench_confirm_parallel_run(&mut self, cx: &mut Context<Self>) {
         if let Some((flow, files)) = self.workbench_pending_run.take() {
-            self.workbench_launch(flow, files, cx);
+            self.workbench_launch(flow, files, serde_json::Map::new(), cx);
         }
     }
 
-    fn workbench_launch(&mut self, flow: Workflow, files: Vec<PathBuf>, cx: &mut Context<Self>) {
+    fn workbench_launch(
+        &mut self,
+        flow: Workflow,
+        files: Vec<PathBuf>,
+        inputs: serde_json::Map<String, serde_json::Value>,
+        cx: &mut Context<Self>,
+    ) {
         let run_id = new_id();
         let actions = flow
             .steps
@@ -3088,9 +3495,9 @@ impl crate::MusicDesk {
         self.workbench_preview.clear();
         cx.notify();
         let actions = self.workbench_state.custom_actions.clone();
-        let task = self.runtime.spawn_blocking(move || {
-            execute_workflow(&files, &flow, &actions, &serde_json::Map::new())
-        });
+        let task = self
+            .runtime
+            .spawn_blocking(move || execute_workflow(&files, &flow, &actions, &inputs));
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -3342,6 +3749,17 @@ impl crate::MusicDesk {
     }
 }
 
+/// State of the pre-run dialog: collect run-time inputs, show the complete
+/// preview, then execute. Execution re-plans and re-checks conflicts.
+pub struct RunDialog {
+    pub flow: Workflow,
+    pub files: Vec<PathBuf>,
+    pub inputs: serde_json::Map<String, serde_json::Value>,
+    pub fields: HashMap<String, Entity<InputState>>,
+    pub preview: Option<Vec<PreviewRow>>,
+    pub busy: bool,
+    pub error: Option<String>,
+}
 #[derive(Clone, Debug)]
 pub struct PreviewRow {
     pub source: PathBuf,
@@ -4184,6 +4602,18 @@ pub struct Workflow {
     pub parallelism: usize,
     pub enabled: bool,
     pub steps: Vec<WorkflowStep>,
+    /// File-object flows run on the selected files; a flow that only uses
+    /// run-time inputs can turn this off and run with one click.
+    #[serde(default = "default_true")]
+    pub requires_files: bool,
+    /// Values asked for before the run (rendered as a form; `{input:<id>}` in
+    /// action templates reads them).
+    #[serde(default)]
+    pub runtime_inputs: Vec<ActionInput>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for Workflow {
@@ -4194,6 +4624,8 @@ impl Default for Workflow {
             parallelism: 2,
             enabled: false,
             steps: Vec::new(),
+            requires_files: true,
+            runtime_inputs: Vec::new(),
         }
     }
 }
@@ -4968,6 +5400,18 @@ pub fn validate_workflow(workflow: &Workflow, action_ids: &HashSet<&str>) -> Res
     }
     if !(1..=32).contains(&workflow.parallelism) {
         bail!("流程并行度必须在 1 到 32 之间");
+    }
+    let mut runtime_ids = HashSet::new();
+    for input in &workflow.runtime_inputs {
+        if input.id.trim().is_empty() || !runtime_ids.insert(input.id.as_str()) {
+            bail!("运行期输入 ID 为空或重复：{}", input.id);
+        }
+        if input.label.trim().is_empty() {
+            bail!("运行期输入缺少显示名：{}", input.id);
+        }
+        if input.kind == InputKind::Choice && input.choices.is_empty() {
+            bail!("运行期输入 {} 是选项类型但没有选项", input.label);
+        }
     }
     let mut step_ids = HashSet::new();
     for step in &workflow.steps {

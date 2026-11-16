@@ -141,6 +141,7 @@ struct MusicDesk {
 
     workbench_pending_action_import: Option<workbench::CustomAction>,
     workbench_pending_flow_import: Option<workbench::WorkflowBundle>,
+    workbench_run_dialog: Option<workbench::RunDialog>,
     workbench_action_selected_id: Option<String>,
     workbench_action_target: workbench::ActionTarget,
     workbench_action_kind: workbench::ImplementationKind,
@@ -733,6 +734,7 @@ fn main() {
                             library_folder_collapsed: Default::default(),
                             workbench_pending_action_import: None,
                             workbench_pending_flow_import: None,
+                            workbench_run_dialog: None,
                             workbench_action_selected_id: None,
                             workbench_action_target: workbench::ActionTarget::AudioFile,
                             workbench_action_kind: workbench::ImplementationKind::Rename,

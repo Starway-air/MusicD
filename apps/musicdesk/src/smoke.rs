@@ -114,6 +114,7 @@ impl MusicDesk {
                 | "workbench-action-review"
                 | "workbench-flow-review"
                 | "workbench-controls"
+                | "workbench-run"
                 | "workbench-scroll",
             ) => {
                 self.page = Page::Workbench;
@@ -165,6 +166,23 @@ impl MusicDesk {
                 self.workbench_selected = Some(flow.id.clone());
                 self.workbench_selected_step = Some(flow.steps[0].id.clone());
                 self.workbench_state.workflows = vec![flow];
+                if std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("workbench-run") {
+                    // A flow that asks for one run-time input and then shows the
+                    // preview before executing; no files are needed.
+                    self.workbench_state.workflows[0].runtime_inputs =
+                        vec![workbench::ActionInput {
+                            id: "suffix".into(),
+                            label: "文件名后缀".into(),
+                            kind: workbench::InputKind::Text,
+                            required: true,
+                            default_value: Some("-live".into()),
+                            placeholder: Some("例如 -live".into()),
+                            choices: Vec::new(),
+                        }];
+                    let flow_id = self.workbench_state.workflows[0].id.clone();
+                    self.workbench_selected = Some(flow_id.clone());
+                    self.workbench_prepare_run(&flow_id, window, cx);
+                }
                 if std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("workbench-scroll") {
                     let template = self.workbench_state.workflows[0].clone();
                     self.workbench_state.workflows = (0..32)
