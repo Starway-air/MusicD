@@ -147,6 +147,7 @@ struct MusicDesk {
     workbench_action_kind: workbench::ImplementationKind,
     workbench_action_name_input: Entity<InputState>,
     workbench_action_template_input: Entity<InputState>,
+    workbench_action_script_input: Entity<InputState>,
     workbench_action_input_rows: Vec<workbench::ActionInputEditor>,
     workbench_flow_input_rows: Vec<workbench::ActionInputEditor>,
     workbench_name_input: Entity<InputState>,
@@ -744,6 +745,11 @@ fn main() {
                             workbench_action_template_input: cx.new(|cx| {
                                 InputState::new(window, cx)
                                     .placeholder("例如 {artist} - {title}.{ext}")
+                            }),
+                            workbench_action_script_input: cx.new(|cx| {
+                                InputState::new(window, cx)
+                                    .code_editor("javascript")
+                                    .placeholder("function run(ctx, item, input) { ... }")
                             }),
                             workbench_action_input_rows: Vec::new(),
                             workbench_flow_input_rows: Vec::new(),

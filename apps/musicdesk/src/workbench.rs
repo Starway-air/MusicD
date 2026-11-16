@@ -1720,179 +1720,238 @@ impl crate::MusicDesk {
                 }))
                 .into_any_element()
         });
-        let selected_parameters =
-            if let Some(step) = selected_action {
-                let fields = workflow_action_inputs(&step, &self.workbench_state.custom_actions)
-                    .into_iter()
-                    .enumerate()
-                    .map(|(input_index, input)| {
-                        let field = self.workbench_parameter_inputs.get(&input.id).cloned();
-                        let label_text =
-                            format!("{}{}", input.label, if input.required { " *" } else { "" });
-                        div()
-                            .w_full()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.))
-                            .child(label(label_text))
-                            .child(
-                                div()
-                                    .w_full()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.))
-                                    .child(match input.kind {
-                                        InputKind::Choice => {
-                                            let field = field.clone();
-                                            let current = field
-                                                .as_ref()
-                                                .map(|field| field.read(cx).value().to_string())
-                                                .unwrap_or_default();
-                                            let button_label = if current.is_empty() {
-                                                "选择...".to_string()
-                                            } else {
-                                                current.clone()
-                                            };
-                                            Button::new(("workbench-choice", input_index))
-                                                .label(button_label)
-                                                .popup_menu({
-                                                    let choices = input.choices.clone();
-                                                    let input_id = input.id.clone();
-                                                    move |mut menu, _, _| {
-                                                        for value in &choices {
-                                                            menu = menu.menu_with_check(
-                                                                value.clone(),
-                                                                value == &current,
-                                                                Box::new(WorkbenchSetChoice {
-                                                                    input_id: input_id.clone(),
-                                                                    value: value.clone(),
-                                                                }),
-                                                            );
-                                                        }
-                                                        menu
+        let selected_parameters = if let Some(step) = selected_action {
+            let fields = workflow_action_inputs(&step, &self.workbench_state.custom_actions)
+                .into_iter()
+                .enumerate()
+                .map(|(input_index, input)| {
+                    let field = self.workbench_parameter_inputs.get(&input.id).cloned();
+                    let label_text =
+                        format!("{}{}", input.label, if input.required { " *" } else { "" });
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(label(label_text))
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(match input.kind {
+                                    InputKind::Choice => {
+                                        let field = field.clone();
+                                        let current = field
+                                            .as_ref()
+                                            .map(|field| field.read(cx).value().to_string())
+                                            .unwrap_or_default();
+                                        let button_label = if current.is_empty() {
+                                            "选择...".to_string()
+                                        } else {
+                                            current.clone()
+                                        };
+                                        Button::new(("workbench-choice", input_index))
+                                            .label(button_label)
+                                            .popup_menu({
+                                                let choices = input.choices.clone();
+                                                let input_id = input.id.clone();
+                                                move |mut menu, _, _| {
+                                                    for value in &choices {
+                                                        menu = menu.menu_with_check(
+                                                            value.clone(),
+                                                            value == &current,
+                                                            Box::new(WorkbenchSetChoice {
+                                                                input_id: input_id.clone(),
+                                                                value: value.clone(),
+                                                            }),
+                                                        );
                                                     }
-                                                })
-                                                .into_any_element()
-                                        }
-                                        InputKind::Boolean => {
-                                            let field = field.clone();
-                                            let checked = field.as_ref().is_some_and(|field| {
-                                                field.read(cx).value() == "true"
-                                            });
-                                            div()
-                                                .id(("workbench-boolean", input_index))
-                                                .flex_1()
-                                                .min_w_0()
-                                                .child(
-                                                    gpui_component::checkbox::Checkbox::new((
-                                                        "workbench-boolean-check",
-                                                        input_index,
-                                                    ))
-                                                    .checked(checked)
-                                                    .label(if checked { "是" } else { "否" })
-                                                    .on_click(move |value, window, app| {
-                                                        if let Some(field) = &field {
-                                                            field.update(app, |input, cx| {
-                                                                input.set_value(
-                                                                    value.to_string(),
-                                                                    window,
-                                                                    cx,
-                                                                )
-                                                            });
-                                                        }
-                                                    }),
-                                                )
-                                                .into_any_element()
-                                        }
-                                        _ => ui::field(
-                                            field
-                                                .map(|field| TextInput::new(&field).w_full())
-                                                .unwrap_or_else(|| {
-                                                    TextInput::new(&self.workbench_parameter_input)
-                                                        .w_full()
+                                                    menu
+                                                }
+                                            })
+                                            .into_any_element()
+                                    }
+                                    InputKind::MultiChoice => {
+                                        let field = field.clone();
+                                        let selected: Vec<String> = field
+                                            .as_ref()
+                                            .map(|field| {
+                                                field
+                                                    .read(cx)
+                                                    .value()
+                                                    .split(',')
+                                                    .map(str::trim)
+                                                    .filter(|value| !value.is_empty())
+                                                    .map(str::to_string)
+                                                    .collect()
+                                            })
+                                            .unwrap_or_default();
+                                        div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .gap(px(4.))
+                                            .children(input.choices.iter().enumerate().map(
+                                                |(choice_index, choice)| {
+                                                    let active = selected.contains(choice);
+                                                    let mut next = selected.clone();
+                                                    if active {
+                                                        next.retain(|value| value != choice);
+                                                    } else {
+                                                        next.push(choice.clone());
+                                                    }
+                                                    let field = field.clone();
+                                                    div()
+                                                        .id(("workbench-multi", choice_index))
+                                                        .px(px(8.))
+                                                        .py(px(2.))
+                                                        .rounded(px(6.))
+                                                        .border_1()
+                                                        .border_color(ui::tokens::border())
+                                                        .when(active, |d| {
+                                                            d.bg(ui::tokens::accent_soft())
+                                                        })
+                                                        .cursor_pointer()
+                                                        .text_size(px(11.))
+                                                        .child(choice.clone())
+                                                        .on_click(move |_, window, cx| {
+                                                            if let Some(field) = &field {
+                                                                field.update(cx, |state, cx| {
+                                                                    state.set_value(
+                                                                        next.join(","),
+                                                                        window,
+                                                                        cx,
+                                                                    )
+                                                                });
+                                                            }
+                                                        })
+                                                        .into_any_element()
+                                                },
+                                            ))
+                                            .into_any_element()
+                                    }
+                                    InputKind::Boolean => {
+                                        let field = field.clone();
+                                        let checked = field
+                                            .as_ref()
+                                            .is_some_and(|field| field.read(cx).value() == "true");
+                                        div()
+                                            .id(("workbench-boolean", input_index))
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(
+                                                gpui_component::checkbox::Checkbox::new((
+                                                    "workbench-boolean-check",
+                                                    input_index,
+                                                ))
+                                                .checked(checked)
+                                                .label(if checked { "是" } else { "否" })
+                                                .on_click(move |value, window, app| {
+                                                    if let Some(field) = &field {
+                                                        field.update(app, |input, cx| {
+                                                            input.set_value(
+                                                                value.to_string(),
+                                                                window,
+                                                                cx,
+                                                            )
+                                                        });
+                                                    }
                                                 }),
-                                        )
-                                        .w(px(360.))
-                                        .into_any_element(),
-                                    })
-                                    .when(input.kind == InputKind::Folder, |d| {
-                                        d.child(
-                                            ui::icon_button(
-                                                ("workbench-editor-pick-folder", input_index),
-                                                "folder-open",
-                                                "选择目录",
                                             )
-                                            .on_click(
-                                                cx.listener(|this, _, window, cx| {
-                                                    this.workbench_pick_destination(window, cx)
-                                                }),
-                                            ),
+                                            .into_any_element()
+                                    }
+                                    _ => ui::field(
+                                        field
+                                            .map(|field| TextInput::new(&field).w_full())
+                                            .unwrap_or_else(|| {
+                                                TextInput::new(&self.workbench_parameter_input)
+                                                    .w_full()
+                                            }),
+                                    )
+                                    .w(px(360.))
+                                    .into_any_element(),
+                                })
+                                .when(input.kind == InputKind::Folder, |d| {
+                                    d.child(
+                                        ui::icon_button(
+                                            ("workbench-editor-pick-folder", input_index),
+                                            "folder-open",
+                                            "选择目录",
                                         )
-                                    }),
-                            )
-                            .into_any_element()
-                    })
-                    .collect::<Vec<_>>();
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.))
-                    .children(ui::layout_probe("workbench-editor-parameter-panel"))
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .line_height(px(18.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(action_label(
-                                &step.action_id,
-                                &self.workbench_state.custom_actions,
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(10.))
-                            .scrollable(ScrollbarAxis::Vertical)
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .line_height(px(16.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(ui::tokens::text_tertiary())
-                                    .child("动作参数"),
-                            )
-                            .children(fields)
-                            .children(ui::layout_probe("workbench-editor-parameter-fields"))
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .line_height(px(16.))
-                                    .text_color(ui::tokens::text_tertiary())
-                                    .child(parameter_help),
-                            ),
-                    )
-                    .child(div().w_full().flex().justify_end().child(
+                                        .on_click(
+                                            cx.listener(|this, _, window, cx| {
+                                                this.workbench_pick_destination(window, cx)
+                                            }),
+                                        ),
+                                    )
+                                }),
+                        )
+                        .into_any_element()
+                })
+                .collect::<Vec<_>>();
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .children(ui::layout_probe("workbench-editor-parameter-panel"))
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .line_height(px(18.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(action_label(
+                            &step.action_id,
+                            &self.workbench_state.custom_actions,
+                        )),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.))
+                        .scrollable(ScrollbarAxis::Vertical)
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .line_height(px(16.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(ui::tokens::text_tertiary())
+                                .child("动作参数"),
+                        )
+                        .children(fields)
+                        .children(ui::layout_probe("workbench-editor-parameter-fields"))
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .line_height(px(16.))
+                                .text_color(ui::tokens::text_tertiary())
+                                .child(parameter_help),
+                        ),
+                )
+                .child(
+                    div().w_full().flex().justify_end().child(
                         ui::button("workbench-editor-save-parameter", "保存步骤参数").on_click(
                             cx.listener(|this, _, _, cx| this.workbench_save_parameter(cx)),
                         ),
-                    ))
-                    .into_any_element()
-            } else {
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(crate::workspace::muted())
-                    .child("选择左侧动作以编辑参数")
-                    .into_any_element()
-            };
+                    ),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(crate::workspace::muted())
+                .child("选择左侧动作以编辑参数")
+                .into_any_element()
+        };
 
         div()
             .id("workbench-editor-overlay")
@@ -2286,8 +2345,15 @@ impl crate::MusicDesk {
                                                         }
                                                         menu
                                                     })))
-                                                .child(label(format!("{}（可用标签变量和 {{param:参数ID}}；运行期输入用 {{input:ID}}）", kind.template_label())))
-                                                .child(TextInput::new(&self.workbench_action_template_input).w_full())
+                                                .when(kind == ImplementationKind::Script, |d| {
+                                                    d.child(label("执行脚本（沙箱运行，返回 { kind: rename|copy|move|skip } 指令）"))
+                                                        .child(TextInput::new(&self.workbench_action_script_input).w_full().h(px(200.)))
+                                                        .child(label("可用 item（路径/标签/inputs）与 input（本步骤参数）；宿主负责路径校验与落盘，脚本不能直接读写文件。"))
+                                                })
+                                                .when(kind != ImplementationKind::Script, |d| {
+                                                    d.child(label(format!("{}（可用标签变量和 {{param:参数ID}}；运行期输入用 {{input:ID}}）", kind.template_label())))
+                                                        .child(TextInput::new(&self.workbench_action_template_input).w_full())
+                                                })
                                         })
                                         .child(div().flex().items_center().gap_2()
                                             .child(label("可配置参数"))
@@ -2296,7 +2362,7 @@ impl crate::MusicDesk {
                                         )
                                         .children(self.workbench_action_input_rows.iter().enumerate().map(|(index, input)| {
                                             let kind = input.kind;
-                                            let choices = [InputKind::Text, InputKind::Number, InputKind::Boolean, InputKind::File, InputKind::Folder, InputKind::Choice];
+                                            let choices = [InputKind::Text, InputKind::Number, InputKind::Boolean, InputKind::File, InputKind::Folder, InputKind::Choice, InputKind::MultiChoice];
                                             div().w_full().p(px(7.)).rounded(px(6.)).border_1().border_color(crate::workspace::line()).flex().flex_col().gap_1()
                                                 .child(div().flex().items_center().gap_1()
                                                     .when(selected_builtin, |d| d.child(label(format!("{} · {}", input.id.read(cx).value(), input_kind_label(kind))).flex_1().min_w_0()))
@@ -2406,6 +2472,11 @@ impl crate::MusicDesk {
             .collect();
         let (kind, template) = ImplementationKind::from_implementation(&action.implementation);
         self.workbench_action_kind = kind;
+        if kind == ImplementationKind::Script {
+            self.workbench_action_script_input.update(cx, |input, cx| {
+                input.set_value(template.clone(), window, cx)
+            });
+        }
         self.workbench_action_template_input
             .update(cx, |input, cx| input.set_value(template, window, cx));
         self.workbench_action_test_result.clear();
@@ -2454,18 +2525,28 @@ impl crate::MusicDesk {
             action.code = default.code;
             action.implementation_hash = default.implementation_hash;
         } else {
-            let template = self
-                .workbench_action_template_input
-                .read(cx)
-                .value()
-                .trim()
-                .to_string();
-            if template.is_empty() {
-                self.show_toast("执行实现的模板不能为空", true, cx);
+            let source = if self.workbench_action_kind == ImplementationKind::Script {
+                self.workbench_action_script_input
+                    .read(cx)
+                    .value()
+                    .to_string()
+            } else {
+                self.workbench_action_template_input
+                    .read(cx)
+                    .value()
+                    .trim()
+                    .to_string()
+            };
+            if source.trim().is_empty() {
+                self.show_toast("执行实现不能为空", true, cx);
                 return;
             }
-            action.implementation = self.workbench_action_kind.build(template);
-            action.code = String::new();
+            action.implementation = self.workbench_action_kind.build(source.clone());
+            action.code = if self.workbench_action_kind == ImplementationKind::Script {
+                source
+            } else {
+                String::new()
+            };
             action.implementation_hash =
                 implementation_digest(&action.code, &action.implementation);
         }
@@ -3396,6 +3477,13 @@ impl crate::MusicDesk {
                         return;
                     }
                 },
+                InputKind::MultiChoice => serde_json::Value::Array(
+                    text.split(',')
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .map(|value| serde_json::Value::String(value.to_string()))
+                        .collect(),
+                ),
                 InputKind::Boolean => match text.trim().parse::<bool>() {
                     Ok(value) => serde_json::Value::Bool(value),
                     _ => {
@@ -4192,6 +4280,16 @@ fn action_input_default(input: &ActionInput) -> Option<serde_json::Value> {
             .choices
             .contains(value)
             .then(|| serde_json::Value::String(value.clone())),
+        InputKind::MultiChoice => Some(serde_json::Value::Array(
+            value
+                .split('|')
+                .map(str::trim)
+                .filter(|value| {
+                    !value.is_empty() && input.choices.iter().any(|choice| choice == value)
+                })
+                .map(|value| serde_json::Value::String(value.to_string()))
+                .collect(),
+        )),
     }
 }
 
@@ -4203,6 +4301,13 @@ fn action_input_value_valid(input: &ActionInput, value: &serde_json::Value) -> b
         InputKind::Choice => value
             .as_str()
             .is_some_and(|value| input.choices.iter().any(|choice| choice == value)),
+        InputKind::MultiChoice => value.as_array().is_some_and(|values| {
+            values.iter().all(|value| {
+                value
+                    .as_str()
+                    .is_some_and(|value| input.choices.iter().any(|choice| choice == value))
+            })
+        }),
     }
 }
 
@@ -4309,6 +4414,7 @@ fn input_kind_label(kind: InputKind) -> &'static str {
         InputKind::File => "文件",
         InputKind::Folder => "目录",
         InputKind::Choice => "枚举",
+        InputKind::MultiChoice => "多选",
     }
 }
 
@@ -4345,24 +4451,32 @@ fn preview_workflow(
                 error = Some(format!("动作未注册：{}", step.action_id));
                 break;
             };
-            let resolved = match resolve_step(step, action, flow_inputs) {
-                Ok(resolved) => resolved,
-                Err(reason) => {
-                    error = Some(format!("{reason:#}"));
-                    break;
-                }
-            };
-            let result = crate::workbench_actions::run(
-                &crate::workbench_actions::StepContext {
-                    current: &current,
-                    step: &resolved,
-                    metadata: &metadata,
+            let result = match &action.implementation {
+                ActionImplementation::Script { source } => run_script_instruction(
+                    source,
+                    action,
+                    step,
+                    flow_inputs,
+                    &current,
+                    &metadata,
                     duration_seconds,
                     size_bytes,
+                ),
+                _ => match resolve_step(step, action, flow_inputs) {
+                    Ok(resolved) => crate::workbench_actions::run(
+                        &crate::workbench_actions::StepContext {
+                            current: &current,
+                            step: &resolved,
+                            metadata: &metadata,
+                            duration_seconds,
+                            size_bytes,
+                        },
+                        &action.implementation,
+                    )
+                    .map(|outcome| (outcome.target, outcome.move_source)),
+                    Err(reason) => Err(reason),
                 },
-                &action.implementation,
-            )
-            .map(|outcome| (outcome.target, outcome.move_source));
+            };
             match result {
                 Ok((target, move_source)) => {
                     if target != current {
@@ -4460,18 +4574,32 @@ fn build_plan(
                 .iter()
                 .find(|action| action.id == step.action_id)
                 .with_context(|| format!("动作未注册：{}", step.action_id))?;
-            let resolved = resolve_step(step, action, flow_inputs)?;
-            let outcome = crate::workbench_actions::run(
-                &crate::workbench_actions::StepContext {
-                    current: &current,
-                    step: &resolved,
-                    metadata: &metadata,
+            let (target, move_source) = match &action.implementation {
+                ActionImplementation::Script { source } => run_script_instruction(
+                    source,
+                    action,
+                    step,
+                    flow_inputs,
+                    &current,
+                    &metadata,
                     duration_seconds,
                     size_bytes,
-                },
-                &action.implementation,
-            )?;
-            let (target, move_source) = (outcome.target, outcome.move_source);
+                )?,
+                _ => {
+                    let resolved = resolve_step(step, action, flow_inputs)?;
+                    let outcome = crate::workbench_actions::run(
+                        &crate::workbench_actions::StepContext {
+                            current: &current,
+                            step: &resolved,
+                            metadata: &metadata,
+                            duration_seconds,
+                            size_bytes,
+                        },
+                        &action.implementation,
+                    )?;
+                    (outcome.target, outcome.move_source)
+                }
+            };
             if target != current {
                 operations.push(PlannedOperation {
                     target: target.clone(),
@@ -5033,6 +5161,11 @@ pub enum ActionImplementation {
     Copy {
         destination: String,
     },
+    /// A sandboxed script returning a per-file instruction. The host performs
+    /// the file operation after preview/conflict checks.
+    Script {
+        source: String,
+    },
 }
 
 /// Editor-facing choice of implementation kind.
@@ -5041,16 +5174,18 @@ pub(crate) enum ImplementationKind {
     Rename,
     Move,
     Copy,
+    Script,
 }
 
 impl ImplementationKind {
-    pub(crate) const ALL: [Self; 3] = [Self::Rename, Self::Move, Self::Copy];
+    pub(crate) const ALL: [Self; 4] = [Self::Rename, Self::Move, Self::Copy, Self::Script];
 
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Rename => "重命名文件",
             Self::Move => "移动到目录",
             Self::Copy => "复制到目录",
+            Self::Script => "脚本动作",
         }
     }
 
@@ -5058,6 +5193,7 @@ impl ImplementationKind {
         match self {
             Self::Rename => "文件名模板",
             Self::Move | Self::Copy => "目标目录模板",
+            Self::Script => "执行脚本",
         }
     }
 
@@ -5066,6 +5202,7 @@ impl ImplementationKind {
             ActionImplementation::Rename { pattern } => (Self::Rename, pattern.clone()),
             ActionImplementation::Move { destination } => (Self::Move, destination.clone()),
             ActionImplementation::Copy { destination } => (Self::Copy, destination.clone()),
+            ActionImplementation::Script { source } => (Self::Script, source.clone()),
             ActionImplementation::Unsupported => (Self::Rename, String::new()),
         }
     }
@@ -5079,6 +5216,7 @@ impl ImplementationKind {
             Self::Copy => ActionImplementation::Copy {
                 destination: template,
             },
+            Self::Script => ActionImplementation::Script { source: template },
         }
     }
 }
@@ -5090,6 +5228,7 @@ impl ActionImplementation {
             Self::Rename { .. } => "重命名",
             Self::Move { .. } => "移动",
             Self::Copy { .. } => "复制",
+            Self::Script { .. } => "脚本",
         }
     }
     #[allow(dead_code)]
@@ -5099,6 +5238,9 @@ impl ActionImplementation {
             Self::Rename { pattern } => format!("按模板生成文件名：{pattern}"),
             Self::Move { destination } | Self::Copy { destination } => {
                 format!("按模板生成目标目录：{destination}")
+            }
+            Self::Script { source } => {
+                format!("脚本返回每文件指令（{} 字符）", source.chars().count())
             }
         }
     }
@@ -5207,6 +5349,8 @@ pub enum InputKind {
     File,
     Folder,
     Choice,
+    /// Several values from `choices`; stored as a JSON array of strings.
+    MultiChoice,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -5479,6 +5623,7 @@ fn validate_action_output(outputs: &[ActionOutput], value: &serde_json::Value) -
             }
             InputKind::Number => value.is_number(),
             InputKind::Boolean => value.is_boolean(),
+            InputKind::MultiChoice => value.is_array(),
         };
         if !valid {
             bail!("动作输出类型无效：{}", output.id);
@@ -5678,6 +5823,9 @@ fn validate_action_input(inputs: &[ActionInput], values: &serde_json::Value) -> 
         if input.required && value.as_str().is_some_and(|text| text.trim().is_empty()) {
             bail!("必填参数不能为空：{}", input.label);
         }
+        if input.required && value.as_array().is_some_and(|values| values.is_empty()) {
+            bail!("必填参数不能为空：{}", input.label);
+        }
         let valid = match input.kind {
             InputKind::Text | InputKind::File | InputKind::Folder => value.is_string(),
             InputKind::Number => value.is_number(),
@@ -5685,6 +5833,13 @@ fn validate_action_input(inputs: &[ActionInput], values: &serde_json::Value) -> 
             InputKind::Choice => value
                 .as_str()
                 .is_some_and(|value| input.choices.contains(&value.to_string())),
+            InputKind::MultiChoice => value.as_array().is_some_and(|values| {
+                values.iter().all(|value| {
+                    value
+                        .as_str()
+                        .is_some_and(|value| input.choices.contains(&value.to_string()))
+                })
+            }),
         };
         if !valid {
             bail!("参数类型或选项无效：{}", input.label);
@@ -5860,6 +6015,7 @@ fn action_execution_status(action: &CustomAction) -> &'static str {
         ActionImplementation::Rename { .. } => "可执行 · 重命名",
         ActionImplementation::Move { .. } => "可执行 · 移动",
         ActionImplementation::Copy { .. } => "可执行 · 复制",
+        ActionImplementation::Script { .. } => "可执行 · 脚本",
         ActionImplementation::Unsupported => "未接入执行器",
     }
 }
@@ -5919,6 +6075,89 @@ fn reference_text(value: &serde_json::Value) -> String {
     }
 }
 
+/// Validates one instruction returned by a sandboxed script and turns it into
+/// a host-side operation. The script never touches the disk itself.
+fn script_instruction_target(current: &Path, value: &serde_json::Value) -> Result<(PathBuf, bool)> {
+    let kind = value
+        .get("kind")
+        .and_then(serde_json::Value::as_str)
+        .context("脚本必须返回 { kind: rename|copy|move|skip }")?;
+    match kind {
+        "skip" => Ok((current.to_owned(), false)),
+        "rename" => {
+            let name = value
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .context("rename 指令缺少 name")?
+                .trim()
+                .trim_end_matches('.')
+                .trim_end_matches(' ');
+            if name.is_empty()
+                || name == "."
+                || name == ".."
+                || name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+            {
+                bail!("脚本返回了无效文件名：{name}");
+            }
+            Ok((current.with_file_name(name), true))
+        }
+        "copy" | "move" => {
+            let destination = value
+                .get("destination")
+                .and_then(serde_json::Value::as_str)
+                .context("copy/move 指令缺少 destination")?;
+            let destination = PathBuf::from(destination);
+            if !destination.is_absolute() {
+                bail!("脚本目标必须是绝对路径：{}", destination.display());
+            }
+            if destination
+                .components()
+                .any(|component| matches!(component, std::path::Component::ParentDir))
+            {
+                bail!("脚本目标不能包含 ..：{}", destination.display());
+            }
+            let file_name = current.file_name().context("当前文件没有文件名")?;
+            Ok((destination.join(file_name), kind == "move"))
+        }
+        other => bail!("未知的脚本指令：{other}"),
+    }
+}
+
+/// Runs the action script for one file in the sandbox, then applies the
+/// instruction host-side (path checks happen in `script_instruction_target`).
+#[allow(clippy::too_many_arguments)]
+fn run_script_instruction(
+    source_text: &str,
+    action: &CustomAction,
+    step: &WorkflowStep,
+    flow_inputs: &serde_json::Map<String, serde_json::Value>,
+    current: &Path,
+    metadata: &crate::library::TrackMetadata,
+    duration_seconds: u64,
+    size_bytes: u64,
+) -> Result<(PathBuf, bool)> {
+    validate_step_parameters(step, action)?;
+    let mut scripted = action.clone();
+    scripted.code = source_text.to_string();
+    let item = serde_json::json!({
+        "path": current.to_string_lossy(),
+        "file_name": current.file_name().map(|name| name.to_string_lossy()).unwrap_or_default(),
+        "stem": current.file_stem().map(|name| name.to_string_lossy()).unwrap_or_default(),
+        "extension": current.extension().map(|name| name.to_string_lossy()).unwrap_or_default(),
+        "title": metadata.title,
+        "artist": metadata.artist,
+        "album": metadata.album,
+        "duration_seconds": duration_seconds,
+        "size_bytes": size_bytes,
+        "inputs": flow_inputs,
+    });
+    let (value, _logs) = run_action_sample(
+        &scripted,
+        item,
+        serde_json::Value::Object(step.parameters.clone()),
+    )?;
+    script_instruction_target(current, &value)
+}
 /// Turns a stored step into the effective step for one file: the action's
 /// declarative implementation decides which executor runs, and its template is
 /// expanded with the step's parameter values (and the flow's run-time inputs).
@@ -5932,6 +6171,10 @@ pub(crate) fn resolve_step(
     match &action.implementation {
         ActionImplementation::Unsupported => {
             bail!("动作「{}」未接入执行器（{}）", action.name, action.id)
+        }
+        ActionImplementation::Script { .. } => {
+            // The script host resolves these; the pure executor cannot.
+            return Ok(resolved);
         }
         ActionImplementation::Rename { pattern } => {
             resolved.parameters.insert(
@@ -6960,6 +7203,76 @@ mod tests {
         assert!(!source.exists());
         assert_eq!(fs::read(folder.join("song-live.mp3")).unwrap(), b"audio");
         fs::remove_dir_all(folder).unwrap();
+    }
+    #[test]
+    fn script_instructions_are_validated_before_the_host_touches_the_disk() {
+        let current = Path::new("C:/Music/song.mp3");
+        let (target, moved) = super::script_instruction_target(
+            current,
+            &serde_json::json!({"kind":"rename","name":"new.mp3"}),
+        )
+        .unwrap();
+        assert_eq!(target, PathBuf::from("C:/Music/new.mp3"));
+        assert!(moved);
+        let (target, moved) = super::script_instruction_target(
+            current,
+            &serde_json::json!({"kind":"copy","destination":"C:/Archive"}),
+        )
+        .unwrap();
+        assert_eq!(target, PathBuf::from("C:/Archive/song.mp3"));
+        assert!(!moved);
+        let (target, moved) =
+            super::script_instruction_target(current, &serde_json::json!({"kind":"skip"})).unwrap();
+        assert_eq!(target, current);
+        assert!(!moved);
+        assert!(
+            super::script_instruction_target(
+                current,
+                &serde_json::json!({"kind":"rename","name":"../escape.mp3"}),
+            )
+            .is_err()
+        );
+        assert!(
+            super::script_instruction_target(
+                current,
+                &serde_json::json!({"kind":"move","destination":"relative/dir"}),
+            )
+            .is_err()
+        );
+        assert!(
+            super::script_instruction_target(
+                current,
+                &serde_json::json!({"kind":"move","destination":"C:/a/../b"}),
+            )
+            .is_err()
+        );
+        assert!(
+            super::script_instruction_target(current, &serde_json::json!({"kind":"run"})).is_err()
+        );
+    }
+    #[test]
+    fn multi_choice_parameters_validate_as_a_subset_of_the_declared_options() {
+        let input = ActionInput {
+            id: "tags".into(),
+            label: "标签".into(),
+            kind: InputKind::MultiChoice,
+            required: false,
+            default_value: None,
+            placeholder: None,
+            choices: vec!["a".into(), "b".into(), "c".into()],
+        };
+        super::validate_action_input(
+            std::slice::from_ref(&input),
+            &serde_json::json!({"tags": ["a", "c"]}),
+        )
+        .unwrap();
+        assert!(
+            super::validate_action_input(
+                std::slice::from_ref(&input),
+                &serde_json::json!({"tags": ["a", "z"]}),
+            )
+            .is_err()
+        );
     }
     #[test]
     fn actions_without_an_executor_are_blocked_with_a_readable_reason() {

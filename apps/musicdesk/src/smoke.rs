@@ -275,8 +275,8 @@ impl MusicDesk {
                         permissions: vec![workbench::ActionPermission::FileRead],
                         implementation_hash: String::new(),
                         code: String::new(),
-                        implementation: workbench::ActionImplementation::Rename {
-                            pattern: "{title}{param:suffix}.{ext}".into(),
+                        implementation: workbench::ActionImplementation::Script {
+                            source: "function run(ctx, item, input) {\n  const suffix = input.suffix || \"\";\n  return { kind: \"rename\", name: `${item.stem}${suffix}.${item.extension}` };\n}".into(),
                         },
                     }];
                     self.workbench_action_selected_id = Some("smoke.rename".into());

@@ -126,6 +126,9 @@ pub(crate) fn run(
         ActionImplementation::Rename { .. } => &RenameFile,
         ActionImplementation::Move { .. } => &MoveFile,
         ActionImplementation::Copy { .. } => &CopyFile,
+        ActionImplementation::Script { .. } => {
+            bail!("脚本动作必须在动作宿主中执行：{}", context.step.action_id)
+        }
         ActionImplementation::Unsupported => {
             bail!("动作没有可执行实现：{}", context.step.action_id)
         }
