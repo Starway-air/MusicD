@@ -751,9 +751,9 @@ impl MusicDesk {
     pub(crate) fn draft_field_mask(&self, cx: &App) -> [bool; 22] {
         let new = self.draft_metadata(cx);
         let old = self
-            .library_tracks
-            .iter()
-            .find(|t| Some(&t.path) == self.selected_library_path.as_ref());
+            .selected_library_path
+            .as_ref()
+            .and_then(|path| self.library_track(path));
         std::array::from_fn(|i| {
             if i == 8 {
                 self.library_fields[8] && new.cover != self.draft_original_cover
@@ -770,9 +770,9 @@ impl MusicDesk {
             return Some("正在处理，请稍候");
         }
         let Some(old) = self
-            .library_tracks
-            .iter()
-            .find(|t| Some(&t.path) == self.selected_library_path.as_ref())
+            .selected_library_path
+            .as_ref()
+            .and_then(|path| self.library_track(path))
         else {
             return Some("未选择歌曲");
         };

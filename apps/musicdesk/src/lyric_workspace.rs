@@ -1781,10 +1781,10 @@ impl MusicDesk {
                             .unwrap_or_else(|| if self.lyric_audio_duration > 0 {
                                 self.lyric_audio_duration
                             } else {
-                                self.library_tracks
-                                    .iter()
-                                    .find(|t| Some(&t.path) == self.selected_library_path.as_ref())
-                                    .map(|t| t.duration_seconds * 1000)
+                                self.selected_library_path
+                                    .as_ref()
+                                    .and_then(|path| self.library_track(path))
+                                    .map(|track| track.duration_seconds * 1000)
                                     .unwrap_or(0)
                             })
                     )

@@ -91,84 +91,299 @@ fn grid_geometry(width: f32, height: f32) -> (usize, f32) {
     )
 }
 
+const LIBRARY_CACHE_LIMIT: usize = 600;
+/// Paths loaded per background page request. A page is deliberately larger than
+/// a screen so normal scrolling does not keep showing placeholders.
+pub(crate) const LIBRARY_PAGE_SIZE: usize = 200;
+
+/// What the visible path list was computed from. When any of these changes the
+/// list is rebuilt (SQL when the index is available, in-memory otherwise).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LibraryViewSignature {
+    query: String,
+    sort: settings::LibrarySort,
+    descending: bool,
+    grouped: bool,
+}
+
+pub(crate) fn load_library_summary(
+    index: Option<index::SharedIndex>,
+    path: PathBuf,
+) -> library::LibraryTrack {
+    let (modified_time, created_time) = library::file_times(&path);
+    if let Some(track) = index::cached_track_for(index.as_ref(), &path, modified_time, created_time)
+    {
+        return track;
+    }
+    library::read_track_summary(&path).unwrap_or_else(|_| library::LibraryTrack {
+        path: path.clone(),
+        metadata: Default::default(),
+        duration_seconds: 0,
+        writable: false,
+        modified_time,
+        created_time,
+    })
+}
+
+/// Evicts the oldest cached rows down to `limit`, never dropping `keep`.
+pub(crate) fn trim_library_cache_map(
+    cache: &mut std::collections::HashMap<PathBuf, library::LibraryTrack>,
+    order: &mut std::collections::VecDeque<PathBuf>,
+    keep: Option<&std::path::Path>,
+    limit: usize,
+) {
+    if cache.len() <= limit {
+        return;
+    }
+    let excess = cache.len() - limit;
+    let mut removed = 0;
+    let mut retained = std::collections::VecDeque::with_capacity(order.len());
+    while let Some(path) = order.pop_front() {
+        if removed < excess && Some(path.as_path()) != keep {
+            cache.remove(&path);
+            removed += 1;
+        } else {
+            retained.push_back(path);
+        }
+    }
+    *order = retained;
+}
 impl MusicDesk {
-    pub(crate) fn library_indices(&self, cx: &App) -> Vec<usize> {
+    /// Resolves one list row, either from the loaded page window or from the
+    /// index-unavailable fallback.
+    pub(crate) fn library_track(&self, path: &std::path::Path) -> Option<&library::LibraryTrack> {
+        self.library_cache.get(path).or_else(|| {
+            self.library_fallback
+                .iter()
+                .find(|track| track.path == path)
+        })
+    }
+
+    pub(crate) fn library_track_mut(
+        &mut self,
+        path: &std::path::Path,
+    ) -> Option<&mut library::LibraryTrack> {
+        if self.library_cache.contains_key(path) {
+            return self.library_cache.get_mut(path);
+        }
+        self.library_fallback
+            .iter_mut()
+            .find(|track| track.path == path)
+    }
+
+    /// Replaces the whole in-memory library. Used by the debug fixtures and by
+    /// scans when the SQLite index is unavailable; fills the path list, the
+    /// page cache and the fallback summaries.
+    pub(crate) fn set_library_tracks(&mut self, tracks: Vec<library::LibraryTrack>, cx: &App) {
+        self.library_fallback = tracks;
+        self.library_cache.clear();
+        self.library_cache_order.clear();
+        self.library_loading.clear();
+        let seeded: Vec<_> = self
+            .library_fallback
+            .iter()
+            .take(LIBRARY_CACHE_LIMIT)
+            .cloned()
+            .collect();
+        for track in seeded {
+            self.insert_library_cache(track);
+        }
+        self.rebuild_fallback_view(cx);
+        self.library_view_signature = Some(self.current_library_view_signature(cx));
+    }
+
+    pub(crate) fn current_library_view_signature(&self, cx: &App) -> LibraryViewSignature {
+        LibraryViewSignature {
+            query: self.library_filter.read(cx).value().trim().to_lowercase(),
+            sort: self.settings.library_sort,
+            descending: self.settings.library_sort_descending,
+            grouped: self.settings.library_group_by_folder,
+        }
+    }
+
+    /// Drops the cached signature so the next render rebuilds the list.
+    pub(crate) fn invalidate_library_view(&mut self) {
+        self.library_view_signature = None;
+    }
+
+    /// Puts one loaded summary in the bounded cache (most recent 600 rows).
+    pub(crate) fn insert_library_cache(&mut self, track: library::LibraryTrack) {
+        let path = track.path.clone();
+        if !self.library_cache.contains_key(&path) {
+            self.library_cache_order.push_back(path.clone());
+        }
+        self.library_cache.insert(path, track);
+        self.trim_library_cache();
+    }
+
+    fn trim_library_cache(&mut self) {
+        trim_library_cache_map(
+            &mut self.library_cache,
+            &mut self.library_cache_order,
+            self.selected_library_path.as_deref(),
+            LIBRARY_CACHE_LIMIT,
+        );
+    }
+
+    fn rebuild_fallback_view(&mut self, cx: &App) {
         let query = self.library_filter.read(cx).value().to_lowercase();
-        // The trigram index decides membership once it is ready for this query;
-        // until then (or for small libraries) fall back to the substring scan.
-        let indexed = self
-            .library_filter_paths
-            .as_ref()
-            .filter(|(text, _)| *text == query.trim())
-            .map(|(_, paths)| paths);
-        let mut indices: Vec<_> = self
-            .library_tracks
+        let mut indices: Vec<usize> = self
+            .library_fallback
             .iter()
             .enumerate()
-            .filter(|(_, t)| {
-                if let Some(paths) = indexed {
-                    return paths.contains(&t.path);
-                }
+            .filter(|(_, track)| {
                 query.is_empty()
                     || format!(
                         "{} {} {} {}",
-                        t.metadata.title,
-                        t.metadata.artist,
-                        t.metadata.album,
-                        t.path.display()
+                        track.metadata.title,
+                        track.metadata.artist,
+                        track.metadata.album,
+                        track.path.display()
                     )
                     .to_lowercase()
                     .contains(&query)
             })
-            .map(|(i, _)| i)
+            .map(|(index, _)| index)
             .collect();
         library::sort_indices(
-            &self.library_tracks,
+            &self.library_fallback,
             &mut indices,
             self.settings.library_sort,
             self.settings.library_sort_descending,
         );
         if self.settings.library_group_by_folder {
             indices.sort_by(|left, right| {
-                self.library_tracks[*left]
+                self.library_fallback[*left]
                     .path
                     .parent()
-                    .cmp(&self.library_tracks[*right].path.parent())
+                    .cmp(&self.library_fallback[*right].path.parent())
             });
         }
-        indices
+        self.library_paths = indices
+            .into_iter()
+            .map(|index| self.library_fallback[index].path.clone())
+            .collect();
     }
-    /// Keeps the FTS-backed filter set in sync with the filter input.
+
+    /// Syncs the visible path list with the filter/sort/group controls.
     ///
-    /// Small libraries stay on the cheap in-memory substring scan; bigger ones
-    /// query the SQLite trigram index off the UI thread.
-    pub(crate) fn refresh_library_filter(&mut self, cx: &mut Context<Self>) {
-        let query = self.library_filter.read(cx).value().trim().to_lowercase();
-        if query.is_empty() || self.library_tracks.len() < 200 {
-            self.library_filter_paths = None;
+    /// With a usable index the ordering and filtering happen in SQLite on a
+    /// blocking worker; the UI thread only receives the path list. Without an
+    /// index the (much smaller) fallback summaries are filtered in memory.
+    pub(crate) fn ensure_library_view(&mut self, cx: &mut Context<Self>) {
+        let signature = self.current_library_view_signature(cx);
+        if self.library_view_signature.as_ref() == Some(&signature) {
+            return;
+        }
+        self.library_view_signature = Some(signature);
+        self.refresh_library_view(cx);
+    }
+
+    pub(crate) fn refresh_library_view(&mut self, cx: &mut Context<Self>) {
+        let signature = self.current_library_view_signature(cx);
+        self.library_view_signature = Some(signature.clone());
+        self.library_view_generation = self.library_view_generation.wrapping_add(1);
+        let generation = self.library_view_generation;
+        if !self.library_fallback.is_empty() || self.library_index.is_none() {
+            self.rebuild_fallback_view(cx);
+            let paths = self
+                .library_paths
+                .iter()
+                .take(LIBRARY_PAGE_SIZE)
+                .cloned()
+                .collect();
+            self.request_library_page_paths(paths, cx);
+            cx.notify();
             return;
         }
         let Some(index) = self.library_index.clone() else {
-            self.library_filter_paths = None;
             return;
         };
-        let lookup = query.clone();
-        let task = cx.background_executor().spawn(async move {
+        let filter = (!signature.query.is_empty()).then(|| signature.query.clone());
+        let sort = signature.sort;
+        let descending = signature.descending;
+        let grouped = signature.grouped;
+        let task = self.runtime.spawn_blocking(move || {
             let index = index.lock().ok()?;
-            index.search(&lookup, 5000).ok()
+            index
+                .query_paths(filter.as_deref(), sort, descending, grouped, 1_000_000)
+                .ok()
         });
         cx.spawn(async move |this, cx| {
-            let Some(rows) = task.await else {
+            let Ok(Some(rows)) = task.await else {
                 return;
             };
-            let paths: std::collections::HashSet<_> =
-                rows.into_iter().map(|row| row.path).collect();
             let _ = this.update(cx, |this, cx| {
-                let current = this.library_filter.read(cx).value().trim().to_lowercase();
-                if current != query {
+                if this.library_view_generation != generation {
                     return;
                 }
-                this.library_filter_paths = Some((query.clone(), paths));
+                this.library_paths = rows.into_iter().map(|row| row.path).collect();
+                let paths = this
+                    .library_paths
+                    .iter()
+                    .take(LIBRARY_PAGE_SIZE)
+                    .cloned()
+                    .collect();
+                this.request_library_page_paths(paths, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn request_library_page(&mut self, start: usize, end: usize, cx: &mut Context<Self>) {
+        let end = end.min(self.library_paths.len());
+        if start >= end {
+            return;
+        }
+        let paths = self.library_paths[start..end].to_vec();
+        self.request_library_page_paths(paths, cx);
+    }
+
+    pub(crate) fn request_library_page_paths(
+        &mut self,
+        paths: Vec<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        if paths.is_empty() {
+            return;
+        }
+        let mut missing = Vec::new();
+        for path in paths {
+            if self.library_track(&path).is_some() {
+                continue;
+            }
+            if self.library_loading.insert(path.clone()) {
+                missing.push(path);
+            }
+        }
+        if missing.is_empty() {
+            return;
+        }
+        let index = self.library_index.clone();
+        let generation = self.library_view_generation;
+        let task = self.runtime.spawn_blocking(move || {
+            missing
+                .into_iter()
+                .map(|path| load_library_summary(index.clone(), path))
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(tracks) = task.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                for track in tracks {
+                    let path = track.path.clone();
+                    this.library_loading.remove(&path);
+                    if this.library_view_generation == generation
+                        || this.selected_library_path.as_ref() == Some(&path)
+                        || this.selected_paths.contains(&path)
+                        || this.library_fallback.iter().any(|row| row.path == path)
+                    {
+                        this.insert_library_cache(track);
+                    }
+                }
                 cx.notify();
             });
         })
@@ -208,11 +423,8 @@ impl MusicDesk {
         {
             return;
         }
-        self.selected_paths = self
-            .library_indices(cx)
-            .into_iter()
-            .map(|i| self.library_tracks[i].path.clone())
-            .collect();
+        self.ensure_library_view(cx);
+        self.selected_paths = self.library_paths.iter().cloned().collect();
         cx.notify();
     }
     pub(crate) fn library_command(
@@ -221,16 +433,9 @@ impl MusicDesk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(track) = self
-            .library_tracks
-            .iter()
-            .find(|t| t.path == action.path)
-            .cloned()
-        else {
-            return;
-        };
+        self.ensure_library_view(cx);
         if action.command >= 5 {
-            let path = track.path;
+            let path = action.path.clone();
             let reveal = action.command == 6;
             let task = self.runtime.spawn_blocking(move || {
                 if reveal {
@@ -250,6 +455,12 @@ impl MusicDesk {
             .detach();
             return;
         }
+        let Some(track) = self.library_track(&action.path).cloned() else {
+            // The row was evicted or loaded after the click; fetch it and let
+            // the user retry instead of blocking the UI thread on a tag read.
+            self.request_library_page_paths(vec![action.path.clone()], cx);
+            return;
+        };
         if self.matching_busy || !track.writable {
             return;
         }
@@ -258,13 +469,8 @@ impl MusicDesk {
                 self.selected_paths.clear();
                 self.selected_paths.insert(track.path.clone());
             }
-            let tracks = self
-                .library_tracks
-                .iter()
-                .filter(|t| t.writable && self.selected_paths.contains(&t.path))
-                .cloned()
-                .collect();
-            self.run_auto_match(tracks, false, cx);
+            let paths: Vec<_> = self.selected_paths.iter().cloned().collect();
+            self.run_auto_match_paths(paths, false, cx);
             return;
         }
         self.selected_paths.clear();
@@ -280,13 +486,14 @@ impl MusicDesk {
     fn library_item(
         &mut self,
         index: usize,
-        order: Arc<Vec<PathBuf>>,
         card_width: Option<f32>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let track = self.library_tracks[index].clone();
+        let path = self.library_paths[index].clone();
+        let Some(track) = self.library_track(&path).cloned() else {
+            return self.library_placeholder(index, card_width);
+        };
         let selected = self.selected_paths.contains(&track.path);
-        let path = track.path.clone();
 
         let right_path = path.clone();
         let title = if track.metadata.title.is_empty() {
@@ -463,7 +670,7 @@ impl MusicDesk {
                 selection::select(
                     &mut this.selected_paths,
                     &mut this.selection_anchor,
-                    &order,
+                    &this.library_paths,
                     &path,
                     event.modifiers().shift,
                     event.modifiers().control || event.modifiers().platform,
@@ -478,14 +685,57 @@ impl MusicDesk {
         })
         .into_any_element()
     }
+
+    /// Fixed-size stand-in shown until the background page load fills the row.
+    fn library_placeholder(&self, index: usize, card_width: Option<f32>) -> AnyElement {
+        let loading = label("加载中…").text_color(muted());
+        let mut item = div()
+            .id(("library-placeholder", index))
+            .relative()
+            .min_w_0()
+            .overflow_hidden()
+            .border_1()
+            .border_color(line())
+            .bg(theme_color(0xffffff, 0x222326))
+            .rounded(px(if card_width.is_some() { 14. } else { 9. }));
+        if let Some(width) = card_width {
+            item = item
+                .w(px(width))
+                .h(px(width + 100.))
+                .p(px(9.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(loading);
+        } else {
+            item = item
+                .h(px(64.))
+                .w_full()
+                .px_3()
+                .flex()
+                .items_center()
+                .child(loading);
+        }
+        item.children(
+            (index == 0)
+                .then(|| ui::layout_probe("library-item"))
+                .flatten(),
+        )
+        .children(
+            self.settings
+                .library_group_by_folder
+                .then(|| ui::layout_probe("library-grouped-track"))
+                .flatten(),
+        )
+        .into_any_element()
+    }
     fn library_menu_items(&self) -> Vec<(usize, &'static str, &'static str)> {
         let Some(menu) = &self.library_menu else {
             return Vec::new();
         };
         let writable = self
-            .library_tracks
-            .iter()
-            .any(|t| t.path == menu.path && t.writable)
+            .library_track(&menu.path)
+            .is_some_and(|track| track.writable)
             && !self.matching_busy;
         let mut items = Vec::new();
         if writable {
@@ -617,21 +867,16 @@ impl MusicDesk {
             .into_any_element(),
         )
     }
-    pub(crate) fn render_library(&self, cx: &mut Context<Self>, _: Rgba, _: Rgba) -> Div {
+    pub(crate) fn render_library(&mut self, cx: &mut Context<Self>, _: Rgba, _: Rgba) -> Div {
         if self.lyric_editor_open {
             return self.render_lyric_editor(cx);
         }
         if self.editor_open {
             return self.render_tag_workspace(cx);
         }
-        let indices = self.library_indices(cx);
+        self.ensure_library_view(cx);
+        let indices: Vec<usize> = (0..self.library_paths.len()).collect();
         let count = indices.len();
-        let order = Arc::new(
-            indices
-                .iter()
-                .map(|i| self.library_tracks[*i].path.clone())
-                .collect::<Vec<_>>(),
-        );
         let grouped = self.settings.library_group_by_folder;
         let grid = self.settings.library_grid && !grouped;
         let (columns, card_width) = if grid {
@@ -639,11 +884,17 @@ impl MusicDesk {
         } else {
             (1, 0.)
         };
+        let row_height = if grouped {
+            LIBRARY_GROUP_ROW_HEIGHT
+        } else if grid {
+            card_width + 116.
+        } else {
+            68.
+        };
         let display_rows = if grouped {
             let mut groups = std::collections::BTreeMap::<PathBuf, Vec<usize>>::new();
             for index in &indices {
-                let folder = self.library_tracks[*index]
-                    .path
+                let folder = self.library_paths[*index]
                     .parent()
                     .unwrap_or_else(|| std::path::Path::new(""))
                     .to_path_buf();
@@ -669,6 +920,28 @@ impl MusicDesk {
         };
         let row_count = display_rows.len();
         let scroll_y = -f32::from(ScrollHandleOffsetable::offset(&self.scrollers.library).y);
+        // Load a page around the visible window instead of the whole library.
+        let first_visible = (scroll_y.max(0.) / row_height).floor() as usize;
+        let visible_rows = (self.workspace_height.max(100.) / row_height).ceil() as usize + 2;
+        let mut first_path = None;
+        let mut last_path = 0;
+        for row in display_rows
+            .iter()
+            .skip(first_visible)
+            .take(visible_rows.max(1))
+        {
+            if let LibraryDisplayRow::Tracks(row_tracks) = row {
+                first_path.get_or_insert(row_tracks[0]);
+                last_path = *row_tracks.last().unwrap();
+            }
+        }
+        if let Some(first) = first_path {
+            let start = first.saturating_sub(LIBRARY_PAGE_SIZE / 4);
+            let end = (start + LIBRARY_PAGE_SIZE)
+                .min(self.library_paths.len())
+                .max(last_path + 1);
+            self.request_library_page(start, end, cx);
+        }
         let sticky_folder = grouped
             .then(|| sticky_library_folder(&display_rows, scroll_y))
             .flatten();
@@ -744,7 +1017,6 @@ impl MusicDesk {
                             for index in row_tracks {
                                 line = line.child(this.library_item(
                                     *index,
-                                    order.clone(),
                                     grid.then_some(card_width),
                                     cx,
                                 ));
@@ -1154,12 +1426,14 @@ impl MusicDesk {
     }
     fn library_footer(&self, visible: usize, cx: &mut Context<Self>) -> Div {
         let count = self.selected_paths.len();
+        // Unknown (not yet loaded) rows are optimistically treated as writable;
+        // the batch loader re-checks each file before matching.
         let writable = count > 0
             && self
-                .library_tracks
+                .selected_paths
                 .iter()
-                .filter(|t| self.selected_paths.contains(&t.path))
-                .all(|t| t.writable);
+                .filter_map(|path| self.library_track(path))
+                .all(|track| track.writable);
         let hint = if self.matching_busy {
             self.status.clone()
         } else if self.library_busy {
@@ -1207,13 +1481,8 @@ impl MusicDesk {
                 ui::button("auto-match-selection", "自动匹配")
                     .child(ui::icon("scan-search", 14., muted()))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        let tracks = this
-                            .library_tracks
-                            .iter()
-                            .filter(|t| this.selected_paths.contains(&t.path) && t.writable)
-                            .cloned()
-                            .collect();
-                        this.run_auto_match(tracks, false, cx);
+                        let paths = this.selected_paths.iter().cloned().collect();
+                        this.run_auto_match_paths(paths, false, cx);
                     }))
                     .into_any_element(),
             );
@@ -1227,8 +1496,38 @@ impl MusicDesk {
 mod tests {
     use super::{
         LIBRARY_GROUP_ROW_HEIGHT, LibraryDisplayRow, grid_geometry, sticky_library_folder,
+        trim_library_cache_map,
     };
     use std::path::PathBuf;
+    #[test]
+    fn the_page_cache_stays_bounded_and_keeps_the_selected_row() {
+        use std::collections::{HashMap, VecDeque};
+        let mut cache = HashMap::new();
+        let mut order = VecDeque::new();
+        for index in 0..700 {
+            let path = PathBuf::from(format!("track-{index}.mp3"));
+            cache.insert(
+                path.clone(),
+                crate::library::LibraryTrack {
+                    path: path.clone(),
+                    metadata: Default::default(),
+                    duration_seconds: 0,
+                    writable: false,
+                    modified_time: 0,
+                    created_time: 0,
+                },
+            );
+            order.push_back(path);
+        }
+        let selected = PathBuf::from("track-0.mp3");
+        trim_library_cache_map(&mut cache, &mut order, Some(selected.as_path()), 600);
+        assert_eq!(cache.len(), 600, "eviction must honour the cache limit");
+        assert!(
+            cache.contains_key(&selected),
+            "the currently selected row must never be evicted"
+        );
+        assert_eq!(order.len(), 600);
+    }
     #[test]
     fn grid_fits_all_supported_widths() {
         for width in [460., 500., 580., 820., 940., 1600., 3000.] {

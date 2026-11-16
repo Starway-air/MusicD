@@ -5,6 +5,7 @@
 //! the scanner reads the file again. Deleting the database is always safe.
 
 use crate::library::{LibraryTrack, TrackMetadata};
+use crate::settings::LibrarySort;
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{
@@ -280,7 +281,10 @@ impl LibraryIndex {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    /// Full-text search over title/artist/album, newest-first by path.
+    /// Full-text search over title/artist/album. Tests exercise the trigram
+    /// index and its maintenance; the list itself now queries with `query_paths`.
+    #[cfg(test)]
+    #[allow(dead_code)]
     ///
     /// Queries shorter than three characters cannot use the trigram index and
     /// fall back to a LIKE scan.
@@ -382,6 +386,110 @@ impl LibraryIndex {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// Lightweight, ordered and filtered rows for the whole visible library.
+    ///
+    /// This mirrors [`crate::library::sort_indices`] so the list can be built
+    /// without loading every metadata summary into Rust memory. The returned
+    /// rows carry only what a list row needs; timestamps and writability come
+    /// from the per-path summary cache when a page is loaded.
+    ///
+    /// SQLite's built-in `lower()` only folds ASCII. For non-ASCII uppercase
+    /// text the ordering/filtering can therefore differ from the old in-memory
+    /// Unicode lowercase; CJK and ASCII (the normal library cases) are
+    /// unaffected.
+    pub(crate) fn query_paths(
+        &self,
+        filter: Option<&str>,
+        sort: LibrarySort,
+        descending: bool,
+        group_by_folder: bool,
+        limit: usize,
+    ) -> Result<Vec<IndexedTrack>> {
+        // SQLite has no basename helper; strip everything through the last
+        // separator. The expression works for both `\` and `/` paths.
+        let name = r"replace(path, rtrim(path, replace(replace(path, '\', ''), '/', '')), '')";
+        // `Path::file_stem`/`extension` semantics: no dot means the whole name
+        // is the stem; a leading dot only names the file; a trailing dot is an
+        // empty extension.
+        let stem = format!(
+            "CASE \
+                WHEN instr({name}, '.') = 0 \
+                  OR (substr({name}, 1, 1) = '.' AND instr(substr({name}, 2), '.') = 0) \
+                    THEN {name} \
+                WHEN substr({name}, -1, 1) = '.' \
+                    THEN substr({name}, 1, length({name}) - 1) \
+                ELSE substr({name}, 1, length(rtrim({name}, replace({name}, '.', ''))) - 1) \
+             END"
+        );
+        let extension = format!(
+            "CASE \
+                WHEN instr({name}, '.') = 0 \
+                  OR (substr({name}, 1, 1) = '.' AND instr(substr({name}, 2), '.') = 0) \
+                    THEN '' \
+                ELSE substr({name}, length(rtrim({name}, replace({name}, '.', ''))) + 1) \
+             END"
+        );
+        let folder = format!(
+            "CASE WHEN length({name}) = length(path) THEN '' \
+             ELSE rtrim(substr(path, 1, length(path) - length({name})), '\\' || '/') END"
+        );
+        let key = match sort {
+            LibrarySort::Filename => format!("lower({name})"),
+            LibrarySort::Title => {
+                format!("lower(CASE WHEN title = '' THEN {stem} ELSE title END)")
+            }
+            LibrarySort::Artist => "lower(artist)".to_owned(),
+            LibrarySort::Album => "lower(album)".to_owned(),
+            LibrarySort::Duration => "duration".to_owned(),
+            LibrarySort::ModifiedTime => "modified".to_owned(),
+            LibrarySort::Format => format!("lower({extension})"),
+        };
+        let direction = if descending { "DESC" } else { "ASC" };
+        let order = if group_by_folder {
+            format!("{folder} ASC, {key} {direction}, path ASC")
+        } else {
+            format!("{key} {direction}, path ASC")
+        };
+        let filter = filter.unwrap_or("").trim().to_lowercase();
+        let sql = format!(
+            "WITH base AS (
+                SELECT path,
+                       coalesce(json_extract(metadata, '$.title'), '') AS title,
+                       coalesce(json_extract(metadata, '$.artist'), '') AS artist,
+                       coalesce(json_extract(metadata, '$.album'), '') AS album,
+                       duration,
+                       modified,
+                       writable,
+                       coalesce(json_extract(metadata, '$.has_cover'), 0) AS has_cover,
+                       {name} AS name
+                FROM tracks
+            )
+            SELECT path, title, artist, album, duration, writable, has_cover
+            FROM base
+            WHERE ?1 = ''
+               OR instr(
+                    lower(path || ' ' || title || ' ' || artist || ' ' || album),
+                    ?1
+                  ) > 0
+            ORDER BY {order}
+            LIMIT ?2"
+        );
+        let mut statement = self.connection.prepare(&sql)?;
+        let rows =
+            statement.query_map(params![filter, limit.clamp(1, 1_000_000) as i64], |row| {
+                Ok(IndexedTrack {
+                    path: PathBuf::from(row.get::<_, String>(0)?),
+                    title: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                    artist: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    album: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                    duration_seconds: row.get::<_, i64>(4).unwrap_or(0).max(0) as u64,
+                    writable: row.get::<_, Option<i64>>(5).unwrap_or(Some(0)) != Some(0),
+                    has_cover: row.get::<_, Option<i64>>(6).unwrap_or(Some(0)) != Some(0),
+                })
+            })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     #[cfg(test)]
     pub(crate) fn fts_count(&self) -> i64 {
         self.connection
@@ -411,6 +519,33 @@ pub(crate) fn cached_track(
         modified_time,
         created_time,
     })
+}
+
+/// Restores a cached summary by stat-ing the file first (blocking I/O).
+///
+/// Called from background page loaders: the fingerprint makes sure an
+/// externally edited file is re-read instead of serving stale tags.
+pub(crate) fn cached_track_for(
+    index: Option<&SharedIndex>,
+    path: &Path,
+    modified_time: u64,
+    created_time: u64,
+) -> Option<LibraryTrack> {
+    let info = std::fs::metadata(path).ok()?;
+    let modified = info
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    cached_track(
+        index,
+        path,
+        info.len(),
+        modified,
+        modified_time,
+        created_time,
+    )
 }
 
 /// Writes one freshly read track into the index.
@@ -579,6 +714,179 @@ mod tests {
         assert_eq!(index.prune(&alive).unwrap(), 1);
         assert_eq!(index.row_count(), 1);
         assert!(index.cached(kept, 1, 1).is_some());
+        std::fs::remove_file(db).ok();
+    }
+
+    #[test]
+    fn query_paths_matches_in_memory_sort_modes() {
+        let db = temp_db().with_extension("sqlite");
+        let index = LibraryIndex::open(&db).unwrap();
+        let rows = [
+            ("a.mp3", "Beta", "Zed", "Second", 300, 3),
+            ("b.flac", "alpha", "Amy", "First", 90, 1),
+            ("c.ogg", "", "Mike", "", 200, 2),
+            ("d.m4a", "Delta", "", "Third", 120, 4),
+        ];
+        let mut tracks = Vec::new();
+        for (path, title, artist, album, duration, modified) in rows {
+            let path = PathBuf::from(path);
+            let track = LibraryTrack {
+                path: path.clone(),
+                metadata: TrackMetadata {
+                    title: title.into(),
+                    artist: artist.into(),
+                    album: album.into(),
+                    ..Default::default()
+                },
+                duration_seconds: duration,
+                writable: true,
+                modified_time: modified,
+                created_time: 0,
+            };
+            index.store(&path, 10, modified as u128, &track).unwrap();
+            tracks.push(track);
+        }
+        for sort in [
+            LibrarySort::Filename,
+            LibrarySort::Title,
+            LibrarySort::Artist,
+            LibrarySort::Album,
+            LibrarySort::Duration,
+            LibrarySort::ModifiedTime,
+            LibrarySort::Format,
+        ] {
+            for descending in [false, true] {
+                let mut expected: Vec<usize> = (0..tracks.len()).collect();
+                crate::library::sort_indices(&tracks, &mut expected, sort, descending);
+                let expected_paths: Vec<_> = expected
+                    .into_iter()
+                    .map(|i| tracks[i].path.clone())
+                    .collect();
+                let actual: Vec<_> = index
+                    .query_paths(None, sort, descending, false, 100)
+                    .unwrap()
+                    .into_iter()
+                    .map(|row| row.path)
+                    .collect();
+                assert_eq!(actual, expected_paths, "{sort:?} descending={descending}");
+            }
+        }
+        std::fs::remove_file(db).ok();
+    }
+
+    #[test]
+    fn query_paths_filters_title_artist_album_and_file_name() {
+        let db = temp_db().with_extension("sqlite");
+        let index = LibraryIndex::open(&db).unwrap();
+        for (order, (name, artist)) in [("测试曲目", "远山与风"), ("另一首歌", "Someone")]
+            .into_iter()
+            .enumerate()
+        {
+            let path = PathBuf::from(format!("folder/track-{order}.mp3"));
+            let track = LibraryTrack {
+                path: path.clone(),
+                metadata: TrackMetadata {
+                    title: name.into(),
+                    artist: artist.into(),
+                    ..Default::default()
+                },
+                duration_seconds: 0,
+                writable: true,
+                modified_time: 0,
+                created_time: 0,
+            };
+            index.store(&path, 1, order as u128, &track).unwrap();
+        }
+        let titles =
+            |rows: Vec<IndexedTrack>| rows.into_iter().map(|row| row.title).collect::<Vec<_>>();
+        assert_eq!(
+            titles(
+                index
+                    .query_paths(Some("测试"), LibrarySort::Filename, false, false, 100)
+                    .unwrap()
+            ),
+            ["测试曲目"]
+        );
+        assert_eq!(
+            titles(
+                index
+                    .query_paths(Some("someone"), LibrarySort::Filename, false, false, 100)
+                    .unwrap()
+            ),
+            ["另一首歌"],
+            "artist matching is case-insensitive for ASCII"
+        );
+        assert_eq!(
+            titles(
+                index
+                    .query_paths(Some("track-1"), LibrarySort::Filename, false, false, 100)
+                    .unwrap()
+            ),
+            ["另一首歌"],
+            "file-name hits stay searchable"
+        );
+        assert!(
+            index
+                .query_paths(Some("missing"), LibrarySort::Filename, false, false, 100)
+                .unwrap()
+                .is_empty()
+        );
+        std::fs::remove_file(db).ok();
+    }
+
+    #[test]
+    fn query_paths_groups_folders_before_the_sort_key() {
+        let db = temp_db().with_extension("sqlite");
+        let index = LibraryIndex::open(&db).unwrap();
+        for (order, path, title, artist) in [
+            (0, r"C:\Music\Album B\b.mp3", "Beta", "B"),
+            (1, r"C:\Music\Album A\z.mp3", "Zulu", "A"),
+            (2, r"C:\Music\Album B\a.mp3", "Alpha", "B"),
+        ] {
+            let path = PathBuf::from(path);
+            let track = LibraryTrack {
+                path: path.clone(),
+                metadata: TrackMetadata {
+                    title: title.into(),
+                    artist: artist.into(),
+                    ..Default::default()
+                },
+                duration_seconds: 0,
+                writable: true,
+                modified_time: 0,
+                created_time: 0,
+            };
+            index.store(&path, 1, order as u128, &track).unwrap();
+        }
+        let grouped: Vec<_> = index
+            .query_paths(None, LibrarySort::Title, false, true, 100)
+            .unwrap()
+            .into_iter()
+            .map(|row| row.title)
+            .collect();
+        assert_eq!(
+            grouped,
+            ["Zulu", "Alpha", "Beta"],
+            "folders sort first, then the title sort applies inside each folder"
+        );
+        std::fs::remove_file(db).ok();
+    }
+
+    #[test]
+    fn query_paths_honours_the_limit() {
+        let db = temp_db().with_extension("sqlite");
+        let index = LibraryIndex::open(&db).unwrap();
+        for order in 0..5 {
+            let path = PathBuf::from(format!("{order}.mp3"));
+            index.store(&path, 1, order, &track(&path, "Same")).unwrap();
+        }
+        assert_eq!(
+            index
+                .query_paths(None, LibrarySort::Filename, false, false, 2)
+                .unwrap()
+                .len(),
+            2
+        );
         std::fs::remove_file(db).ok();
     }
 

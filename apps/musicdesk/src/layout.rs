@@ -189,6 +189,7 @@ impl Render for MusicDesk {
                         _ => {}
                     }
                     this.persist_preferences(cx);
+                    this.refresh_library_view(cx);
                 }),
             )
             .when(self.settings.sidebar_open, |d| {

@@ -116,7 +116,16 @@ struct MusicDesk {
     results: Vec<Song>,
 
     quality_by_song: HashMap<String, String>,
-    library_tracks: Vec<library::LibraryTrack>,
+    /// Ordered, filtered paths of every track currently in the library view.
+    /// Metadata summaries live in `library_cache` (a bounded page window) or,
+    /// when the SQLite index is unavailable, in `library_fallback`.
+    library_paths: Vec<std::path::PathBuf>,
+    library_cache: HashMap<std::path::PathBuf, library::LibraryTrack>,
+    library_cache_order: std::collections::VecDeque<std::path::PathBuf>,
+    library_fallback: Vec<library::LibraryTrack>,
+    library_loading: std::collections::HashSet<std::path::PathBuf>,
+    library_view_generation: u64,
+    library_view_signature: Option<library_workspace::LibraryViewSignature>,
     workbench_state: workbench::WorkbenchState,
     workbench_selected: Option<String>,
     workbench_selected_step: Option<String>,
@@ -186,7 +195,6 @@ struct MusicDesk {
     directory_watch: HashMap<std::path::PathBuf, watcher::DirectoryWatch>,
     library_scanner: Arc<std::sync::Mutex<watcher::Scanner>>,
     library_index: Option<index::SharedIndex>,
-    library_filter_paths: Option<(String, std::collections::HashSet<std::path::PathBuf>)>,
     matching_busy: bool,
     match_done: usize,
     match_total: usize,
@@ -365,20 +373,15 @@ impl MusicDesk {
                 if this.selected_library_path.as_ref() != Some(&full.path) {
                     return;
                 }
-                if let Some(track) = this
-                    .library_tracks
-                    .iter_mut()
-                    .find(|track| track.path == full.path)
-                {
-                    track.metadata = full.metadata.clone();
-                }
+                let metadata = full.metadata.clone();
+                this.insert_library_cache(full);
                 if this.lyric_document.lines.is_empty()
-                    && !full.metadata.lyrics.is_empty()
+                    && !metadata.lyrics.is_empty()
                     && this.lyrics_input.read(cx).value().trim().is_empty()
                 {
-                    this.lyric_document = lyrics::Document::parse(&full.metadata.lyrics);
+                    this.lyric_document = lyrics::Document::parse(&metadata.lyrics);
                     this.lyrics_input.update(cx, |state, cx| {
-                        state.set_value(full.metadata.lyrics.clone(), window, cx)
+                        state.set_value(metadata.lyrics.clone(), window, cx)
                     });
                 }
                 for (input, field) in this
@@ -389,7 +392,7 @@ impl MusicDesk {
                     if !input.read(cx).value().trim().is_empty() {
                         continue;
                     }
-                    let value = field.value(&full.metadata).to_owned();
+                    let value = field.value(&metadata).to_owned();
                     if !value.is_empty() {
                         input.update(cx, |state, cx| state.set_value(value, window, cx));
                     }
@@ -710,7 +713,13 @@ fn main() {
                             results: Vec::new(),
 
                             quality_by_song: HashMap::new(),
-                            library_tracks: Vec::new(),
+                            library_paths: Vec::new(),
+                            library_cache: HashMap::new(),
+                            library_cache_order: Default::default(),
+                            library_fallback: Vec::new(),
+                            library_loading: Default::default(),
+                            library_view_generation: 0,
+                            library_view_signature: None,
                             workbench_state: workbench::load_state(),
                             workbench_selected: None,
                             workbench_selected_step: None,
@@ -818,7 +827,6 @@ fn main() {
                                 )))
                             },
                             library_index: library_index.clone(),
-                            library_filter_paths: None,
                             matching_busy: false,
                             match_done: 0,
                             match_total: 0,
@@ -942,7 +950,7 @@ fn main() {
                             &this.library_filter,
                             |this, _, event: &gpui_component::input::InputEvent, cx| {
                                 if matches!(event, gpui_component::input::InputEvent::Change) {
-                                    this.refresh_library_filter(cx);
+                                    this.refresh_library_view(cx);
                                 }
                                 cx.notify();
                             },

@@ -847,12 +847,7 @@ impl MusicDesk {
         if self.matching_busy {
             return;
         }
-        let track = self
-            .library_tracks
-            .iter()
-            .find(|t| self.selected_paths.contains(&t.path))
-            .cloned();
-        let Some(track) = track else {
+        let Some(path) = self.selected_paths.iter().next().cloned() else {
             self.status = "先选择歌曲，再选择操作".into();
             cx.notify();
             return;
@@ -862,6 +857,44 @@ impl MusicDesk {
             cx.notify();
             return;
         }
+        if let Some(track) = self.library_track(&path).cloned() {
+            self.begin_library_editor(track, find, window, cx);
+            return;
+        }
+        // A page that was evicted from the bounded cache: read its summary off
+        // the UI thread, then open the editor if the selection did not change.
+        self.status = "正在读取歌曲信息…".into();
+        let task = self
+            .runtime
+            .spawn_blocking(move || library::read_track_summary(&path));
+        let selected = self.selected_paths.iter().next().cloned();
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(track)) = task.await else {
+                let _ = this.update(cx, |this, cx| {
+                    this.show_toast("无法读取歌曲信息", true, cx);
+                });
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                let path = track.path.clone();
+                this.insert_library_cache(track.clone());
+                if selected.as_ref() != Some(&path) {
+                    return;
+                }
+                this.begin_library_editor(track, find, window, cx);
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(crate) fn begin_library_editor(
+        &mut self,
+        track: library::LibraryTrack,
+        find: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.editor_matching = find;
         self.close_overlay(crate::overlays::Overlay::MatchPicker, cx);
         self.match_scope = MatchScope::Configured;

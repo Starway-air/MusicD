@@ -15,6 +15,7 @@ impl MusicDesk {
         let directory = directory.join("tracks");
         let _ = std::fs::create_dir_all(&directory);
         self.settings.library_directory = Some(directory.clone());
+        let mut tracks = Vec::new();
         for index in 0..160 {
             let song = Song {
                 provider_id: "chksz",
@@ -56,7 +57,7 @@ impl MusicDesk {
                     library::MetadataField::Lyrics,
                 ],
             );
-            self.library_tracks.push(library::LibraryTrack {
+            tracks.push(library::LibraryTrack {
                 path,
                 metadata,
                 duration_seconds: 213,
@@ -94,10 +95,11 @@ impl MusicDesk {
                     done: index != 0,
                     failed: false,
                     cancel: Arc::new(AtomicBool::new(false)),
-                    path: Some(self.library_tracks[index].path.clone()),
+                    path: Some(tracks[index].path.clone()),
                 });
             }
         }
+        self.set_library_tracks(tracks, cx);
         self.selected_search = Some(0);
         #[cfg(debug_assertions)]
         if std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("search-filter") {
@@ -125,9 +127,9 @@ impl MusicDesk {
                     self.open_overlay(crate::overlays::Overlay::ActionLibrary, cx);
                 }
                 self.workbench_state.folders = self
-                    .library_tracks
+                    .library_paths
                     .first()
-                    .and_then(|track| track.path.parent())
+                    .and_then(|path| path.parent())
                     .map(|path| {
                         vec![workbench::WorkspaceFolder {
                             path: path.to_path_buf(),
@@ -135,12 +137,7 @@ impl MusicDesk {
                         }]
                     })
                     .unwrap_or_default();
-                self.workbench_state.assets = self
-                    .library_tracks
-                    .iter()
-                    .take(24)
-                    .map(|track| track.path.clone())
-                    .collect();
+                self.workbench_state.assets = self.library_paths.iter().take(24).cloned().collect();
                 let mut flow = workbench::Workflow {
                     name: "批量重命名示例".into(),
                     ..Default::default()
@@ -351,6 +348,7 @@ impl MusicDesk {
             Ok(
                 "library"
                 | "library-grouped"
+                | "library-lazy"
                 | "library-multi"
                 | "library-list"
                 | "library-wide-sidebar"
@@ -422,7 +420,7 @@ impl MusicDesk {
                 }
                 if std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("library-menu") {
                     self.library_menu = Some(crate::library_workspace::LibraryMenu {
-                        path: self.library_tracks[0].path.clone(),
+                        path: self.library_paths[0].clone(),
                         position: gpui::point(
                             window.viewport_size().width - px(12.),
                             window.viewport_size().height - px(12.),
@@ -432,12 +430,22 @@ impl MusicDesk {
                 }
                 if std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("library-multi") {
                     self.selected_paths
-                        .extend(self.library_tracks.iter().take(3).map(|t| t.path.clone()));
+                        .extend(self.library_paths.iter().take(3).cloned());
+                }
+                if folders_page == "library-lazy" {
+                    // Exercise the placeholder path: the path list is known but
+                    // no summary is resident, so rows must render "加载中…" and
+                    // fill in through the background page loader.
+                    self.library_fallback.clear();
+                    self.library_cache.clear();
+                    self.library_cache_order.clear();
+                    self.library_loading.clear();
+                    self.library_view_signature = Some(self.current_library_view_signature(cx));
                 }
             }
             Ok("library-actions") => {
                 self.page = Page::Library;
-                let path = self.library_tracks[2].path.clone();
+                let path = self.library_paths[2].clone();
                 let marker = directory.parent().unwrap().join("action-result.json");
                 cx.spawn_in(window, async move |this, cx| {
                     cx.background_executor()
@@ -513,7 +521,7 @@ impl MusicDesk {
                 self.focus_handle.focus(window);
                 self.select_all_library(window, cx);
                 assert_eq!(self.selected_paths.len(), 160);
-                let path = self.library_tracks[3].path.clone();
+                let path = self.library_paths[3].clone();
                 self.library_command(
                     &crate::library_workspace::LibraryCommand {
                         path: path.clone(),
@@ -568,7 +576,10 @@ impl MusicDesk {
                 | "lyrics-calibration" | "lyrics-workflows" | "lyrics-wrapped" | "candidates"
                 | "cover-candidates" | "candidates-filter",
             ) => {
-                let track = self.library_tracks[0].clone();
+                let track = self
+                    .library_track(&self.library_paths[0])
+                    .cloned()
+                    .expect("fixture track");
                 self.selected_paths.insert(track.path.clone());
                 self.select_library_track(track, window, cx);
                 self.page = Page::Library;
@@ -625,14 +636,19 @@ impl MusicDesk {
                         std::array::from_fn(|i| (i < 4).then(|| "网易云音乐 · 测试候选".into()));
                 }
                 if std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("tags-save") {
+                    let fixture_path = self.library_paths[0].clone();
                     assert_eq!(self.tag_save_reason(cx), Some("没有可保存的修改"));
                     let original = self.title_input.read(cx).value().to_string();
                     self.title_input
                         .update(cx, |s, cx| s.set_value("手动修改", window, cx));
                     assert_eq!(self.tag_save_reason(cx), None);
-                    self.library_tracks[0].writable = false;
+                    if let Some(track) = self.library_track_mut(&fixture_path) {
+                        track.writable = false;
+                    }
                     assert_eq!(self.tag_save_reason(cx), Some("歌曲文件只读，无法保存"));
-                    self.library_tracks[0].writable = true;
+                    if let Some(track) = self.library_track_mut(&fixture_path) {
+                        track.writable = true;
+                    }
                     self.title_input
                         .update(cx, |s, cx| s.set_value(original, window, cx));
                     assert_eq!(self.tag_save_reason(cx), Some("没有可保存的修改"));
@@ -645,7 +661,10 @@ impl MusicDesk {
                     assert_eq!(self.tag_save_reason(cx), None);
                     self.settings.overwrite_existing_tags = false;
                     self.field_sources[0] = None;
-                    let original = self.library_tracks[0].metadata.title.clone();
+                    let original = self
+                        .library_track(&fixture_path)
+                        .map(|track| track.metadata.title.clone())
+                        .unwrap_or_default();
                     self.title_input
                         .update(cx, |s, cx| s.set_value(original, window, cx));
                     let _ = std::fs::write(
@@ -830,7 +849,7 @@ impl MusicDesk {
                     }
                     if page == "lyrics-waveform" || page == "lyrics-follow" {
                         let a = audio_analysis::analyze(
-                            &self.library_tracks[0].path,
+                            &self.library_paths[0],
                             &AtomicBool::new(false),
                         )
                         .unwrap();

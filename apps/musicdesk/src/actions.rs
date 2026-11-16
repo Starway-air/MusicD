@@ -528,27 +528,39 @@ impl MusicDesk {
         .detach();
     }
     /// Fills the library from the SQLite page cache while the real scan runs, so
-    /// a cold start does not show an empty library. The scan replaces these rows.
+    /// a cold start does not show an empty library. Only the path list and the
+    /// first cached page stay in memory; the scan replaces them.
     pub(crate) fn hydrate_library_from_index(&mut self, cx: &mut Context<Self>) {
         let Some(index) = self.library_index.clone() else {
             return;
         };
-        let task = cx.background_executor().spawn(async move {
+        let sort = self.settings.library_sort;
+        let descending = self.settings.library_sort_descending;
+        let grouped = self.settings.library_group_by_folder;
+        let task = self.runtime.spawn_blocking(move || {
             let index = index.lock().ok()?;
-            index.page(0, 500).ok()
+            let paths = index
+                .query_paths(None, sort, descending, grouped, 1_000_000)
+                .ok()?;
+            let page = index.page(0, library_workspace::LIBRARY_PAGE_SIZE).ok()?;
+            Some((paths, page))
         });
         cx.spawn(async move |this, cx| {
-            let Some(rows) = task.await else {
+            let Ok(Some((rows, page))) = task.await else {
                 return;
             };
-            if rows.is_empty() {
+            if rows.is_empty() && page.is_empty() {
                 return;
             }
             let _ = this.update(cx, |this, cx| {
-                if !this.library_tracks.is_empty() {
+                if !this.library_paths.is_empty() || !this.library_fallback.is_empty() {
                     return;
                 }
-                this.library_tracks = rows.into_iter().map(indexed_track_from_row).collect();
+                this.library_paths = rows.into_iter().map(|row| row.path).collect();
+                for row in page {
+                    this.insert_library_cache(indexed_track_from_row(row));
+                }
+                this.library_view_signature = Some(this.current_library_view_signature(cx));
                 this.status = "显示上次扫描的曲库缓存，正在重新扫描…".into();
                 cx.notify();
             });
@@ -582,12 +594,13 @@ impl MusicDesk {
                 this.library_busy = false;
                 match result {
                     Ok(Ok((tracks, stable_paths))) => {
-                        this.selected_paths
-                            .retain(|p| tracks.iter().any(|t| &t.path == p));
+                        let alive: std::collections::HashSet<_> =
+                            tracks.iter().map(|track| track.path.clone()).collect();
+                        this.selected_paths.retain(|path| alive.contains(path));
                         if this
                             .selected_library_path
                             .as_ref()
-                            .is_some_and(|p| !tracks.iter().any(|t| &t.path == p))
+                            .is_some_and(|path| !alive.contains(path))
                         {
                             this.selected_library_path = None;
                             this.editor_open = false;
@@ -617,7 +630,23 @@ impl MusicDesk {
                         } else {
                             Vec::new()
                         };
-                        this.library_tracks = tracks;
+                        if this.library_index.is_some() {
+                            // The scanner already wrote every summary to SQLite;
+                            // keep only the first page of summaries in memory and
+                            // let the ordered query rebuild the path list.
+                            this.library_fallback.clear();
+                            let seeded: Vec<_> = tracks
+                                .into_iter()
+                                .take(library_workspace::LIBRARY_PAGE_SIZE)
+                                .collect();
+                            for track in seeded {
+                                this.insert_library_cache(track);
+                            }
+                            this.invalidate_library_view();
+                            this.refresh_library_view(cx);
+                        } else {
+                            this.set_library_tracks(tracks, cx);
+                        }
                         if !pending.is_empty() {
                             this.run_auto_match(pending, true, cx);
                         } else {
@@ -714,6 +743,66 @@ impl MusicDesk {
             }
         })
         .detach();
+    }
+    /// Loads any missing summaries off the UI thread, then starts auto-match.
+    ///
+    /// Batch actions know their target set as paths; only writable files are
+    /// matched, and the per-file summaries are fetched in one background chunk.
+    pub(crate) fn run_auto_match_paths(
+        &mut self,
+        paths: Vec<PathBuf>,
+        watch: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.matching_busy || paths.is_empty() {
+            return;
+        }
+        let mut ready = Vec::new();
+        let mut missing = Vec::new();
+        for path in paths {
+            match self.library_track(&path) {
+                Some(track) => {
+                    if track.writable {
+                        ready.push(track.clone());
+                    }
+                }
+                None => missing.push(path),
+            }
+        }
+        if missing.is_empty() {
+            self.run_auto_match(ready, watch, cx);
+            return;
+        }
+        let index = self.library_index.clone();
+        self.matching_busy = true;
+        self.status = "正在读取歌曲信息…".into();
+        let task = self.runtime.spawn_blocking(move || {
+            missing
+                .into_iter()
+                .map(|path| library_workspace::load_library_summary(index.clone(), path))
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(tracks) = task.await else {
+                let _ = this.update(cx, |this, cx| {
+                    this.matching_busy = false;
+                    this.show_toast("无法读取歌曲信息", true, cx);
+                });
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.matching_busy = false;
+                for track in tracks {
+                    if track.writable {
+                        ready.push(track.clone());
+                    }
+                    this.insert_library_cache(track);
+                }
+                this.run_auto_match(ready, watch, cx);
+            });
+        })
+        .detach();
+        cx.notify();
     }
     pub(crate) fn run_auto_match(
         &mut self,
@@ -832,13 +921,7 @@ impl MusicDesk {
                             if let Ok(tracks) = task.await {
                                 let _ = this.update(cx, |this, cx| {
                                     for updated in tracks {
-                                        if let Some(old) = this
-                                            .library_tracks
-                                            .iter_mut()
-                                            .find(|track| track.path == updated.path)
-                                        {
-                                            *old = updated;
-                                        }
+                                        this.insert_library_cache(updated);
                                     }
                                     cx.notify();
                                 });
@@ -864,7 +947,8 @@ impl MusicDesk {
             cx.notify();
             return;
         };
-        let Some(track) = self.library_tracks.iter().find(|t| t.path == path).cloned() else {
+        let Some(track) = self.library_track(&path).cloned() else {
+            self.request_library_page_paths(vec![path], cx);
             return;
         };
         let key = self.api_key.clone().unwrap_or_default();
@@ -1056,8 +1140,7 @@ impl MusicDesk {
                         let mut effective = requested_mask;
                         if this.match_scope == workspace::MatchScope::Configured
                             && !this.settings.overwrite_existing_tags
-                            && let Some(current) =
-                                this.library_tracks.iter().find(|t| t.path == path)
+                            && let Some(current) = this.library_track(&path)
                         {
                             for (i, f) in MetadataField::ALL.into_iter().enumerate() {
                                 effective[i] &= f.value(&current.metadata).trim().is_empty();
@@ -1256,13 +1339,7 @@ impl MusicDesk {
                             {
                                 this.draft_original_cover = cover;
                             }
-                            if let Some(old) = this
-                                .library_tracks
-                                .iter_mut()
-                                .find(|t| t.path == track.path)
-                            {
-                                *old = track;
-                            }
+                            this.insert_library_cache(track);
                         }
                         if errors.is_empty() {
                             for (i, saved) in mask.into_iter().enumerate() {
