@@ -70,3 +70,7 @@ Windows 文件夹选择使用 `folder_dialog`；打开/定位文件使用隔离 
 ## 真实输入验收
 
 - 真实输入验收：`scripts/verify-ui-interaction.ps1` 用系统级 `SendInput`（`keybd_event`/`mouse_event`）驱动真实窗口——连按三次 Escape 应依次关闭 `match-picker`、`library-folders`、最后一层（夹具 `overlay-stack`，每次关闭写一行 `esc-trace.jsonl`）；再把鼠标从侧栏边缘向右拖 80 逻辑像素，并校验 `settings.json` 的 `sidebar_width` 变大。脚本输出 `target/ui-interaction/interaction.json`；它是本机（有交互桌面）验收，不进 CI。
+
+## 来源筛选
+
+- 来源勾选（2026-11-16）：音乐搜索页的“来源”与手动匹配弹窗的“筛选来源”都是可勾选下拉菜单，只隐藏当前视图里的结果，不改变实际查询哪些来源；菜单末尾的“全部来源”可一键恢复。搜索页来源按钮显示“来源 可见/总数”，匹配弹窗显示“来源 可见/总数”，隐藏后候选列表即时重建。

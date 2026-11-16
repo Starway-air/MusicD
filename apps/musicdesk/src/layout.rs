@@ -97,6 +97,24 @@ impl Render for MusicDesk {
                 this.dismiss_top_layer(cx);
             }))
             .on_action(cx.listener(
+                |this, event: &crate::source_filter::ToggleSourceFilter, _, cx| {
+                    if event.scope == 0 {
+                        if event.key.is_empty() {
+                            this.search_source_filter.reset();
+                        } else {
+                            this.search_source_filter.toggle(&event.key);
+                        }
+                    } else if event.key.is_empty() {
+                        this.match_source_filter.reset();
+                        this.refresh_visible_candidates();
+                    } else {
+                        this.match_source_filter.toggle(&event.key);
+                        this.refresh_visible_candidates();
+                    }
+                    cx.notify();
+                },
+            ))
+            .on_action(cx.listener(
                 |this, event: &crate::workbench::WorkbenchAddAction, window, cx| {
                     this.workbench_add_selected_action(event.index, event.insert_at, window, cx)
                 },

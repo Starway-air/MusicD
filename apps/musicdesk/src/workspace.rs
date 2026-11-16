@@ -110,6 +110,7 @@ impl MusicDesk {
         let indices = search_order::ordered_indices(
             &self.results,
             &self.settings.download_sources,
+            &self.search_source_filter,
             self.settings.search_sort,
             &self.search_query,
         );
@@ -262,29 +263,7 @@ impl MusicDesk {
                                 }),
                             ),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(label("来源"))
-                            .children(
-                                (0..crate::sources::DOWNLOAD_SOURCE_COUNT)
-                                    .map(|i| (i, crate::sources::download_label(i)))
-                                    .map(|(i, name)| {
-                                        chip(
-                                            ("source", i),
-                                            name,
-                                            self.settings.download_sources.enabled(i),
-                                        )
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.toggle_source(i, cx)
-                                            }),
-                                        )
-                                    }),
-                            ),
-                    ),
+                    .child(self.search_source_filter_button()),
             )
             .child(
                 div()
@@ -793,6 +772,49 @@ impl MusicDesk {
                     .menu_with_check("升序", !descending, Box::new(LibraryOrdering { index: 7 }))
                     .menu_with_check("降序", descending, Box::new(LibraryOrdering { index: 8 }))
             })
+    }
+    /// Dropdown that only hides sources in the result list; whether a source is
+    /// queried at all stays in settings.
+    fn search_source_filter_button(&self) -> impl IntoElement {
+        let options = crate::source_filter::download_options();
+        let filter = self.search_source_filter.clone();
+        let visible = options
+            .iter()
+            .filter(|(key, _)| filter.visible(key))
+            .count();
+        let label = if filter.any_hidden() {
+            format!("来源 {visible}/{}", options.len())
+        } else {
+            "来源".to_string()
+        };
+        let hidden = filter.any_hidden();
+        div().flex_none().w(px(170.)).child(
+            Button::new("search-source-filter")
+                .label(label)
+                .tooltip("勾选要在结果中显示的来源")
+                .popup_menu(move |mut menu, _, _| {
+                    menu = menu.menu_with_check(
+                        "全部来源",
+                        !hidden,
+                        Box::new(crate::source_filter::ToggleSourceFilter {
+                            scope: 0,
+                            key: String::new(),
+                        }),
+                    );
+                    menu = menu.separator();
+                    for (key, name) in options.iter() {
+                        menu = menu.menu_with_check(
+                            name.clone(),
+                            filter.visible(key),
+                            Box::new(crate::source_filter::ToggleSourceFilter {
+                                scope: 0,
+                                key: key.clone(),
+                            }),
+                        );
+                    }
+                    menu
+                }),
+        )
     }
     pub(crate) fn open_library_editor(
         &mut self,

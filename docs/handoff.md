@@ -33,6 +33,7 @@
 - 结构化编辑（2026-11-16，④b-2）：逐句/逐词编辑现在以 `lyric_document` 为权威——`flush_lyric_inputs` 原位修改行/词后，`sync_lyric_document` 只更新源码文本（`replace_lyric_source_keeping_document`），**不再重解析**，因此稳定行 ID、当前行/词选中不再被重建；原文模式与 TTML 结构动作仍走整篇解析路径（安全回退）。全量探针 38 页 820×560 通过（含 lyrics-workflows 6 项交互、library-shortcuts 4 项交互）。至此四项收尾完成：①插件页对齐探针、②真实输入验收、③分页+FTS、④行/词/节点身份 + 结构化撤销 + 文档权威编辑；明确未做的是“源码文本按行增量替换”（仍整篇渲染，属性能优化而非正确性问题）。
 - 源码文本按行替换（2026-11-16）：确认现有实现已满足——TTML 文档保留原模板并按 `<p>` 区间反向打补丁，未修改行保持原始标记；新增单测 `ttml_patching_touches_only_the_edited_line`。`InputState` 没有公开区间替换 API，整串写入的剩余成本无法在不 fork 组件的前提下消除，已记入 design-review。曲库按需加载的改造计划写入 design-review「后续性能项」，因涉及扫描/列表/选择/编辑/匹配的跨模块重构，留待单独一轮。
 - 元数据按需加载（2026-11-16）：扫描改为 `library::read_track_summary`（不读歌词、扩展标签与 sidecar LRC），曲库列表只保留轻量摘要；选中歌曲时 `load_full_track_metadata` 用 `spawn_in` 异步读全量并回填内存行、歌词文档、歌词输入与扩展标签输入，只在对应输入仍为空时填入，避免覆盖用户正在编辑的内容。新增单测证明摘要不含 sidecar 歌词、全量读取包含。附带修复：下载测试的临时目录名原来用 100ns 时间戳，并行测试会撞名并互相 `remove_dir_all`，这是 `verify_ranges` 偶发 “file must exist” 的真正根因；改为进程内原子计数器后 `--test-threads=16` 连跑 80 次 0 失败。
+- 来源筛选下拉（2026-11-16）：新增 `source_filter`（`SourceFilter` + `ToggleSourceFilter` 动作 + 内置/插件源选项）。音乐搜索页原来一排来源开关换成“来源 可见/总数”勾选下拉；手动匹配弹窗标题栏加“筛选来源”，候选列表由 `match_candidates_all` 按筛选重建（`refresh_visible_candidates`）。筛选只影响视图，不改真实查询来源（查询开关仍在设置页）。搜索排序对插件源放宽了内置平台开关判断。新增夹具 `search-filter` / `candidates-filter` 验证隐藏一个来源后搜索结果 2/3、候选 10/11；`cargo test` 183 通过；探针 6 页通过。注意：下拉菜单项的实际点击未做自动化（只验证了“已应用筛选”的渲染与动作处理逻辑），需要人工点一次确认菜单展开与勾选。
 - 设计复盘见 [design-review.md](design-review.md)：列出会推翻的十项实现（巨型状态、布尔浮层、索引数组建模、列表装配重复、异步无作用域、歌词整串模型、曲库无索引、动作执行器、拖拽交互、验收方式）与 P0/P1/P2 路线。已落地其中最小一步：`layout.rs` 的 Escape 改由 `OverlayPresence` + `top_overlay()` 单一有序判定，并加单元测试；浮层状态本身仍是布尔字段，栈化留给 P0。
 - TTML 分组/注音工具（未提交）：结构树 48px → 40px，行内改节点图标 + `div/p/span` 类别徽标 + 声部/角色 + 居中文本 + 右对齐时间段（`开始 – 结束`），选中强调底色、悬停浅底色；操作按钮收进一条分段轨道，“应用字段修改”移到标题行右侧；字段面板改为最多三列、每个输入有边框字段壳，并显式绑定内容宽度，避免右侧字段被裁。注音行的第二行不再重复显示声部。
 - 流程编辑器（未提交）：步骤行 44px（拖动把手 + 序号方标 + 13px 动作名 + 上/下/移除），选中行强调底色与描边；拖动落点用强调色描边；“前插入/后插入”收成一行并可在窄窗口缩短；参数面板字段名改到输入框上方、输入带字段壳、“保存步骤参数”右对齐；`WorkbenchDragPreview` 改为圆角卡片 + 强调描边 + 计数图标。窄窗口隐藏上移/下移按钮（保留整行拖动），并恢复名称与并行度同排以满足步骤列表 ≥100px 的验收约束。
@@ -53,7 +54,7 @@
 
 截图来自隔离测试数据目录（`MUSICDESK_TEST_DATA_DIR` + `MUSICDESK_TEST_PAGE`），不访问真实音乐目录或在线来源。布局探针与截图都只能证明所渲染的几何和外观，不代替真实鼠标操作、真实用户目录或第三方服务验证。
 
-隔离 Windows Release 产物（本轮 UI 改动之后构建）：`target/release/musicdesk.exe`，42,512,384 bytes，SHA256 `A6FACF35BC53D96986663FDE165256813C18D6761A2BFE2ACE736544D429A402`。此前记录的 `target/workbench-redesign-release/release/musicdesk.exe`（SHA256 `8EC0F7B5…0807`）早于本轮界面改动，只作为旧基线保留。产物位于 Git 忽略目录，不随仓库克隆或提交传递。Release 构建不含 debug fixture，因此截图与隔离数据验收都用 debug 构建；Release 只验证了构建成功与启动后空状态渲染。
+隔离 Windows Release 产物（本轮 UI 改动之后构建）：`target/release/musicdesk.exe`，42,539,520 bytes，SHA256 `B81FCE6622F224CE2502EE84D7A069BB7135AADCFF22F5E03990A6F151699944`。此前记录的 `target/workbench-redesign-release/release/musicdesk.exe`（SHA256 `8EC0F7B5…0807`）早于本轮界面改动，只作为旧基线保留。产物位于 Git 忽略目录，不随仓库克隆或提交传递。Release 构建不含 debug fixture，因此截图与隔离数据验收都用 debug 构建；Release 只验证了构建成功与启动后空状态渲染。
 
 `AGENTS.md`、`README.md` 与 `docs/*.md` 仍有未提交修改（上一轮文档清理 + 本轮 UI 说明）；应用源码 8 个文件与 3 个新增 SVG 图标同样未提交。
 

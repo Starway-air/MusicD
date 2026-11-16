@@ -7,7 +7,7 @@ pub fn normalized_order(order: [usize; 3]) -> [usize; 3] {
         [0, 1, 2]
     }
 }
-fn source_index(platform: &str) -> usize {
+pub(crate) fn source_index(platform: &str) -> usize {
     match platform {
         "netease" => 0,
         "qq" => 1,
@@ -43,6 +43,7 @@ fn relevance(song: &Song, query: &str) -> f64 {
 pub fn ordered_indices(
     songs: &[Song],
     sources: &crate::sources::DownloadSources,
+    filter: &crate::source_filter::SourceFilter,
     mode: SearchSort,
     query: &str,
 ) -> Vec<usize> {
@@ -60,7 +61,12 @@ pub fn ordered_indices(
     let mut rows: Vec<_> = songs
         .iter()
         .enumerate()
-        .filter(|(_, song)| enabled[source_index(song.platform)])
+        .filter(|(_, song)| {
+            // Plugin songs carry their own provider; the built-in switch table
+            // only describes the three native platforms.
+            (crate::plugins::is_plugin(song) || enabled[source_index(song.platform)])
+                && filter.visible(&crate::source_filter::song_key(song))
+        })
         .map(|(index, song)| (index, relevance(song, query)))
         .collect();
     rows.sort_by(|&(a, score_a), &(b, score_b)| {
@@ -108,6 +114,7 @@ mod tests {
             ordered_indices(
                 &songs,
                 &sources([true; 3], [1, 2, 0]),
+                &crate::source_filter::SourceFilter::default(),
                 SearchSort::Source,
                 ""
             ),
@@ -117,6 +124,7 @@ mod tests {
             ordered_indices(
                 &songs,
                 &sources([true, false, true], [1, 2, 0]),
+                &crate::source_filter::SourceFilter::default(),
                 SearchSort::Source,
                 ""
             ),
@@ -135,6 +143,7 @@ mod tests {
             ordered_indices(
                 &songs,
                 &sources([true; 3], [0, 1, 2]),
+                &crate::source_filter::SourceFilter::default(),
                 SearchSort::Relevance,
                 "hello"
             ),
@@ -144,6 +153,7 @@ mod tests {
             ordered_indices(
                 &songs,
                 &sources([true; 3], [0, 1, 2]),
+                &crate::source_filter::SourceFilter::default(),
                 SearchSort::Title,
                 ""
             ),

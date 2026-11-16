@@ -2,7 +2,9 @@
 use crate::workspace::{MatchScope, empty, label};
 use crate::*;
 use gpui::{prelude::*, *};
+use gpui_component::button::Button;
 use gpui_component::input::TextInput;
+use gpui_component::popup_menu::PopupMenuExt;
 use library::MetadataField;
 fn border() -> Rgba {
     theme_rgba(0x0000000e, 0xffffff12)
@@ -105,6 +107,51 @@ impl MusicDesk {
         self.find_candidates(cx);
         cx.notify();
     }
+    /// Checkbox dropdown limiting which sources the candidate list shows.
+    fn match_source_filter_button(&self) -> impl IntoElement {
+        let capability = match self.match_scope {
+            MatchScope::Single(8) => "searchCovers",
+            MatchScope::Single(3) => "getLyrics",
+            _ => "searchSongs",
+        };
+        let options = crate::source_filter::tag_options(capability);
+        let filter = self.match_source_filter.clone();
+        let visible = options
+            .iter()
+            .filter(|(key, _)| filter.visible(key))
+            .count();
+        let label = if filter.any_hidden() {
+            format!("来源 {visible}/{}", options.len())
+        } else {
+            "筛选来源".to_string()
+        };
+        let hidden = filter.any_hidden();
+        Button::new("match-source-filter")
+            .label(label)
+            .tooltip("勾选要在候选中显示的来源")
+            .popup_menu(move |mut menu, _, _| {
+                menu = menu.menu_with_check(
+                    "全部来源",
+                    !hidden,
+                    Box::new(crate::source_filter::ToggleSourceFilter {
+                        scope: 1,
+                        key: String::new(),
+                    }),
+                );
+                menu = menu.separator();
+                for (key, name) in options.iter() {
+                    menu = menu.menu_with_check(
+                        name.clone(),
+                        filter.visible(key),
+                        Box::new(crate::source_filter::ToggleSourceFilter {
+                            scope: 1,
+                            key: key.clone(),
+                        }),
+                    );
+                }
+                menu
+            })
+    }
     pub(crate) fn render_match_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
         ui::modal_scrim("match-dialog-overlay").child(ui::dialog_entrance(
             "match-dialog-entrance",
@@ -124,12 +171,22 @@ impl MusicDesk {
                     },
                     Some("候选按匹配度排序，选择后只写入当前选中的字段".into()),
                     Some(
-                        ui::icon_button("close-match-dialog", "x", "关闭候选窗口")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.candidate_scope.cancel();
-                                this.close_overlay(crate::overlays::Overlay::MatchPicker, cx);
-                                cx.notify();
-                            }))
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(self.match_source_filter_button())
+                            .child(
+                                ui::icon_button("close-match-dialog", "x", "关闭候选窗口")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.candidate_scope.cancel();
+                                        this.close_overlay(
+                                            crate::overlays::Overlay::MatchPicker,
+                                            cx,
+                                        );
+                                        cx.notify();
+                                    })),
+                            )
                             .into_any_element(),
                     ),
                 ))

@@ -32,6 +32,7 @@ mod settings;
 #[cfg(debug_assertions)]
 mod smoke;
 mod smooth_scroll;
+mod source_filter;
 mod sources;
 mod syllables;
 mod tag_sources;
@@ -164,6 +165,8 @@ struct MusicDesk {
     previews: HashMap<String, workspace::QualityPreview>,
     search_busy: bool,
     search_scope: task::TaskScope,
+    search_source_filter: source_filter::SourceFilter,
+    match_source_filter: source_filter::SourceFilter,
     search_query: String,
     selection_anchor: Option<std::path::PathBuf>,
 
@@ -191,6 +194,7 @@ struct MusicDesk {
     candidate_scope: task::TaskScope,
     match_cancel: Arc<AtomicBool>,
     match_candidates: Vec<matching::Candidate>,
+    match_candidates_all: Vec<matching::Candidate>,
     candidate_path: Option<std::path::PathBuf>,
     match_query: Entity<InputState>,
     editor_open: bool,
@@ -786,6 +790,8 @@ fn main() {
                             previews: HashMap::new(),
                             search_busy: false,
                             search_scope: task::TaskScope::default(),
+                            search_source_filter: source_filter::SourceFilter::default(),
+                            match_source_filter: source_filter::SourceFilter::default(),
                             search_query: String::new(),
                             selection_anchor: None,
                             cover_zoom: 1.,
@@ -818,6 +824,7 @@ fn main() {
                             candidate_scope: task::TaskScope::default(),
                             match_cancel: Arc::new(AtomicBool::new(false)),
                             match_candidates: Vec::new(),
+                            match_candidates_all: Vec::new(),
                             candidate_path: None,
                             match_query: cx.new(|cx| {
                                 InputState::new(window, cx).placeholder("歌名 歌手，修改后重新查找")

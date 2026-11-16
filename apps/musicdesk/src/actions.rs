@@ -887,6 +887,7 @@ impl MusicDesk {
         let (ticket, token) = self.candidate_scope.begin();
         self.candidate_path = Some(path.clone());
         self.match_candidates.clear();
+        self.match_candidates_all.clear();
         self.thumbnail_cache.retain(|_, image| image.is_some());
         self.chosen_candidate = None;
         let keyword = self.match_query.read(cx).value().to_string();
@@ -927,11 +928,11 @@ impl MusicDesk {
                             continue;
                         }
                         if !this
-                            .match_candidates
+                            .match_candidates_all
                             .iter()
                             .any(|old| old.song.key() == c.song.key())
                         {
-                            this.match_candidates.push(c);
+                            this.match_candidates_all.push(c);
                         }
                     }
                     let cap = sort_settings
@@ -939,10 +940,11 @@ impl MusicDesk {
                         .as_deref()
                         .unwrap_or("searchSongs");
                     matching::sort_by_source_priority(
-                        &mut this.match_candidates,
+                        &mut this.match_candidates_all,
                         cap,
                         &sort_settings,
                     );
+                    this.refresh_visible_candidates();
                     this.status = format!(
                         "已找到 {} 个候选 · 其余来源搜索中…",
                         this.match_candidates.len()
@@ -972,6 +974,16 @@ impl MusicDesk {
         })
         .detach();
         cx.notify();
+    }
+    /// Rebuilds the visible candidate list from the sources the user is looking at.
+    pub(crate) fn refresh_visible_candidates(&mut self) {
+        let filter = self.match_source_filter.clone();
+        self.match_candidates = self
+            .match_candidates_all
+            .iter()
+            .filter(|candidate| filter.visible(&crate::source_filter::song_key(&candidate.song)))
+            .cloned()
+            .collect();
     }
     pub(crate) fn choose_candidate(
         &mut self,

@@ -99,6 +99,11 @@ impl MusicDesk {
             }
         }
         self.selected_search = Some(0);
+        #[cfg(debug_assertions)]
+        if std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("search-filter") {
+            self.search_source_filter
+                .toggle(&crate::plugins::builtin_key(1));
+        }
         match std::env::var("MUSICDESK_TEST_PAGE").as_deref() {
             Ok(
                 "workbench"
@@ -561,7 +566,7 @@ impl MusicDesk {
                 | "lyrics-waveform" | "lyrics-follow" | "lyrics-center" | "lyrics-confirm"
                 | "lyrics-raw" | "lyrics-preview" | "lyrics-structure" | "lyrics-ruby"
                 | "lyrics-calibration" | "lyrics-workflows" | "lyrics-wrapped" | "candidates"
-                | "cover-candidates",
+                | "cover-candidates" | "candidates-filter",
             ) => {
                 let track = self.library_tracks[0].clone();
                 self.selected_paths.insert(track.path.clone());
@@ -570,7 +575,7 @@ impl MusicDesk {
                 self.editor_open = true;
                 self.editor_matching = true;
                 self.library_fields = self.settings.match_fields;
-                self.match_candidates = self
+                self.match_candidates_all = self
                     .results
                     .iter()
                     .enumerate()
@@ -591,18 +596,23 @@ impl MusicDesk {
                 }
                 if matches!(
                     std::env::var("MUSICDESK_TEST_PAGE").as_deref(),
-                    Ok("candidates" | "cover-candidates")
+                    Ok("candidates" | "cover-candidates" | "candidates-filter")
                 ) {
                     self.open_overlay(crate::overlays::Overlay::MatchPicker, cx);
                 }
                 if std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("cover-candidates") {
                     self.match_scope = workspace::MatchScope::Single(8);
                     if let Ok(url) = std::env::var("MUSICDESK_TEST_COVER_URL") {
-                        for c in &mut self.match_candidates {
+                        for c in &mut self.match_candidates_all {
                             c.song.cover_url = Some(url.clone());
                         }
                     }
                 }
+                if std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("candidates-filter") {
+                    self.match_source_filter
+                        .toggle(&crate::plugins::builtin_key(1));
+                }
+                self.refresh_visible_candidates();
                 if std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("draft") {
                     self.show_candidates = false;
                     self.chosen_candidate = Some(0);
