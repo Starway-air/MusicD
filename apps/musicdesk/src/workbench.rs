@@ -875,7 +875,7 @@ impl crate::MusicDesk {
                             )
                             .child(
                                 div()
-                                    .h(px(if self.compact_layout { 140. } else { 300. }))
+                                    .h(px(if self.compact_layout { 120. } else { 300. }))
                                     .flex_none()
                                     .min_h_0()
                                     .overflow_hidden()
@@ -891,8 +891,8 @@ impl crate::MusicDesk {
                     )
                     .child(
                         div()
-                            .when(self.compact_layout, |d| d.w_full().h(px(270.)))
-                            .when(!self.compact_layout, |d| d.w(px(320.)))
+                            .when(self.compact_layout, |d| d.w_full().h(px(240.)))
+                            .when(!self.compact_layout, |d| d.w(px(280.)))
                             .flex_none()
                             .min_h_0()
                             .flex()
@@ -944,7 +944,7 @@ impl crate::MusicDesk {
                             )
                             .child(
                                 div()
-                                    .h(px(if self.compact_layout { 140. } else { 300. }))
+                                    .h(px(if self.compact_layout { 120. } else { 300. }))
                                     .flex_none()
                                     .min_h_0()
                                     .overflow_hidden()
