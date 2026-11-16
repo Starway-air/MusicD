@@ -258,4 +258,6 @@ apps/musicdesk/src/
 
 验证计划：2000 首夹具下比较内存与首屏时间；分页/筛选/多选/编辑/自动匹配的既有交互探针全绿；索引损坏时可回退全量扫描。
 
-已完成（2026-11-16）：列表改为 `library_paths`（全量有序路径）+ `library_cache`（最近 600 行）+ `library_fallback`（索引不可用时兜底）。排序/筛选/分组下沉到 SQLite（`index::query_paths`，支持 Filename/Title/Artist/Album/Duration/ModifiedTime/Format 与按文件夹分组，并用单测与内存排序逐项对照）。滚动时只为可视窗口附近请求一页（200 条），缺行渲染固定高度占位“加载中…”；选中行不会被缓存淘汰。扫描在有索引时只把摘要写入 SQLite，内存只保留首页。SQL 过滤当前用 `instr` 子串匹配（对 CJK 与文件名都正确、10 万行级仍为毫秒级扫描）；FTS trigram 表保留并继续维护，供测试与后续切换。
+已完成（2026-11-16）：列表改为 `library_paths`（全量有序路径）+ `library_cache`（最近 600 行）+ `library_fallback`（索引不可用时兜底）。排序/筛选/分组下沉到 SQLite（`index::query_paths`，支持 Filename/Title/Artist/Album/Duration/ModifiedTime/Format 与按文件夹分组，并用单测与内存排序逐项对照）。滚动时只为可视窗口附近请求一页（200 条），缺行渲染固定高度占位“加载中…”；选中行不会被缓存淘汰。扫描在有索引时只把摘要写入 SQLite，内存只保留首页。SQL 过滤当前用 `instr` 子串匹配（对 CJK 与文件名都正确）；FTS trigram 表保留并按 rowid 维护，供测试与后续切换。
+
+10 万首合成库基准（`cargo test -p musicdesk --locked large_library_query_benchmark -- --ignored --nocapture`）：全量路径列表（Title 排序、80 万字符路径）**80ms**；子串过滤 183ms（命中 100 行）；文件名过滤 188ms；`page(0,200)` **1.9ms**；200 次按路径缓存命中 70ms；全量带元数据行查询 455ms（列表已不使用，仅首页/兼容用）；trigram FTS 查询 5000 条 666ms。结论：列表保持 path-only 查询；FTS 不作为列表过滤路径。

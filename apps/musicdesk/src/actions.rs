@@ -540,23 +540,23 @@ impl MusicDesk {
         let task = self.runtime.spawn_blocking(move || {
             let index = index.lock().ok()?;
             let paths = index
-                .query_paths(None, sort, descending, grouped, 1_000_000)
+                .query_path_list(None, sort, descending, grouped, 1_000_000)
                 .ok()?;
             let page = index.page(0, library_workspace::LIBRARY_PAGE_SIZE).ok()?;
             Some((paths, page))
         });
         cx.spawn(async move |this, cx| {
-            let Ok(Some((rows, page))) = task.await else {
+            let Ok(Some((paths, page))) = task.await else {
                 return;
             };
-            if rows.is_empty() && page.is_empty() {
+            if paths.is_empty() && page.is_empty() {
                 return;
             }
             let _ = this.update(cx, |this, cx| {
                 if !this.library_paths.is_empty() || !this.library_fallback.is_empty() {
                     return;
                 }
-                this.library_paths = rows.into_iter().map(|row| row.path).collect();
+                this.library_paths = paths;
                 for row in page {
                     this.insert_library_cache(indexed_track_from_row(row));
                 }

@@ -13,7 +13,29 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 5;
+
+fn filter_param(filter: Option<&str>) -> String {
+    filter.unwrap_or("").trim().to_lowercase()
+}
+
+fn order_clause(sort: LibrarySort, descending: bool, group_by_folder: bool) -> String {
+    let key = match sort {
+        LibrarySort::Filename => "name_lc",
+        LibrarySort::Title => "title_key",
+        LibrarySort::Artist => "artist_lc",
+        LibrarySort::Album => "album_lc",
+        LibrarySort::Duration => "duration",
+        LibrarySort::ModifiedTime => "modified",
+        LibrarySort::Format => "ext_lc",
+    };
+    let direction = if descending { "DESC" } else { "ASC" };
+    if group_by_folder {
+        format!("folder ASC, {key} {direction}, path ASC")
+    } else {
+        format!("{key} {direction}, path ASC")
+    }
+}
 
 /// Metadata snapshot stored for a file whose size and mtime still match.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -128,6 +150,73 @@ impl LibraryIndex {
                  WHERE path NOT IN (SELECT path FROM tracks_fts);",
             )?;
         }
+        if version < 3 {
+            // Persist the lowercase sort keys and folder so ORDER BY can use
+            // indexes instead of evaluating json_extract for every row.
+            let name = r"replace(path, rtrim(path, replace(replace(path, '\', ''), '/', '')), '')";
+            let ext = format!(
+                "CASE WHEN instr({name}, '.') = 0 THEN '' \
+                 ELSE substr({name}, length(rtrim({name}, replace({name}, '.', ''))) + 1) END"
+            );
+            let folder = format!(
+                "CASE WHEN length({name}) = length(path) THEN '' \
+                 ELSE rtrim(substr(path, 1, length(path) - length({name})), '\\' || '/') END"
+            );
+            self.connection.execute_batch(&format!(
+                "ALTER TABLE tracks ADD COLUMN title TEXT NOT NULL DEFAULT '';
+                 ALTER TABLE tracks ADD COLUMN artist TEXT NOT NULL DEFAULT '';
+                 ALTER TABLE tracks ADD COLUMN album TEXT NOT NULL DEFAULT '';
+                 ALTER TABLE tracks ADD COLUMN title_lc TEXT NOT NULL DEFAULT '';
+                 ALTER TABLE tracks ADD COLUMN artist_lc TEXT NOT NULL DEFAULT '';
+                 ALTER TABLE tracks ADD COLUMN album_lc TEXT NOT NULL DEFAULT '';
+                 ALTER TABLE tracks ADD COLUMN name_lc TEXT NOT NULL DEFAULT '';
+                 ALTER TABLE tracks ADD COLUMN ext_lc TEXT NOT NULL DEFAULT '';
+                 ALTER TABLE tracks ADD COLUMN folder TEXT NOT NULL DEFAULT '';
+                 UPDATE tracks SET
+                    title = coalesce(json_extract(metadata, '$.title'), ''),
+                    artist = coalesce(json_extract(metadata, '$.artist'), ''),
+                    album = coalesce(json_extract(metadata, '$.album'), '');
+                 UPDATE tracks SET
+                    title_lc = lower(title),
+                    artist_lc = lower(artist),
+                    album_lc = lower(album),
+                    name_lc = lower({name}),
+                    ext_lc = lower({ext}),
+                    folder = {folder};
+                 CREATE INDEX IF NOT EXISTS tracks_title ON tracks(title_lc, path);
+                 CREATE INDEX IF NOT EXISTS tracks_artist ON tracks(artist_lc, path);
+                 CREATE INDEX IF NOT EXISTS tracks_album ON tracks(album_lc, path);
+                 CREATE INDEX IF NOT EXISTS tracks_duration ON tracks(duration, path);
+                 CREATE INDEX IF NOT EXISTS tracks_modified ON tracks(modified, path);
+                 CREATE INDEX IF NOT EXISTS tracks_name ON tracks(name_lc, path);
+                 CREATE INDEX IF NOT EXISTS tracks_ext ON tracks(ext_lc, path);
+                 CREATE INDEX IF NOT EXISTS tracks_folder ON tracks(folder, title_lc, path);"
+            ))?;
+        }
+        if version < 5 {
+            // `title_key` is the effective sort title (file stem when the tag is
+            // empty). Persisting it lets ORDER BY use an index instead of a CASE
+            // expression over every row.
+            self.connection.execute_batch(
+                "ALTER TABLE tracks ADD COLUMN title_key TEXT NOT NULL DEFAULT '';
+                 UPDATE tracks SET title_key =
+                    CASE WHEN title = '' THEN name_lc ELSE title_lc END;
+                 CREATE INDEX IF NOT EXISTS tracks_title_key ON tracks(title_key, path);
+                 CREATE INDEX IF NOT EXISTS tracks_folder_title
+                    ON tracks(folder, title_key, path);",
+            )?;
+        }
+        if version < 4 {
+            // Earlier FTS rows had independent rowids, so deleting by the
+            // unindexed `path` column scanned the whole FTS table on every
+            // store (O(n^2) over a scan). Re-key them to the tracks rowid and
+            // maintain them by rowid from now on.
+            self.connection.execute_batch(
+                "DELETE FROM tracks_fts;
+                 INSERT INTO tracks_fts (rowid, path, title, artist, album)
+                 SELECT rowid, path, title, artist, album FROM tracks;",
+            )?;
+        }
         self.connection
             .pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(())
@@ -161,15 +250,49 @@ impl LibraryIndex {
 
     fn store(&self, path: &Path, size: u64, modified: u128, track: &LibraryTrack) -> Result<()> {
         let metadata = serde_json::to_string(&CachedMetadata::from_metadata(&track.metadata))?;
+        let name = path
+            .file_name()
+            .map(|value| value.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let extension = path
+            .extension()
+            .map(|value| value.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        let folder = path
+            .parent()
+            .map(|value| value.display().to_string())
+            .unwrap_or_default();
+        let title = track.metadata.title.clone();
+        let artist = track.metadata.artist.clone();
+        let album = track.metadata.album.clone();
+        let title_key = if title.is_empty() {
+            name.to_lowercase()
+        } else {
+            title.to_lowercase()
+        };
         self.connection.execute(
-            "INSERT INTO tracks (path, size, modified, metadata, duration, writable)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            "INSERT INTO tracks (
+                path, size, modified, metadata, duration, writable,
+                title, artist, album, title_lc, artist_lc, album_lc, name_lc, ext_lc, folder,
+                title_key
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, lower(?7), lower(?8), lower(?9),
+                       lower(?10), ?11, ?12, lower(?13))
              ON CONFLICT(path) DO UPDATE SET
                 size = excluded.size,
                 modified = excluded.modified,
                 metadata = excluded.metadata,
                 duration = excluded.duration,
-                writable = excluded.writable",
+                writable = excluded.writable,
+                title = excluded.title,
+                artist = excluded.artist,
+                album = excluded.album,
+                title_lc = excluded.title_lc,
+                artist_lc = excluded.artist_lc,
+                album_lc = excluded.album_lc,
+                name_lc = excluded.name_lc,
+                ext_lc = excluded.ext_lc,
+                folder = excluded.folder,
+                title_key = excluded.title_key",
             params![
                 path.to_string_lossy().as_ref(),
                 size as i64,
@@ -177,6 +300,13 @@ impl LibraryIndex {
                 metadata,
                 track.duration_seconds as i64,
                 i64::from(track.writable),
+                title,
+                artist,
+                album,
+                name,
+                extension,
+                folder,
+                title_key,
             ],
         )?;
         self.sync_fts(path)?;
@@ -184,18 +314,18 @@ impl LibraryIndex {
     }
 
     /// Mirrors one track into the trigram index after each upsert.
+    ///
+    /// FTS rows share the tracks rowid; the unindexed `path` column is only for
+    /// joining, so maintenance must not filter on it.
     fn sync_fts(&self, path: &Path) -> Result<()> {
         let path_key = path.to_string_lossy();
         self.connection.execute(
-            "DELETE FROM tracks_fts WHERE path = ?1",
+            "DELETE FROM tracks_fts WHERE rowid IN (SELECT rowid FROM tracks WHERE path = ?1)",
             params![path_key.as_ref()],
         )?;
         self.connection.execute(
-            "INSERT INTO tracks_fts (path, title, artist, album)
-             SELECT path,
-                    json_extract(metadata, '$.title'),
-                    json_extract(metadata, '$.artist'),
-                    json_extract(metadata, '$.album')
+            "INSERT INTO tracks_fts (rowid, path, title, artist, album)
+             SELECT rowid, path, title, artist, album
              FROM tracks WHERE path = ?1",
             params![path_key.as_ref()],
         )?;
@@ -217,12 +347,13 @@ impl LibraryIndex {
         drop(statement);
         for path in &stale {
             let path_key = path.to_string_lossy();
+            // FTS first: once the tracks row is gone the rowid subquery is empty.
             self.connection.execute(
-                "DELETE FROM tracks WHERE path = ?1",
+                "DELETE FROM tracks_fts WHERE rowid IN (SELECT rowid FROM tracks WHERE path = ?1)",
                 params![path_key.as_ref()],
             )?;
             self.connection.execute(
-                "DELETE FROM tracks_fts WHERE path = ?1",
+                "DELETE FROM tracks WHERE path = ?1",
                 params![path_key.as_ref()],
             )?;
         }
@@ -256,15 +387,10 @@ impl LibraryIndex {
     /// real scan runs, and a failed scan falls back to these cached rows.
     pub(crate) fn page(&self, offset: usize, limit: usize) -> Result<Vec<IndexedTrack>> {
         let mut statement = self.connection.prepare(
-            "SELECT path,
-                    json_extract(metadata, '$.title'),
-                    json_extract(metadata, '$.artist'),
-                    json_extract(metadata, '$.album'),
-                    duration,
-                    writable,
-                    json_extract(metadata, '$.has_cover')
+            "SELECT path, title, artist, album, duration, writable,
+                    coalesce(json_extract(metadata, '$.has_cover'), 0)
              FROM tracks
-             ORDER BY lower(json_extract(metadata, '$.title')), path
+             ORDER BY title_lc, path
              LIMIT ?1 OFFSET ?2",
         )?;
         let rows = statement.query_map(params![limit.max(1) as i64, offset as i64], |row| {
@@ -388,15 +514,10 @@ impl LibraryIndex {
 
     /// Lightweight, ordered and filtered rows for the whole visible library.
     ///
-    /// This mirrors [`crate::library::sort_indices`] so the list can be built
-    /// without loading every metadata summary into Rust memory. The returned
-    /// rows carry only what a list row needs; timestamps and writability come
-    /// from the per-path summary cache when a page is loaded.
-    ///
-    /// SQLite's built-in `lower()` only folds ASCII. For non-ASCII uppercase
-    /// text the ordering/filtering can therefore differ from the old in-memory
-    /// Unicode lowercase; CJK and ASCII (the normal library cases) are
-    /// unaffected.
+    /// Mirrors [`crate::library::sort_indices`] while sorting on the persisted
+    /// lowercase columns (`title_key`, `name_lc`, ...) so the indexes can serve
+    /// ORDER BY instead of re-evaluating json_extract for every row.
+    #[cfg(test)]
     pub(crate) fn query_paths(
         &self,
         filter: Option<&str>,
@@ -405,74 +526,19 @@ impl LibraryIndex {
         group_by_folder: bool,
         limit: usize,
     ) -> Result<Vec<IndexedTrack>> {
-        // SQLite has no basename helper; strip everything through the last
-        // separator. The expression works for both `\` and `/` paths.
-        let name = r"replace(path, rtrim(path, replace(replace(path, '\', ''), '/', '')), '')";
-        // `Path::file_stem`/`extension` semantics: no dot means the whole name
-        // is the stem; a leading dot only names the file; a trailing dot is an
-        // empty extension.
-        let stem = format!(
-            "CASE \
-                WHEN instr({name}, '.') = 0 \
-                  OR (substr({name}, 1, 1) = '.' AND instr(substr({name}, 2), '.') = 0) \
-                    THEN {name} \
-                WHEN substr({name}, -1, 1) = '.' \
-                    THEN substr({name}, 1, length({name}) - 1) \
-                ELSE substr({name}, 1, length(rtrim({name}, replace({name}, '.', ''))) - 1) \
-             END"
-        );
-        let extension = format!(
-            "CASE \
-                WHEN instr({name}, '.') = 0 \
-                  OR (substr({name}, 1, 1) = '.' AND instr(substr({name}, 2), '.') = 0) \
-                    THEN '' \
-                ELSE substr({name}, length(rtrim({name}, replace({name}, '.', ''))) + 1) \
-             END"
-        );
-        let folder = format!(
-            "CASE WHEN length({name}) = length(path) THEN '' \
-             ELSE rtrim(substr(path, 1, length(path) - length({name})), '\\' || '/') END"
-        );
-        let key = match sort {
-            LibrarySort::Filename => format!("lower({name})"),
-            LibrarySort::Title => {
-                format!("lower(CASE WHEN title = '' THEN {stem} ELSE title END)")
-            }
-            LibrarySort::Artist => "lower(artist)".to_owned(),
-            LibrarySort::Album => "lower(album)".to_owned(),
-            LibrarySort::Duration => "duration".to_owned(),
-            LibrarySort::ModifiedTime => "modified".to_owned(),
-            LibrarySort::Format => format!("lower({extension})"),
-        };
-        let direction = if descending { "DESC" } else { "ASC" };
-        let order = if group_by_folder {
-            format!("{folder} ASC, {key} {direction}, path ASC")
-        } else {
-            format!("{key} {direction}, path ASC")
-        };
-        let filter = filter.unwrap_or("").trim().to_lowercase();
+        let order = order_clause(sort, descending, group_by_folder);
+        let filter = filter_param(filter);
         let sql = format!(
-            "WITH base AS (
-                SELECT path,
-                       coalesce(json_extract(metadata, '$.title'), '') AS title,
-                       coalesce(json_extract(metadata, '$.artist'), '') AS artist,
-                       coalesce(json_extract(metadata, '$.album'), '') AS album,
-                       duration,
-                       modified,
-                       writable,
-                       coalesce(json_extract(metadata, '$.has_cover'), 0) AS has_cover,
-                       {name} AS name
-                FROM tracks
-            )
-            SELECT path, title, artist, album, duration, writable, has_cover
-            FROM base
-            WHERE ?1 = ''
-               OR instr(
-                    lower(path || ' ' || title || ' ' || artist || ' ' || album),
-                    ?1
-                  ) > 0
-            ORDER BY {order}
-            LIMIT ?2"
+            "SELECT path, title, artist, album, duration, writable,
+                    coalesce(json_extract(metadata, '$.has_cover'), 0)
+             FROM tracks
+             WHERE ?1 = ''
+                OR instr(
+                     lower(path || ' ' || title || ' ' || artist || ' ' || album),
+                     ?1
+                   ) > 0
+             ORDER BY {order}
+             LIMIT ?2"
         );
         let mut statement = self.connection.prepare(&sql)?;
         let rows =
@@ -490,6 +556,35 @@ impl LibraryIndex {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// Paths only: what the list needs for a large library, without allocating
+    /// three strings per row.
+    pub(crate) fn query_path_list(
+        &self,
+        filter: Option<&str>,
+        sort: LibrarySort,
+        descending: bool,
+        group_by_folder: bool,
+        limit: usize,
+    ) -> Result<Vec<PathBuf>> {
+        let order = order_clause(sort, descending, group_by_folder);
+        let filter = filter_param(filter);
+        let sql = format!(
+            "SELECT path FROM tracks
+             WHERE ?1 = ''
+                OR instr(
+                     lower(path || ' ' || title || ' ' || artist || ' ' || album),
+                     ?1
+                   ) > 0
+             ORDER BY {order}
+             LIMIT ?2"
+        );
+        let mut statement = self.connection.prepare(&sql)?;
+        let rows = statement
+            .query_map(params![filter, limit.clamp(1, 1_000_000) as i64], |row| {
+                row.get::<_, String>(0).map(PathBuf::from)
+            })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
     #[cfg(test)]
     pub(crate) fn fts_count(&self) -> i64 {
         self.connection
@@ -671,6 +766,167 @@ mod tests {
         index.prune(&HashSet::new()).unwrap();
         assert_eq!(index.fts_count(), 0, "pruning drops the FTS row too");
         assert_eq!(index.row_count(), 0);
+        std::fs::remove_file(db).ok();
+    }
+    /// Manual 100k-track benchmark: `cargo test -p musicdesk --locked large_library_query_benchmark -- --ignored --nocapture`
+    #[test]
+    #[ignore = "manual large-library benchmark"]
+    fn large_library_query_benchmark() {
+        use crate::settings::LibrarySort;
+        use std::time::Instant;
+        let total = 100_000usize;
+        let db = temp_db().with_extension("sqlite");
+        let index = LibraryIndex::open(&db).unwrap();
+        index
+            .connection
+            .execute_batch("BEGIN;")
+            .expect("begin transaction");
+        for number in 0..total {
+            let path = PathBuf::from(format!(
+                "D:/Music/Library/Artist {:02}/Album {:02}/track-{number:05}.mp3",
+                number % 40,
+                number % 200
+            ));
+            let title = format!("夜航·测试曲目 {number:05}");
+            let track = LibraryTrack {
+                path: path.clone(),
+                metadata: crate::library::TrackMetadata {
+                    title,
+                    artist: format!("Artist {:02}", number % 40),
+                    album: format!("Album {:02}", number % 200),
+                    has_cover: number % 3 == 0,
+                    ..Default::default()
+                },
+                duration_seconds: 180 + (number % 120) as u64,
+                writable: true,
+                modified_time: 0,
+                created_time: 0,
+            };
+            index
+                .store(&path, number as u64, number as u128, &track)
+                .expect("insert benchmark row");
+        }
+        index.connection.execute_batch("COMMIT;").expect("commit");
+
+        let started = Instant::now();
+        let all = index
+            .query_paths(None, LibrarySort::Title, false, false, total + 10)
+            .unwrap();
+        let list = started.elapsed();
+        assert_eq!(all.len(), total);
+
+        let started = Instant::now();
+        let path_list = index
+            .query_path_list(None, LibrarySort::Title, false, false, total + 10)
+            .unwrap();
+        let paths_only = started.elapsed();
+        assert_eq!(path_list.len(), total);
+
+        let started = Instant::now();
+        let filtered = index
+            .query_paths(
+                Some("测试曲目 099"),
+                LibrarySort::Title,
+                false,
+                false,
+                total,
+            )
+            .unwrap();
+        let substring = started.elapsed();
+
+        let started = Instant::now();
+        let fts = index.search("测试曲目", total).unwrap();
+        let trigram = started.elapsed();
+
+        let started = Instant::now();
+        let name_filtered = index
+            .query_paths(
+                Some("track-099"),
+                LibrarySort::Filename,
+                false,
+                false,
+                total,
+            )
+            .unwrap();
+        let by_name = started.elapsed();
+
+        let started = Instant::now();
+        let first_page = index.page(0, 200).unwrap();
+        let page = started.elapsed();
+
+        let started = Instant::now();
+        let mut cached_hits = 0;
+        for number in 0..200 {
+            let path = PathBuf::from(format!(
+                "D:/Music/Library/Artist {:02}/Album {:02}/track-{number:05}.mp3",
+                number % 40,
+                number % 200
+            ));
+            if index.cached(&path, number as u64, number as u128).is_some() {
+                cached_hits += 1;
+            }
+        }
+        let cached = started.elapsed();
+
+        println!(
+            "rows={total} list={:?} path_list={:?} substring_filter={:?} ({}) trigram_filter={:?} ({}) \
+             filename_filter={:?} ({}) page={:?} ({}) cached_200={:?} ({cached_hits})",
+            list,
+            paths_only,
+            substring,
+            filtered.len(),
+            trigram,
+            fts.len(),
+            by_name,
+            name_filtered.len(),
+            page,
+            first_page.len(),
+            cached
+        );
+        std::fs::remove_file(db).ok();
+    }
+    #[test]
+    fn upgrades_a_version_two_database_without_losing_rows() {
+        let db = temp_db().with_extension("musicdesk-migrate.sqlite");
+        {
+            let connection = Connection::open(&db).unwrap();
+            connection
+                .execute_batch(
+                    "CREATE TABLE tracks (
+                        path TEXT PRIMARY KEY,
+                        size INTEGER NOT NULL,
+                        modified INTEGER NOT NULL,
+                        metadata TEXT NOT NULL,
+                        duration INTEGER NOT NULL,
+                        writable INTEGER NOT NULL
+                     );
+                     CREATE VIRTUAL TABLE tracks_fts USING fts5(
+                        path UNINDEXED, title, artist, album, tokenize = 'trigram'
+                     );
+                     INSERT INTO tracks VALUES (
+                        'C:/Music/a.mp3', 1, 2,
+                        '{\"title\":\"Old Title\",\"artist\":\"Someone\",\"album\":\"Album\"}', 100, 1
+                     );
+                     INSERT INTO tracks_fts (path, title, artist, album)
+                        VALUES ('C:/Music/a.mp3', 'Old Title', 'Someone', 'Album');
+                     PRAGMA user_version = 2;",
+                )
+                .unwrap();
+        }
+        let index = LibraryIndex::open(&db).unwrap();
+        assert_eq!(index.row_count(), 1, "the migration keeps existing rows");
+        let paths = index
+            .query_path_list(None, LibrarySort::Title, false, false, 10)
+            .unwrap();
+        assert_eq!(paths, vec![PathBuf::from("C:/Music/a.mp3")]);
+        assert_eq!(index.search("Old Title", 10).unwrap().len(), 1);
+        assert!(
+            index
+                .query_path_list(Some("someone"), LibrarySort::Title, false, false, 10)
+                .unwrap()
+                .len()
+                == 1
+        );
         std::fs::remove_file(db).ok();
     }
     #[test]

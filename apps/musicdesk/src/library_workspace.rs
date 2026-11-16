@@ -306,18 +306,18 @@ impl MusicDesk {
         let task = self.runtime.spawn_blocking(move || {
             let index = index.lock().ok()?;
             index
-                .query_paths(filter.as_deref(), sort, descending, grouped, 1_000_000)
+                .query_path_list(filter.as_deref(), sort, descending, grouped, 1_000_000)
                 .ok()
         });
         cx.spawn(async move |this, cx| {
-            let Ok(Some(rows)) = task.await else {
+            let Ok(Some(paths)) = task.await else {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
                 if this.library_view_generation != generation {
                     return;
                 }
-                this.library_paths = rows.into_iter().map(|row| row.path).collect();
+                this.library_paths = paths;
                 let paths = this
                     .library_paths
                     .iter()
