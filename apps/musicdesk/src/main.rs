@@ -143,17 +143,16 @@ struct MusicDesk {
     workbench_pending_flow_import: Option<workbench::WorkflowBundle>,
     workbench_action_selected_id: Option<String>,
     workbench_action_target: workbench::ActionTarget,
+    workbench_action_kind: workbench::ImplementationKind,
     workbench_action_name_input: Entity<InputState>,
+    workbench_action_template_input: Entity<InputState>,
     workbench_action_input_rows: Vec<workbench::ActionInputEditor>,
     workbench_name_input: Entity<InputState>,
     workbench_parallelism_input: Entity<InputState>,
     workbench_parameter_input: Entity<InputState>,
     workbench_parameter_inputs: HashMap<String, Entity<InputState>>,
     workbench_action_manifest_input: Entity<InputState>,
-    workbench_action_code_input: Entity<InputState>,
-    workbench_action_sample_input: Entity<InputState>,
     workbench_action_test_result: String,
-    workbench_action_test_busy: bool,
     workbench_preview: Vec<workbench::PreviewRow>,
     workbench_busy: bool,
     workbench_running_actions: HashMap<
@@ -736,8 +735,13 @@ fn main() {
                             workbench_pending_flow_import: None,
                             workbench_action_selected_id: None,
                             workbench_action_target: workbench::ActionTarget::AudioFile,
+                            workbench_action_kind: workbench::ImplementationKind::Rename,
                             workbench_action_name_input: cx
                                 .new(|cx| InputState::new(window, cx).placeholder("动作名称")),
+                            workbench_action_template_input: cx.new(|cx| {
+                                InputState::new(window, cx)
+                                    .placeholder("例如 {artist} - {title}.{ext}")
+                            }),
                             workbench_action_input_rows: Vec::new(),
                             workbench_name_input: cx
                                 .new(|cx| InputState::new(window, cx).placeholder("流程名称")),
@@ -754,18 +758,7 @@ fn main() {
                                     .code_editor("json")
                                     .placeholder("动作定义 JSON")
                             }),
-                            workbench_action_code_input: cx.new(|cx| {
-                                InputState::new(window, cx)
-                                    .code_editor("javascript")
-                                    .placeholder("动作源码")
-                            }),
-                            workbench_action_sample_input: cx.new(|cx| {
-                                InputState::new(window, cx)
-                                    .code_editor("json")
-                                    .placeholder("样例输入 JSON")
-                            }),
                             workbench_action_test_result: String::new(),
-                            workbench_action_test_busy: false,
                             workbench_preview: Vec::new(),
                             workbench_busy: false,
                             workbench_running_actions: Default::default(),

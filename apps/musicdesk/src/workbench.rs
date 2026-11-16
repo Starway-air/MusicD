@@ -40,6 +40,12 @@ pub(crate) struct WorkbenchSetActionInputKind {
 
 #[derive(Clone, PartialEq, serde::Deserialize, Action)]
 #[action(no_json)]
+pub(crate) struct WorkbenchSetActionKind {
+    pub kind: ImplementationKind,
+}
+
+#[derive(Clone, PartialEq, serde::Deserialize, Action)]
+#[action(no_json)]
 pub(crate) struct WorkbenchSetActionTarget {
     pub target: ActionTarget,
 }
@@ -1522,8 +1528,8 @@ impl crate::MusicDesk {
                     .children(ui::layout_probe("workbench-editor-modal"))
                     .w_full()
                     .max_w(px(1040.))
-                    .h(px(if self.compact_layout { 470. } else { 660. }))
-                    .max_h(px(if self.compact_layout { 500. } else { 680. }))
+                    .h(px(if self.compact_layout { 470. } else { 620. }))
+                    .max_h(px(if self.compact_layout { 500. } else { 640. }))
                     .child(ui::dialog_header(
                         "编辑自动化流程",
                         Some("步骤从上到下逐文件执行，可整行拖动调整顺序".into()),
@@ -1718,6 +1724,10 @@ impl crate::MusicDesk {
     fn render_action_library(&self, cx: &mut Context<Self>) -> AnyElement {
         let actions = self.workbench_action_library_items();
         let selected = self.workbench_action_selected_id.clone();
+        let selected_action = selected
+            .as_deref()
+            .and_then(|id| actions.iter().find(|action| action.id == id))
+            .cloned();
         let selected_builtin = selected.as_deref().is_some_and(is_builtin_action_id);
         let selected_builtin_modified = selected_builtin
             && selected.as_deref().is_some_and(|id| {
@@ -1734,10 +1744,10 @@ impl crate::MusicDesk {
                     .w_full()
                     .max_w(px(1080.))
                     .h(px(if self.compact_layout { 484. } else { 640. }))
-                    .max_h(px(if self.compact_layout { 500. } else { 680. }))
+                    .max_h(px(if self.compact_layout { 500. } else { 640. }))
                     .child(ui::dialog_header(
                         "动作库",
-                        Some("内置动作的执行实现由 Rust 提供；自定义动作可编辑并在隔离 worker 运行样例".into()),
+                        Some("执行行为由动作定义里的实现决定；内置动作固定执行代码，自定义动作可在重命名/移动/复制之间选择模板。".into()),
                         Some(
                             ui::icon_button("workbench-action-close", "x", "关闭动作库")
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1827,9 +1837,22 @@ impl crate::MusicDesk {
                                                 }
                                             }))
                                         )
-                                        .when(selected_builtin, |d| d.child(label("由 MusicDesk 内置执行器执行；可编辑名称与参数，运行逻辑随应用版本更新。")))
-                                        .when(!selected_builtin, |d| d.child(label("动作清单 JSON（schema、类别、资源和权限）"))
-                                            .child(TextInput::new(&self.workbench_action_manifest_input).h(px(180.))))
+                                        .when(selected_builtin, |d| d
+                                            .child(label("执行实现（内置，不可编辑）"))
+                                            .child(label(selected_action.as_ref().map(|action| action.implementation.description()).unwrap_or_default())))
+                                        .when(!selected_builtin, |d| {
+                                            let kind = self.workbench_action_kind;
+                                            d.child(div().flex().items_center().gap_2()
+                                                    .child(label("执行实现"))
+                                                    .child(Button::new("workbench-action-kind").label(kind.label()).popup_menu(move |mut menu, _, _| {
+                                                        for candidate in ImplementationKind::ALL {
+                                                            menu = menu.menu_with_check(candidate.label(), candidate == kind, Box::new(WorkbenchSetActionKind { kind: candidate }));
+                                                        }
+                                                        menu
+                                                    })))
+                                                .child(label(format!("{}（可用标签变量和 {{param:参数ID}}；运行期输入用 {{input:ID}}）", kind.template_label())))
+                                                .child(TextInput::new(&self.workbench_action_template_input).w_full())
+                                        })
                                         .child(div().flex().items_center().gap_2()
                                             .child(label("可配置参数"))
                                             .child(div().flex_1())
@@ -1852,18 +1875,16 @@ impl crate::MusicDesk {
                                                     .when(!selected_builtin, |d| d.child(ui::icon_button(("workbench-action-input-remove", index), "trash-2", "移除参数").on_click(cx.listener(move |this, _, _, cx| this.workbench_remove_action_input(index, cx)))))
                                                 )
                                                 .child(div().flex().items_center().gap_1()
+                                                    .child(label("默认值"))
                                                     .child(TextInput::new(&input.default_value).flex_1().min_w_0())
+                                                    .child(label("提示"))
                                                     .child(TextInput::new(&input.placeholder).flex_1().min_w_0())
                                                 )
                                                 .when(kind == InputKind::Choice, |d| d.child(TextInput::new(&input.choices).w_full()))
                                                 .child(gpui_component::checkbox::Checkbox::new(("workbench-action-input-required", index)).checked(input.required).label("必填").on_click(cx.listener(move |this, _, _, cx| this.workbench_toggle_action_input_required(index, cx))))
                                                 .into_any_element()
                                         }))
-                                        .child(label("类型可下拉选择；文本提示显示在流程参数框内；选项用 | 分隔。"))
-                                        .when(!selected_builtin, |d| d.child(label("入口源码 · run(ctx, item, input)"))
-                                            .child(TextInput::new(&self.workbench_action_code_input).h(px(220.)))
-                                            .child(label("样例输入 JSON"))
-                                            .child(TextInput::new(&self.workbench_action_sample_input).h(px(88.))))
+                                        .child(label("参数依次为：标识 · 显示名称 · 类型；默认值与提示显示在流程参数表单中，选项用 | 分隔。"))
                                         .child(div().max_h(px(64.)).text_size(px(11.)).text_color(ui::tokens::text_tertiary()).child(self.workbench_action_test_result.clone()))
                                     )
                                     )
@@ -1872,21 +1893,7 @@ impl crate::MusicDesk {
                             .child(ui::dialog_footer(
                                 Some(self.workbench_action_test_result.clone()),
                                 vec![
-                                    ui::button(
-                                        "workbench-action-run-sample",
-                                        if self.workbench_action_test_busy {
-                                            "运行中…"
-                                        } else {
-                                            "运行样例"
-                                        },
-                                    )
-                                    .when(!selected_builtin, |d| {
-                                        d.on_click(cx.listener(|this, _, _, cx| {
-                                            this.workbench_test_action_sample(cx)
-                                        }))
-                                    })
-                                    .when(selected_builtin, |d| d.opacity(0.4).cursor_default())
-                                    .into_any_element(),
+
                                     ui::primary_button(
                                         "workbench-action-validate",
                                         "check",
@@ -1922,15 +1929,9 @@ impl crate::MusicDesk {
                     cx,
                 )
             });
-        self.workbench_action_code_input.update(cx, |input, cx| {
-            input.set_value(
-                "export async function run(ctx, item, input) {\n  return {};\n}",
-                window,
-                cx,
-            )
-        });
-        self.workbench_action_sample_input
-            .update(cx, |input, cx| input.set_value("{}", window, cx));
+        self.workbench_action_kind = ImplementationKind::Rename;
+        self.workbench_action_template_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
         self.workbench_action_test_result.clear();
         cx.notify();
     }
@@ -1967,99 +1968,11 @@ impl crate::MusicDesk {
             .iter()
             .map(|input| Self::action_input_editor(input, window, cx))
             .collect();
-        self.workbench_action_code_input.update(cx, |input, cx| {
-            input.set_value(action.code.clone(), window, cx)
-        });
-        self.workbench_action_sample_input.update(cx, |input, cx| {
-            input.set_value(sample_input_json(&action), window, cx)
-        });
+        let (kind, template) = ImplementationKind::from_implementation(&action.implementation);
+        self.workbench_action_kind = kind;
+        self.workbench_action_template_input
+            .update(cx, |input, cx| input.set_value(template, window, cx));
         self.workbench_action_test_result.clear();
-        cx.notify();
-    }
-
-    fn workbench_test_action_sample(&mut self, cx: &mut Context<Self>) {
-        if self
-            .workbench_action_selected_id
-            .as_deref()
-            .is_some_and(is_builtin_action_id)
-        {
-            return;
-        }
-        if self.workbench_action_test_busy {
-            return;
-        }
-        let parsed = serde_json::from_str::<CustomAction>(
-            self.workbench_action_manifest_input
-                .read(cx)
-                .value()
-                .as_ref(),
-        );
-        let mut action = match parsed {
-            Ok(action) => action,
-            Err(error) => {
-                self.workbench_action_test_result = format!("动作清单无效：{error}");
-                cx.notify();
-                return;
-            }
-        };
-        action.name = self
-            .workbench_action_name_input
-            .read(cx)
-            .value()
-            .trim()
-            .to_string();
-        action.target = self.workbench_action_target;
-        action.inputs = self.workbench_action_inputs_from_editor(cx);
-        action.code = self
-            .workbench_action_code_input
-            .read(cx)
-            .value()
-            .to_string();
-        let input = match serde_json::from_str::<serde_json::Value>(
-            self.workbench_action_sample_input.read(cx).value().as_ref(),
-        ) {
-            Ok(input) => input,
-            Err(error) => {
-                self.workbench_action_test_result = format!("样例 JSON 无效：{error}");
-                cx.notify();
-                return;
-            }
-        };
-        if let Err(error) =
-            validate_action(&action).and_then(|_| validate_action_input(&action.inputs, &input))
-        {
-            self.workbench_action_test_result = format!("校验失败：{error}");
-            cx.notify();
-            return;
-        }
-        self.workbench_action_test_busy = true;
-        self.workbench_action_test_result = "样例运行中".into();
-        let runtime = self.runtime.clone();
-        cx.spawn(async move |this, cx| {
-            let result = runtime
-                .spawn_blocking(move || {
-                    run_action_sample(&action, serde_json::json!({"sample": true}), input)
-                })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.workbench_action_test_busy = false;
-                this.workbench_action_test_result = match result {
-                    Ok(Ok((value, logs))) => format!(
-                        "输出：{}\n日志：{}",
-                        value,
-                        if logs.is_empty() {
-                            "无".into()
-                        } else {
-                            logs.join("\n")
-                        }
-                    ),
-                    Ok(Err(error)) => format!("运行失败：{error}"),
-                    Err(error) => format!("worker 失败：{error}"),
-                };
-                cx.notify();
-            });
-        })
-        .detach();
         cx.notify();
     }
 
@@ -2105,11 +2018,18 @@ impl crate::MusicDesk {
             action.code = default.code;
             action.implementation_hash = default.implementation_hash;
         } else {
-            action.code = self
-                .workbench_action_code_input
+            let template = self
+                .workbench_action_template_input
                 .read(cx)
                 .value()
+                .trim()
                 .to_string();
+            if template.is_empty() {
+                self.show_toast("执行实现的模板不能为空", true, cx);
+                return;
+            }
+            action.implementation = self.workbench_action_kind.build(template);
+            action.code = String::new();
             action.implementation_hash =
                 implementation_digest(&action.code, &action.implementation);
         }
@@ -4333,39 +4253,6 @@ fn action_manifest_template() -> CustomAction {
     }
 }
 
-fn sample_input_json(action: &CustomAction) -> String {
-    let mut values = serde_json::Map::new();
-    for input in &action.inputs {
-        let value = input
-            .default_value
-            .as_ref()
-            .and_then(|default| match input.kind {
-                InputKind::Number => default
-                    .parse::<f64>()
-                    .ok()
-                    .map(|value| serde_json::json!(value)),
-                InputKind::Boolean => default.parse::<bool>().ok().map(serde_json::Value::Bool),
-                _ => Some(serde_json::Value::String(default.clone())),
-            })
-            .or_else(|| match input.kind {
-                InputKind::Choice => input
-                    .choices
-                    .first()
-                    .cloned()
-                    .map(serde_json::Value::String),
-                InputKind::Boolean => Some(serde_json::Value::Bool(false)),
-                InputKind::Number => Some(serde_json::json!(0)),
-                InputKind::Text | InputKind::File | InputKind::Folder => {
-                    Some(serde_json::Value::String(String::new()))
-                }
-            });
-        if let Some(value) = value {
-            values.insert(input.id.clone(), value);
-        }
-    }
-    serde_json::to_string_pretty(&values).unwrap_or_else(|_| "{}".into())
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CustomAction {
     pub id: String,
@@ -4429,6 +4316,53 @@ pub enum ActionImplementation {
     },
 }
 
+/// Editor-facing choice of implementation kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+pub(crate) enum ImplementationKind {
+    Rename,
+    Move,
+    Copy,
+}
+
+impl ImplementationKind {
+    pub(crate) const ALL: [Self; 3] = [Self::Rename, Self::Move, Self::Copy];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Rename => "重命名文件",
+            Self::Move => "移动到目录",
+            Self::Copy => "复制到目录",
+        }
+    }
+
+    pub(crate) fn template_label(self) -> &'static str {
+        match self {
+            Self::Rename => "文件名模板",
+            Self::Move | Self::Copy => "目标目录模板",
+        }
+    }
+
+    pub(crate) fn from_implementation(implementation: &ActionImplementation) -> (Self, String) {
+        match implementation {
+            ActionImplementation::Rename { pattern } => (Self::Rename, pattern.clone()),
+            ActionImplementation::Move { destination } => (Self::Move, destination.clone()),
+            ActionImplementation::Copy { destination } => (Self::Copy, destination.clone()),
+            ActionImplementation::Unsupported => (Self::Rename, String::new()),
+        }
+    }
+
+    pub(crate) fn build(self, template: String) -> ActionImplementation {
+        match self {
+            Self::Rename => ActionImplementation::Rename { pattern: template },
+            Self::Move => ActionImplementation::Move {
+                destination: template,
+            },
+            Self::Copy => ActionImplementation::Copy {
+                destination: template,
+            },
+        }
+    }
+}
 impl ActionImplementation {
     #[allow(dead_code)]
     pub(crate) fn label(&self) -> &'static str {

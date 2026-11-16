@@ -235,13 +235,6 @@ impl MusicDesk {
                                 cx,
                             )
                         });
-                    self.workbench_action_code_input.update(cx, |input, cx| {
-                        input.set_value(
-                            self.workbench_state.custom_actions[0].code.clone(),
-                            window,
-                            cx,
-                        )
-                    });
                     self.workbench_select_action("smoke.rename", window, cx);
                     if std::env::var("MUSICDESK_TEST_PAGE").as_deref()
                         == Ok("workbench-action-review")
