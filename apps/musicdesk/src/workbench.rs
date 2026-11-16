@@ -2396,6 +2396,7 @@ impl crate::MusicDesk {
                                     .children(ui::layout_probe("workbench-action-editor"))
                                     .child(div().w_full().flex_1().min_h_0().children(ui::layout_probe("workbench-action-scroll")).child(
                                         div().w_full().h_full().min_h_0().scrollable(ScrollbarAxis::Vertical).flex().flex_col().gap_2()
+                                        .child(action_design_block("1", "基本信息", "动作标题与作用目标；标题会出现在动作库和流程步骤里。"))
                                         .child(label("动作名称"))
                                         .child(TextInput::new(&self.workbench_action_name_input).w_full())
                                         .child(div().flex().items_center().gap_2()
@@ -2410,6 +2411,7 @@ impl crate::MusicDesk {
                                                 }
                                             }))
                                         )
+                                        .child(action_design_block("2", "执行实现", "设计者写好的执行内容；脚本在沙箱中运行，只返回指令。"))
                                         .when(selected_builtin, |d| d
                                             .child(label("执行实现（内置，不可编辑）"))
                                             .child(label(selected_action.as_ref().map(|action| action.implementation.description()).unwrap_or_default())))
@@ -2463,6 +2465,7 @@ impl crate::MusicDesk {
                                                         .child(TextInput::new(&self.workbench_action_template_input).w_full())
                                                 })
                                         })
+                                        .child(action_design_block("3", "自定义参数", "定义用户运行时需要填写的表单：标签、类型、默认值、必填与提示。"))
                                         .child(div().flex().items_center().gap_2()
                                             .child(label("可配置参数"))
                                             .child(div().flex_1())
@@ -2495,6 +2498,40 @@ impl crate::MusicDesk {
                                                 .into_any_element()
                                         }))
                                         .child(label("参数依次为：标识 · 显示名称 · 类型；默认值与提示显示在流程参数表单中，选项用 | 分隔。"))
+                                        .child(action_design_block("4", "表单预览", "保存后流程编辑器按这些定义直接生成控件，用户不需要看脚本或 JSON。"))
+                                        .child({
+                                            let mut preview = div().w_full().flex().flex_col().gap_1();
+                                            for input in &self.workbench_action_input_rows {
+                                                let kind = input.kind;
+                                                let required = if input.required { " *" } else { "" };
+                                                preview = preview.child(
+                                                    div()
+                                                        .w_full()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap(px(6.))
+                                                        .child(
+                                                            div()
+                                                                .w(px(120.))
+                                                                .flex_none()
+                                                                .text_ellipsis()
+                                                                .text_size(px(11.))
+                                                                .child(format!(
+                                                                    "{}{}",
+                                                                    input.label.read(cx).value(),
+                                                                    required
+                                                                )),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(11.))
+                                                                .text_color(ui::tokens::text_tertiary())
+                                                                .child(input_kind_label(kind)),
+                                                        ),
+                                                );
+                                            }
+                                            preview
+                                        })
                                         .child(div().max_h(px(64.)).text_size(px(11.)).text_color(ui::tokens::text_tertiary()).child(self.workbench_action_test_result.clone()))
                                     )
                                     )
@@ -4422,6 +4459,47 @@ fn workbench_add_action_controls(
                 .into_any_element()
         })
         .collect()
+}
+
+/// Numbered block header used by the action designer.
+fn action_design_block(number: &str, title: &str, hint: &str) -> Div {
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .pt(px(6.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .size(px(18.))
+                        .rounded(px(5.))
+                        .bg(ui::tokens::accent_soft())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(number.to_string()),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title.to_string()),
+                ),
+        )
+        .child(
+            div()
+                .text_size(px(11.))
+                .line_height(px(15.))
+                .text_color(ui::tokens::text_tertiary())
+                .child(hint.to_string()),
+        )
 }
 
 fn action_label(id: &str, actions: &[CustomAction]) -> String {
