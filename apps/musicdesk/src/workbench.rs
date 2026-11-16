@@ -6139,6 +6139,48 @@ mod tests {
     }
 
     #[test]
+    fn runtime_inputs_are_validated_and_flows_default_to_needing_files() {
+        let mut flow = Workflow::default();
+        assert!(flow.requires_files);
+        assert!(flow.runtime_inputs.is_empty());
+        let ids: HashSet<&str> = ["musicdesk.rename_file"].into_iter().collect();
+        flow.steps = vec![WorkflowStep {
+            action_id: "musicdesk.rename_file".into(),
+            parameters: [("pattern".into(), "{title}.{ext}".into())]
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        }];
+        validate_workflow(&flow, &ids).unwrap();
+
+        flow.runtime_inputs = vec![
+            ActionInput {
+                id: "suffix".into(),
+                label: "后缀".into(),
+                kind: InputKind::Text,
+                required: false,
+                default_value: None,
+                placeholder: None,
+                choices: Vec::new(),
+            },
+            ActionInput {
+                id: "suffix".into(),
+                label: "重复".into(),
+                kind: InputKind::Text,
+                required: false,
+                default_value: None,
+                placeholder: None,
+                choices: Vec::new(),
+            },
+        ];
+        assert!(validate_workflow(&flow, &ids).is_err());
+        flow.runtime_inputs[1].id = "extra".into();
+        flow.runtime_inputs[1].kind = InputKind::Choice;
+        assert!(validate_workflow(&flow, &ids).is_err());
+        flow.runtime_inputs[1].choices = vec!["a".into(), "b".into()];
+        validate_workflow(&flow, &ids).unwrap();
+    }
+    #[test]
     fn step_insertions_clamp_to_selected_boundaries_or_append() {
         assert_eq!(super::step_insertion_index(3, Some(1)), 1);
         assert_eq!(super::step_insertion_index(3, Some(3)), 3);
