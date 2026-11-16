@@ -116,6 +116,7 @@ impl MusicDesk {
                 | "workbench-controls"
                 | "workbench-run"
                 | "workbench-run-e2e"
+                | "workbench-script-e2e"
                 | "workbench-scroll",
             ) => {
                 self.page = Page::Workbench;
@@ -167,6 +168,42 @@ impl MusicDesk {
                 self.workbench_selected = Some(flow.id.clone());
                 self.workbench_selected_step = Some(flow.steps[0].id.clone());
                 self.workbench_state.workflows = vec![flow];
+                if std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("workbench-script-e2e") {
+                    self.workbench_state.custom_actions.push(workbench::CustomAction {
+                        id: "smoke.script".into(),
+                        name: "脚本重命名".into(),
+                        version: "1.0.0".into(),
+                        description: "验收脚本动作".into(),
+                        target: workbench::ActionTarget::AudioFile,
+                        license: "MIT".into(),
+                        category: workbench::ActionCategory::ObjectAction,
+                        inputs: vec![workbench::ActionInput {
+                            id: "suffix".into(),
+                            label: "后缀".into(),
+                            kind: workbench::InputKind::Text,
+                            required: false,
+                            default_value: Some("-script".into()),
+                            placeholder: None,
+                            choices: Vec::new(),
+                        }],
+                        outputs: Vec::new(),
+                        resource_scope: Default::default(),
+                        concurrency_policy: Default::default(),
+                        idempotent: false,
+                        error_policy: Default::default(),
+                        permissions: Vec::new(),
+                        implementation_hash: String::new(),
+                        code: String::new(),
+                        implementation: workbench::ActionImplementation::Script {
+                            source: "function run(ctx, item, input) {\n  const suffix = input.suffix || \"\";\n  return { kind: \"rename\", name: `${item.stem}${suffix}.${item.extension}` };\n}".into(),
+                        },
+                    });
+                    self.workbench_state.workflows[0].steps = vec![workbench::WorkflowStep {
+                        action_id: "smoke.script".into(),
+                        parameters: [("suffix".into(), "-script".into())].into_iter().collect(),
+                        ..Default::default()
+                    }];
+                }
                 if std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("workbench-run-e2e") {
                     self.workbench_state.workflows[0].runtime_inputs =
                         vec![workbench::ActionInput {

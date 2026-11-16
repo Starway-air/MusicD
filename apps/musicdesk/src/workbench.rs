@@ -1249,52 +1249,130 @@ impl crate::MusicDesk {
                 continue;
             };
             let title = format!("{}{}", input.label, if input.required { " *" } else { "" });
-            let control: AnyElement = match input.kind {
-                InputKind::Boolean => {
-                    let field = field.clone();
-                    let checked = field.read(cx).value() == "true";
-                    gpui_component::checkbox::Checkbox::new(("run-input-bool", index))
-                        .checked(checked)
-                        .label(if checked { "是" } else { "否" })
-                        .on_click(cx.listener(move |_, _, window, cx| {
-                            let next = if field.read(cx).value() == "true" {
-                                "false"
+            let control: AnyElement =
+                match input.kind {
+                    InputKind::Boolean => {
+                        let field = field.clone();
+                        let checked = field.read(cx).value() == "true";
+                        gpui_component::checkbox::Checkbox::new(("run-input-bool", index))
+                            .checked(checked)
+                            .label(if checked { "是" } else { "否" })
+                            .on_click(cx.listener(move |_, _, window, cx| {
+                                let next = if field.read(cx).value() == "true" {
+                                    "false"
+                                } else {
+                                    "true"
+                                };
+                                field.update(cx, |state, cx| state.set_value(next, window, cx));
+                            }))
+                            .into_any_element()
+                    }
+                    InputKind::Choice => {
+                        let current = field.read(cx).value().to_string();
+                        let input_id = input.id.clone();
+                        Button::new(("run-input-choice", index))
+                            .label(if current.is_empty() {
+                                "选择...".to_string()
                             } else {
-                                "true"
-                            };
-                            field.update(cx, |state, cx| state.set_value(next, window, cx));
-                        }))
-                        .into_any_element()
-                }
-                InputKind::Choice => {
-                    let current = field.read(cx).value().to_string();
-                    let input_id = input.id.clone();
-                    Button::new(("run-input-choice", index))
-                        .label(if current.is_empty() {
-                            "选择...".to_string()
-                        } else {
-                            current.clone()
-                        })
-                        .popup_menu({
-                            let choices = input.choices.clone();
-                            move |mut menu, _, _| {
-                                for choice in &choices {
-                                    menu = menu.menu_with_check(
-                                        choice.clone(),
-                                        choice == &current,
-                                        Box::new(WorkbenchSetRunChoice {
-                                            input_id: input_id.clone(),
-                                            value: choice.clone(),
-                                        }),
-                                    );
+                                current.clone()
+                            })
+                            .popup_menu({
+                                let choices = input.choices.clone();
+                                move |mut menu, _, _| {
+                                    for choice in &choices {
+                                        menu = menu.menu_with_check(
+                                            choice.clone(),
+                                            choice == &current,
+                                            Box::new(WorkbenchSetRunChoice {
+                                                input_id: input_id.clone(),
+                                                value: choice.clone(),
+                                            }),
+                                        );
+                                    }
+                                    menu
                                 }
-                                menu
-                            }
-                        })
-                        .into_any_element()
-                }
-                _ => TextInput::new(field).w_full().into_any_element(),
-            };
+                            })
+                            .into_any_element()
+                    }
+                    InputKind::File | InputKind::Folder => {
+                        let directory = input.kind == InputKind::Folder;
+                        let picker = field.clone();
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(TextInput::new(field).flex_1().min_w_0())
+                            .child(
+                                ui::icon_button(
+                                    ("run-input-pick", index),
+                                    if directory {
+                                        "folder-open"
+                                    } else {
+                                        "file-input"
+                                    },
+                                    "选择路径",
+                                )
+                                .on_click(cx.listener(
+                                    move |_, _, window, cx| {
+                                        Self::workbench_pick_parameter_path(
+                                            picker.clone(),
+                                            directory,
+                                            window,
+                                            cx,
+                                        );
+                                    },
+                                )),
+                            )
+                            .into_any_element()
+                    }
+                    InputKind::MultiChoice => {
+                        let field = field.clone();
+                        let selected: Vec<String> = field
+                            .read(cx)
+                            .value()
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|value| !value.is_empty())
+                            .map(str::to_string)
+                            .collect();
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(4.))
+                            .children(input.choices.iter().enumerate().map(
+                                |(choice_index, choice)| {
+                                    let active = selected.contains(choice);
+                                    let mut next = selected.clone();
+                                    if active {
+                                        next.retain(|value| value != choice);
+                                    } else {
+                                        next.push(choice.clone());
+                                    }
+                                    let field = field.clone();
+                                    div()
+                                        .id(("run-input-multi", choice_index))
+                                        .px(px(8.))
+                                        .py(px(2.))
+                                        .rounded(px(6.))
+                                        .border_1()
+                                        .border_color(ui::tokens::border())
+                                        .when(active, |d| d.bg(ui::tokens::accent_soft()))
+                                        .cursor_pointer()
+                                        .text_size(px(11.))
+                                        .child(choice.clone())
+                                        .on_click(move |_, window, cx| {
+                                            field.update(cx, |state, cx| {
+                                                state.set_value(next.join(","), window, cx)
+                                            });
+                                        })
+                                        .into_any_element()
+                                },
+                            ))
+                            .into_any_element()
+                    }
+                    _ => TextInput::new(field).w_full().into_any_element(),
+                };
             fields.push(
                 div()
                     .w_full()
@@ -2316,8 +2394,8 @@ impl crate::MusicDesk {
                                     .flex()
                                     .flex_col()
                                     .children(ui::layout_probe("workbench-action-editor"))
-                                    .child(div().flex_1().min_h_0().children(ui::layout_probe("workbench-action-scroll")).child(
-                                        div().size_full().min_h_0().scrollable(ScrollbarAxis::Vertical).flex().flex_col().gap_2()
+                                    .child(div().w_full().flex_1().min_h_0().children(ui::layout_probe("workbench-action-scroll")).child(
+                                        div().w_full().h_full().min_h_0().scrollable(ScrollbarAxis::Vertical).flex().flex_col().gap_2()
                                         .child(label("动作名称"))
                                         .child(TextInput::new(&self.workbench_action_name_input).w_full())
                                         .child(div().flex().items_center().gap_2()
@@ -2438,6 +2516,27 @@ impl crate::MusicDesk {
         cx.notify();
     }
 
+    pub(crate) fn workbench_set_action_kind(
+        &mut self,
+        kind: ImplementationKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.workbench_action_kind = kind;
+        if kind == ImplementationKind::Script
+            && self
+                .workbench_action_script_input
+                .read(cx)
+                .value()
+                .trim()
+                .is_empty()
+        {
+            self.workbench_action_script_input.update(cx, |input, cx| {
+                input.set_value(script_template(), window, cx)
+            });
+        }
+        cx.notify();
+    }
     pub(crate) fn workbench_select_action(
         &mut self,
         id: &str,
@@ -2767,6 +2866,35 @@ impl crate::MusicDesk {
         }
     }
 
+    /// Opens the native picker for a File/Folder parameter and writes the
+    /// absolute path back into that parameter's input.
+    fn workbench_pick_parameter_path(
+        field: Entity<InputState>,
+        directory: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dialog = if directory {
+            crate::folder_dialog::build(window)
+        } else {
+            crate::folder_dialog::build(window).add_filter("所有文件", &["*"])
+        };
+        cx.spawn_in(window, async move |_, cx| {
+            let path = if directory {
+                dialog
+                    .pick_folder()
+                    .await
+                    .map(|folder| folder.path().to_owned())
+            } else {
+                dialog.pick_file().await.map(|file| file.path().to_owned())
+            };
+            if let Some(path) = path {
+                let text = path.display().to_string();
+                let _ = field.update_in(cx, |state, window, cx| state.set_value(text, window, cx));
+            }
+        })
+        .detach();
+    }
     pub(crate) fn workbench_set_flow_input_kind(
         &mut self,
         index: usize,
@@ -3751,6 +3879,13 @@ impl crate::MusicDesk {
                     serde_json::json!(number)
                 }
                 InputKind::Boolean => serde_json::Value::Bool(raw.trim() == "true"),
+                InputKind::MultiChoice => serde_json::Value::Array(
+                    raw.split(',')
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .map(|value| serde_json::Value::String(value.to_string()))
+                        .collect(),
+                ),
                 InputKind::Choice => {
                     if !input.choices.iter().any(|choice| choice == &raw) {
                         bail!("{} 只能从声明的选项中选择", input.label);
@@ -5168,6 +5303,22 @@ pub enum ActionImplementation {
     },
 }
 
+/// Starting point for a scripted action: three labeled blocks the designer
+/// fills in (read parameters, compute target, return an instruction).
+pub(crate) fn script_template() -> String {
+    r#"// ① 读取参数：input 是本步骤表单值（已按动作定义校验），item 是当前文件与标签
+
+// ② 计算目标：可用 item.stem / item.title / item.artist / item.extension / item.path
+
+// ③ 返回指令：
+//   { kind: "rename", name: "新文件名.ext" }
+//   { kind: "copy", destination: "D:/绝对目录" }
+//   { kind: "move", destination: "D:/绝对目录" }
+//   { kind: "skip" }
+return { kind: "skip" };
+"#
+    .to_string()
+}
 /// Editor-facing choice of implementation kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 pub(crate) enum ImplementationKind {

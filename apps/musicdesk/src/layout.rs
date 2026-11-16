@@ -165,6 +165,11 @@ impl Render for MusicDesk {
                 },
             ))
             .on_action(cx.listener(
+                |this, event: &crate::workbench::WorkbenchSetActionKind, window, cx| {
+                    this.workbench_set_action_kind(event.kind, window, cx);
+                },
+            ))
+            .on_action(cx.listener(
                 |this, event: &crate::workbench::WorkbenchSetActionInputKind, _, cx| {
                     this.workbench_set_action_input_kind(event.index, event.kind, cx)
                 },

@@ -43,6 +43,7 @@
 - 运行期输入编辑界面（2026-11-16）：流程编辑器新增“运行期输入”列表，可增删参数、编辑标识/显示名、类型下拉（文字/数字/布尔/选项）、必填、默认值与提示；保存流程时写入 `runtime_inputs` 并用 `validate_workflow` 校验。双击流程/新建流程都会载入输入表单；动作选择与删除通过根级动作处理器生效。夹具 `workbench-editor` 增加一个运行期输入用于截图（`target/ui-shots/workbench-editor-inputs.png`）。探针 workbench-editor/run/scroll/workbench 在 820×560 与 1100×700 全过；`cargo test` 194。
 - 运行链路端到端修复与验收（2026-11-16）：真实鼠标链路验证“双击流程→编辑器”“点运行→输入/预览对话框”“预览变更→预览列表”；验收暴露并修复两处执行缺陷：内置动作未进入运行动作表（预览全部报“动作未注册”）、模板嵌套引用只替换一层（内置模板→步骤模板→运行期输入）。现有递归替换 + 内置动作合并；新增单测 `builtin_templates_can_reference_flow_inputs_through_step_parameters` 和 `builtin_rename_with_flow_input_executes_on_disk`（真实落盘：song.mp3 → song-live.mp3）。`cargo test` 196；新增夹具 `workbench-run-e2e` 与运行/预览按钮探针。限制：确认执行按钮的自动点击仍不稳定（坐标时机），落盘执行由单测覆盖。
 - 运行链路完整验收通过（2026-11-16）：真实鼠标完成“运行 → 运行对话框 → 预览变更 → 执行”，运行日志记录 `files=24, succeeded=24, failed=0`，24 个文件全部重命名落盘；此前修复的两个执行缺陷（内置动作未合并、模板嵌套只替换一层）由该链路与单测共同覆盖。新增 `workbench-run-ready` 探针用于稳定等待预览完成。全量探针 workbench 系列 8 页 + library/search/tags 在 820×560 通过；`cargo test` 196。遗留：流程面板中的旧内联编辑器代码尚未删除（仅弹窗打开时渲染，实际不可见）；动作/流程导入审阅尚未显示“执行实现”一行。
+- 脚本动作设计器与执行（2026-11-16）：`ActionImplementation::Script` 保存可编辑 JS，QuickJS 沙箱按文件运行并返回 `rename/copy/move/skip` 指令，宿主校验路径后落盘；参数新增多选（子集校验 + chip 选择），流程参数支持文件/目录原生选择器；动作编辑器新增脚本区与三段注释模板（切换类型自动填充），并修复动作库编辑器宽度塌陷（嵌套滚动容器 `size_full` → `w_full/h_full`，此前名称与参数显示为空白）。端到端验收：真实鼠标运行脚本动作流程，24 个文件全部改名为 `*-script`，运行日志 `files=24, succeeded=24, failed=0`。`cargo test` 198；探针 workbench-actions/editor/workbench/run/library 在 820×560 通过。限制：脚本按文件各起一个宿主进程（大库预览较慢）；动作库编辑器仍是单页长表单，尚未做成“分块折叠”的独立步骤页；旧 v1 脚本动作不自动转换。
 - 设计复盘见 [design-review.md](design-review.md)：列出会推翻的十项实现（巨型状态、布尔浮层、索引数组建模、列表装配重复、异步无作用域、歌词整串模型、曲库无索引、动作执行器、拖拽交互、验收方式）与 P0/P1/P2 路线。已落地其中最小一步：`layout.rs` 的 Escape 改由 `OverlayPresence` + `top_overlay()` 单一有序判定，并加单元测试；浮层状态本身仍是布尔字段，栈化留给 P0。
 - TTML 分组/注音工具（未提交）：结构树 48px → 40px，行内改节点图标 + `div/p/span` 类别徽标 + 声部/角色 + 居中文本 + 右对齐时间段（`开始 – 结束`），选中强调底色、悬停浅底色；操作按钮收进一条分段轨道，“应用字段修改”移到标题行右侧；字段面板改为最多三列、每个输入有边框字段壳，并显式绑定内容宽度，避免右侧字段被裁。注音行的第二行不再重复显示声部。
 - 流程编辑器（未提交）：步骤行 44px（拖动把手 + 序号方标 + 13px 动作名 + 上/下/移除），选中行强调底色与描边；拖动落点用强调色描边；“前插入/后插入”收成一行并可在窄窗口缩短；参数面板字段名改到输入框上方、输入带字段壳、“保存步骤参数”右对齐；`WorkbenchDragPreview` 改为圆角卡片 + 强调描边 + 计数图标。窄窗口隐藏上移/下移按钮（保留整行拖动），并恢复名称与并行度同排以满足步骤列表 ≥100px 的验收约束。
@@ -63,7 +64,7 @@
 
 截图来自隔离测试数据目录（`MUSICDESK_TEST_DATA_DIR` + `MUSICDESK_TEST_PAGE`），不访问真实音乐目录或在线来源。布局探针与截图都只能证明所渲染的几何和外观，不代替真实鼠标操作、真实用户目录或第三方服务验证。
 
-隔离 Windows Release 产物（本轮 UI 改动之后构建）：`target/release/musicdesk.exe`，42,728,960 bytes，SHA256 `BB8E22227EE62EBA01240DCD1AE47ACB7C8762670687677AB09B20E1BA81FD45`。此前记录的 `target/workbench-redesign-release/release/musicdesk.exe`（SHA256 `8EC0F7B5…0807`）早于本轮界面改动，只作为旧基线保留。产物位于 Git 忽略目录，不随仓库克隆或提交传递。Release 构建不含 debug fixture，因此截图与隔离数据验收都用 debug 构建；Release 只验证了构建成功与启动后空状态渲染。
+隔离 Windows Release 产物（本轮 UI 改动之后构建）：`target/release/musicdesk.exe`，42,709,504 bytes，SHA256 `3B50CC46A94B7BAA9DF7C5A679C946CDBA524293BF1111C30843A52A17A78632`。此前记录的 `target/workbench-redesign-release/release/musicdesk.exe`（SHA256 `8EC0F7B5…0807`）早于本轮界面改动，只作为旧基线保留。产物位于 Git 忽略目录，不随仓库克隆或提交传递。Release 构建不含 debug fixture，因此截图与隔离数据验收都用 debug 构建；Release 只验证了构建成功与启动后空状态渲染。
 
 `AGENTS.md`、`README.md` 与 `docs/*.md` 仍有未提交修改（上一轮文档清理 + 本轮 UI 说明）；应用源码 8 个文件与 3 个新增 SVG 图标同样未提交。
 
