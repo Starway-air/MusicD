@@ -180,7 +180,7 @@ impl MusicDesk {
                         }];
                     self.workbench_state.workflows[0].steps = vec![workbench::WorkflowStep {
                         action_id: "musicdesk.rename_file".into(),
-                        parameters: [("pattern".into(), "{title}{param:suffix}.{ext}".into())]
+                        parameters: [("pattern".into(), "{title}{input:suffix}.{ext}".into())]
                             .into_iter()
                             .collect(),
                         ..Default::default()

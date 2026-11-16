@@ -1340,6 +1340,9 @@ impl crate::MusicDesk {
                 ui::dialog_panel()
                     .id("workbench-run-panel")
                     .children(ui::layout_probe("workbench-run-dialog"))
+                    .when(preview_ready, |d| {
+                        d.children(ui::layout_probe("workbench-run-ready"))
+                    })
                     .w(px(640.))
                     .max_h(px(560.))
                     .flex()
