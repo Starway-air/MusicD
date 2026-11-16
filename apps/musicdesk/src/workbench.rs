@@ -668,17 +668,23 @@ impl crate::MusicDesk {
                                             cx.listener(|_, _, _, cx| cx.stop_propagation()),
                                         )
                                         .child(
-                                            ui::icon_button(
-                                                ("workbench-run-flow", index),
-                                                "play",
-                                                "执行此流程",
-                                            )
-                                            .when(workbench_busy, |d| d.opacity(0.35))
-                                            .on_click(
-                                                cx.listener(move |this, _, window, cx| {
-                                                    this.workbench_prepare_run(&run_id, window, cx)
-                                                }),
-                                            ),
+                                            div()
+                                                .children(ui::layout_probe("workbench-run-flow"))
+                                                .child(
+                                                    ui::icon_button(
+                                                        ("workbench-run-flow", index),
+                                                        "play",
+                                                        "执行此流程",
+                                                    )
+                                                    .when(workbench_busy, |d| d.opacity(0.35))
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.workbench_prepare_run(
+                                                                &run_id, window, cx,
+                                                            )
+                                                        },
+                                                    )),
+                                                ),
                                         ),
                                 )
                                 .child(
@@ -1398,20 +1404,25 @@ impl crate::MusicDesk {
                                     cx.notify();
                                 }))
                                 .into_any_element(),
-                            ui::button("workbench-run-preview", "预览变更")
-                                .on_click(
+                            div()
+                                .children(ui::layout_probe("workbench-run-preview"))
+                                .child(ui::button("workbench-run-preview", "预览变更").on_click(
                                     cx.listener(|this, _, _, cx| this.workbench_preview_run(cx)),
-                                )
+                                ))
                                 .into_any_element(),
-                            ui::primary_button("workbench-run-confirm", "play", "执行")
-                                .when(has_errors || !preview_ready, |d| {
-                                    d.opacity(0.4).cursor_default()
-                                })
-                                .when(!has_errors && preview_ready, |d| {
-                                    d.on_click(cx.listener(|this, _, _, cx| {
-                                        this.workbench_execute_from_dialog(cx)
-                                    }))
-                                })
+                            div()
+                                .children(ui::layout_probe("workbench-run-confirm"))
+                                .child(
+                                    ui::primary_button("workbench-run-confirm", "play", "执行")
+                                        .when(has_errors || !preview_ready, |d| {
+                                            d.opacity(0.4).cursor_default()
+                                        })
+                                        .when(!has_errors && preview_ready, |d| {
+                                            d.on_click(cx.listener(|this, _, _, cx| {
+                                                this.workbench_execute_from_dialog(cx)
+                                            }))
+                                        }),
+                                )
                                 .into_any_element(),
                         ],
                     )),
@@ -3506,7 +3517,7 @@ impl crate::MusicDesk {
                 .cloned()
                 .collect()
         };
-        let actions = self.workbench_state.custom_actions.clone();
+        let actions = self.workbench_action_library_items();
         let task = self.runtime.spawn_blocking(move || {
             preview_workflow(&files, &flow, &actions, &serde_json::Map::new())
         });
@@ -3692,7 +3703,7 @@ impl crate::MusicDesk {
         dialog.error = None;
         let flow = dialog.flow.clone();
         let files = dialog.files.clone();
-        let actions = self.workbench_state.custom_actions.clone();
+        let actions = self.workbench_action_library_items();
         let task = self
             .runtime
             .spawn_blocking(move || preview_workflow(&files, &flow, &actions, &inputs));
@@ -3767,7 +3778,7 @@ impl crate::MusicDesk {
         self.workbench_busy = true;
         self.workbench_preview.clear();
         cx.notify();
-        let actions = self.workbench_state.custom_actions.clone();
+        let actions = self.workbench_action_library_items();
         let task = self
             .runtime
             .spawn_blocking(move || execute_workflow(&files, &flow, &actions, &inputs));
@@ -5627,6 +5638,24 @@ impl WorkflowBundle {
     }
 }
 
+/// Applies `{param:}` / `{input:}` substitution until stable, so a built-in
+/// template can point at a step template that itself references run-time
+/// inputs (nested references are otherwise left as literal text).
+fn substitute_references_deep(
+    template: &str,
+    values: &serde_json::Map<String, serde_json::Value>,
+    flow_inputs: &serde_json::Map<String, serde_json::Value>,
+) -> Result<String> {
+    let mut current = template.to_string();
+    for _ in 0..8 {
+        let next = substitute_references(&current, values, flow_inputs)?;
+        if next == current {
+            return Ok(current);
+        }
+        current = next;
+    }
+    Ok(current)
+}
 fn validate_step_parameters(step: &WorkflowStep, action: &CustomAction) -> Result<()> {
     validate_action_input(
         &action.inputs,
@@ -5904,7 +5933,7 @@ pub(crate) fn resolve_step(
         ActionImplementation::Rename { pattern } => {
             resolved.parameters.insert(
                 "pattern".into(),
-                serde_json::Value::String(substitute_references(
+                serde_json::Value::String(substitute_references_deep(
                     pattern,
                     &step.parameters,
                     flow_inputs,
@@ -5914,7 +5943,7 @@ pub(crate) fn resolve_step(
         ActionImplementation::Move { destination } | ActionImplementation::Copy { destination } => {
             resolved.parameters.insert(
                 "destination".into(),
-                serde_json::Value::String(substitute_references(
+                serde_json::Value::String(substitute_references_deep(
                     destination,
                     &step.parameters,
                     flow_inputs,
@@ -6864,6 +6893,71 @@ mod tests {
         fs::remove_dir_all(folder).unwrap();
     }
 
+    #[test]
+    fn builtin_templates_can_reference_flow_inputs_through_step_parameters() {
+        let folder = std::env::temp_dir().join(format!("musicdesk-workbench-{}", new_id()));
+        fs::create_dir_all(&folder).unwrap();
+        let source = folder.join("song.mp3");
+        fs::write(&source, b"audio").unwrap();
+        let action = super::builtin_action_definition("musicdesk.rename_file").unwrap();
+        let flow = Workflow {
+            steps: vec![WorkflowStep {
+                action_id: action.id.clone(),
+                parameters: [("pattern".into(), "{title}{input:suffix}.{ext}".into())]
+                    .into_iter()
+                    .collect(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let inputs = [("suffix".to_string(), serde_json::json!("-live"))]
+            .into_iter()
+            .collect();
+        let rows = preview_workflow(
+            std::slice::from_ref(&source),
+            &flow,
+            std::slice::from_ref(&action),
+            &inputs,
+        );
+        assert_eq!(
+            rows[0].target.as_deref(),
+            Some(folder.join("song-live.mp3").as_path())
+        );
+        fs::remove_dir_all(folder).unwrap();
+    }
+    #[test]
+    fn builtin_rename_with_flow_input_executes_on_disk() {
+        let folder = std::env::temp_dir().join(format!("musicdesk-workbench-{}", new_id()));
+        fs::create_dir_all(&folder).unwrap();
+        let source = folder.join("song.mp3");
+        fs::write(&source, b"audio").unwrap();
+        let action = super::builtin_action_definition("musicdesk.rename_file").unwrap();
+        let flow = Workflow {
+            steps: vec![WorkflowStep {
+                action_id: action.id.clone(),
+                parameters: [("pattern".into(), "{title}{input:suffix}.{ext}".into())]
+                    .into_iter()
+                    .collect(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let inputs: serde_json::Map<String, serde_json::Value> =
+            [("suffix".to_string(), serde_json::json!("-live"))]
+                .into_iter()
+                .collect();
+        let report = execute_workflow(
+            std::slice::from_ref(&source),
+            &flow,
+            std::slice::from_ref(&action),
+            &inputs,
+        )
+        .unwrap();
+        assert_eq!(report.succeeded, 1, "{:?}", report.rows[0].error);
+        assert!(!source.exists());
+        assert_eq!(fs::read(folder.join("song-live.mp3")).unwrap(), b"audio");
+        fs::remove_dir_all(folder).unwrap();
+    }
     #[test]
     fn actions_without_an_executor_are_blocked_with_a_readable_reason() {
         let folder = std::env::temp_dir().join(format!("musicdesk-workbench-{}", new_id()));
