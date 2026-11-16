@@ -2413,6 +2413,36 @@ impl crate::MusicDesk {
                                         .when(selected_builtin, |d| d
                                             .child(label("执行实现（内置，不可编辑）"))
                                             .child(label(selected_action.as_ref().map(|action| action.implementation.description()).unwrap_or_default())))
+                                        .when(
+                                            !selected_builtin
+                                                && selected_action.as_ref().is_some_and(|action| {
+                                                    action.implementation
+                                                        == ActionImplementation::Unsupported
+                                                        && !action.code.trim().is_empty()
+                                                }),
+                                            |d| {
+                                                d.child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap_2()
+                                                        .child(label("检测到旧版脚本动作，可转换为脚本实现后继续使用"))
+                                                        .child(
+                                                            ui::button(
+                                                                "workbench-action-convert",
+                                                                "转为脚本动作",
+                                                            )
+                                                            .on_click(cx.listener(
+                                                                |this, _, window, cx| {
+                                                                    this.workbench_convert_legacy_action(
+                                                                        window, cx,
+                                                                    )
+                                                                },
+                                                            )),
+                                                        ),
+                                                )
+                                            },
+                                        )
                                         .when(!selected_builtin, |d| {
                                             let kind = self.workbench_action_kind;
                                             d.child(div().flex().items_center().gap_2()
@@ -2516,6 +2546,31 @@ impl crate::MusicDesk {
         cx.notify();
     }
 
+    /// Legacy v1 actions only shipped a `code` blob. Offering a one-click
+    /// conversion keeps them useful without pretending the old contract is
+    /// executable.
+    fn workbench_convert_legacy_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.workbench_action_selected_id.clone() else {
+            return;
+        };
+        let code = self
+            .workbench_state
+            .custom_actions
+            .iter()
+            .find(|action| action.id == id)
+            .map(|action| action.code.clone())
+            .unwrap_or_default();
+        self.workbench_action_kind = ImplementationKind::Script;
+        let scripted = if code.trim().is_empty() {
+            script_template()
+        } else {
+            code
+        };
+        self.workbench_action_script_input
+            .update(cx, |input, cx| input.set_value(scripted, window, cx));
+        self.show_toast("已填入脚本实现，请检查返回值后保存", false, cx);
+        cx.notify();
+    }
     pub(crate) fn workbench_set_action_kind(
         &mut self,
         kind: ImplementationKind,

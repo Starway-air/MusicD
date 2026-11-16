@@ -236,6 +236,17 @@ impl MusicDesk {
                             placeholder: Some("例如 -live".into()),
                             choices: Vec::new(),
                         }];
+                    self.workbench_state.workflows[0]
+                        .runtime_inputs
+                        .push(workbench::ActionInput {
+                            id: "tags".into(),
+                            label: "标记".into(),
+                            kind: workbench::InputKind::MultiChoice,
+                            required: false,
+                            default_value: None,
+                            placeholder: None,
+                            choices: vec!["人声".into(), "伴奏".into(), "现场".into()],
+                        });
                     let flow_id = self.workbench_state.workflows[0].id.clone();
                     self.workbench_selected = Some(flow_id.clone());
                     self.workbench_prepare_run(&flow_id, window, cx);
