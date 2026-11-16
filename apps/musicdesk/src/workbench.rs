@@ -1796,7 +1796,7 @@ impl crate::MusicDesk {
                                                     .flex_col()
                                                     .gap(px(2.))
                                                     .child(div().text_size(px(13.)).line_height(px(18.)).text_ellipsis().child(action.name.clone()))
-                                                    .child(div().text_size(px(11.)).line_height(px(15.)).text_color(ui::tokens::text_tertiary()).text_ellipsis().child(format!("{} · {} · v{}", action.id, action_execution_status(&action.id), action.version)))
+                                                    .child(div().text_size(px(11.)).line_height(px(15.)).text_color(ui::tokens::text_tertiary()).text_ellipsis().child(format!("{} · {} · v{}", action.id, action_execution_status(action), action.version)))
                                                     .on_click(cx.listener(move |this, _, window, cx| this.workbench_select_action(&id, window, cx)))
                                                     .into_any_element()
                                             })),
@@ -2110,8 +2110,8 @@ impl crate::MusicDesk {
                 .read(cx)
                 .value()
                 .to_string();
-            use sha2::{Digest, Sha256};
-            action.implementation_hash = hex::encode(Sha256::digest(action.code.as_bytes()));
+            action.implementation_hash =
+                implementation_digest(&action.code, &action.implementation);
         }
         if let Err(error) = validate_action(&action) {
             self.show_toast(&format!("动作定义无效：{error}"), true, cx);
@@ -3076,9 +3076,10 @@ impl crate::MusicDesk {
                 .cloned()
                 .collect()
         };
-        let task = self
-            .runtime
-            .spawn_blocking(move || preview_workflow(&files, &flow));
+        let actions = self.workbench_state.custom_actions.clone();
+        let task = self.runtime.spawn_blocking(move || {
+            preview_workflow(&files, &flow, &actions, &serde_json::Map::new())
+        });
         cx.spawn(async move |this, cx| {
             let rows = task.await.unwrap_or_else(|error| {
                 vec![PreviewRow::failure(PathBuf::new(), error.to_string())]
@@ -3166,9 +3167,10 @@ impl crate::MusicDesk {
         self.workbench_busy = true;
         self.workbench_preview.clear();
         cx.notify();
-        let task = self
-            .runtime
-            .spawn_blocking(move || execute_workflow(&files, &flow));
+        let actions = self.workbench_state.custom_actions.clone();
+        let task = self.runtime.spawn_blocking(move || {
+            execute_workflow(&files, &flow, &actions, &serde_json::Map::new())
+        });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -3685,7 +3687,12 @@ fn input_kind_label(kind: InputKind) -> &'static str {
     }
 }
 
-fn preview_workflow(files: &[PathBuf], flow: &Workflow) -> Vec<PreviewRow> {
+fn preview_workflow(
+    files: &[PathBuf],
+    flow: &Workflow,
+    actions: &[CustomAction],
+    flow_inputs: &serde_json::Map<String, serde_json::Value>,
+) -> Vec<PreviewRow> {
     let mut rows = Vec::new();
     let mut plans = Vec::new();
     let mut plan_errors = HashMap::new();
@@ -3709,13 +3716,27 @@ fn preview_workflow(files: &[PathBuf], flow: &Workflow) -> Vec<PreviewRow> {
         let mut operations = Vec::new();
         let mut error = None;
         for step in &steps {
-            let result = crate::workbench_actions::run(&crate::workbench_actions::StepContext {
-                current: &current,
-                step,
-                metadata: &metadata,
-                duration_seconds,
-                size_bytes,
-            })
+            let Some(action) = actions.iter().find(|action| action.id == step.action_id) else {
+                error = Some(format!("动作未注册：{}", step.action_id));
+                break;
+            };
+            let resolved = match resolve_step(step, action, flow_inputs) {
+                Ok(resolved) => resolved,
+                Err(reason) => {
+                    error = Some(format!("{reason:#}"));
+                    break;
+                }
+            };
+            let result = crate::workbench_actions::run(
+                &crate::workbench_actions::StepContext {
+                    current: &current,
+                    step: &resolved,
+                    metadata: &metadata,
+                    duration_seconds,
+                    size_bytes,
+                },
+                &action.implementation,
+            )
             .map(|outcome| (outcome.target, outcome.move_source));
             match result {
                 Ok((target, move_source)) => {
@@ -3728,7 +3749,7 @@ fn preview_workflow(files: &[PathBuf], flow: &Workflow) -> Vec<PreviewRow> {
                     }
                 }
                 Err(reason) => {
-                    error = Some(reason.to_string());
+                    error = Some(format!("{reason:#}"));
                     break;
                 }
             }
@@ -3782,8 +3803,13 @@ fn preview_workflow(files: &[PathBuf], flow: &Workflow) -> Vec<PreviewRow> {
     rows
 }
 
-fn build_plan(files: &[PathBuf], flow: &Workflow) -> Result<Vec<PlannedFile>> {
-    let rows = preview_workflow(files, flow);
+fn build_plan(
+    files: &[PathBuf],
+    flow: &Workflow,
+    actions: &[CustomAction],
+    flow_inputs: &serde_json::Map<String, serde_json::Value>,
+) -> Result<Vec<PlannedFile>> {
+    let rows = preview_workflow(files, flow, actions, flow_inputs);
     if let Some(row) = rows.iter().find(|row| row.error.is_some()) {
         bail!(
             "{}：{}",
@@ -3805,28 +3831,22 @@ fn build_plan(files: &[PathBuf], flow: &Workflow) -> Result<Vec<PlannedFile>> {
         let (metadata, duration_seconds, size_bytes) = track_context(source);
         let mut operations = Vec::new();
         for step in &steps {
-            let (target, move_source) = match step.action_id.as_str() {
-                "musicdesk.rename_file" => {
-                    rename_target(&current, step, &metadata, duration_seconds, size_bytes)?
-                }
-                "musicdesk.move_file" => directory_target(
-                    &current,
-                    step,
-                    true,
-                    &metadata,
+            let action = actions
+                .iter()
+                .find(|action| action.id == step.action_id)
+                .with_context(|| format!("动作未注册：{}", step.action_id))?;
+            let resolved = resolve_step(step, action, flow_inputs)?;
+            let outcome = crate::workbench_actions::run(
+                &crate::workbench_actions::StepContext {
+                    current: &current,
+                    step: &resolved,
+                    metadata: &metadata,
                     duration_seconds,
                     size_bytes,
-                )?,
-                "musicdesk.copy_file" => directory_target(
-                    &current,
-                    step,
-                    false,
-                    &metadata,
-                    duration_seconds,
-                    size_bytes,
-                )?,
-                other => bail!("动作尚未接入执行器：{other}"),
-            };
+                },
+                &action.implementation,
+            )?;
+            let (target, move_source) = (outcome.target, outcome.move_source);
             if target != current {
                 operations.push(PlannedOperation {
                     target: target.clone(),
@@ -4060,8 +4080,13 @@ fn has_workflow_overlap(
     })
 }
 
-fn execute_workflow(files: &[PathBuf], flow: &Workflow) -> Result<ExecutionReport> {
-    let plans = build_plan(files, flow)?;
+fn execute_workflow(
+    files: &[PathBuf],
+    flow: &Workflow,
+    actions: &[CustomAction],
+    flow_inputs: &serde_json::Map<String, serde_json::Value>,
+) -> Result<ExecutionReport> {
+    let plans = build_plan(files, flow, actions, flow_inputs)?;
     let parallelism = flow.parallelism.clamp(1, 32).min(plans.len().max(1));
     let next = std::sync::atomic::AtomicUsize::new(0);
     let output = std::sync::Mutex::new(Vec::<PreviewRow>::with_capacity(plans.len()));
@@ -4304,6 +4329,7 @@ fn action_manifest_template() -> CustomAction {
         permissions: Vec::new(),
         implementation_hash: String::new(),
         code: String::new(),
+        implementation: ActionImplementation::Unsupported,
     }
 }
 
@@ -4368,7 +4394,61 @@ pub struct CustomAction {
     /// SHA-256 of the implementation source. Empty is accepted only for v1 compatibility.
     #[serde(default)]
     pub implementation_hash: String,
+    /// Legacy script source from v1; kept only so old files still parse. It is
+    /// never executed: an action without a declarative implementation is
+    /// blocked in preview/execution instead.
+    #[serde(default)]
     pub code: String,
+    /// What the executor actually runs. A built-in action pins its own
+    /// implementation; a custom action stores the template it was defined with,
+    /// so editing it changes both the parameter form and the behavior.
+    #[serde(default)]
+    pub implementation: ActionImplementation,
+}
+
+/// Declarative implementation of an action step.
+///
+/// Only the variants below map to an executor. `Unsupported` exists so v1
+/// script actions stay visible in the library (marked as not executable) rather
+/// than silently pretending they work.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ActionImplementation {
+    #[default]
+    Unsupported,
+    Rename {
+        /// File-name template; may reference `{param:<id>}` / `{input:<id>}`
+        /// plus the metadata variables understood by `expand_template`.
+        pattern: String,
+    },
+    Move {
+        destination: String,
+    },
+    Copy {
+        destination: String,
+    },
+}
+
+impl ActionImplementation {
+    #[allow(dead_code)]
+    pub(crate) fn label(&self) -> &'static str {
+        match self {
+            Self::Unsupported => "未接入执行器",
+            Self::Rename { .. } => "重命名",
+            Self::Move { .. } => "移动",
+            Self::Copy { .. } => "复制",
+        }
+    }
+    #[allow(dead_code)]
+    pub(crate) fn description(&self) -> String {
+        match self {
+            Self::Unsupported => "该动作没有可执行实现，不能加入生产流程。".into(),
+            Self::Rename { pattern } => format!("按模板生成文件名：{pattern}"),
+            Self::Move { destination } | Self::Copy { destination } => {
+                format!("按模板生成目标目录：{destination}")
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -4563,6 +4643,7 @@ pub fn action_sample_probe_main() -> Result<()> {
         permissions: Vec::new(),
         implementation_hash: String::new(),
         code: request.code,
+        implementation: ActionImplementation::Unsupported,
     };
     let response = match run_action_sample(&action, request.item, request.input) {
         Ok((value, logs)) => ActionWorkerResponse {
@@ -4995,9 +5076,6 @@ fn validate_action(action: &CustomAction) -> Result<()> {
     if action.name.trim().is_empty() || action.version.trim().is_empty() {
         bail!("自定义动作需要名称和版本");
     }
-    if action.code.trim().is_empty() {
-        bail!("自定义动作代码不能为空：{}", action.name);
-    }
     if action.code.len() > ACTION_SOURCE_LIMIT {
         bail!("自定义动作源码超过1 MiB：{}", action.name);
     }
@@ -5005,10 +5083,9 @@ fn validate_action(action: &CustomAction) -> Result<()> {
         bail!("单个动作最多定义64个参数：{}", action.name);
     }
     if !action.implementation_hash.is_empty() {
-        use sha2::{Digest, Sha256};
-        let expected = hex::encode(Sha256::digest(action.code.as_bytes()));
+        let expected = implementation_digest(&action.code, &action.implementation);
         if !expected.eq_ignore_ascii_case(&action.implementation_hash) {
-            bail!("动作实现哈希与代码不匹配：{}", action.name);
+            bail!("动作实现哈希与定义不匹配：{}", action.name);
         }
     }
     let mut input_ids = HashSet::new();
@@ -5093,14 +5170,108 @@ fn is_builtin_action_id(id: &str) -> bool {
     builtin_action_ids().contains(&id)
 }
 
-fn action_execution_status(id: &str) -> &'static str {
-    if crate::workbench_actions::executor(id).is_some() {
-        "内置 · 可在流程执行"
-    } else if is_builtin_action_id(id) {
-        "内置 · 执行器未接入"
-    } else {
-        "自定义 · 仅样例运行"
+/// What the store actually does with this action, derived from its declaration
+/// rather than from its id or a sample run.
+fn action_execution_status(action: &CustomAction) -> &'static str {
+    match action.implementation {
+        ActionImplementation::Rename { .. } => "可执行 · 重命名",
+        ActionImplementation::Move { .. } => "可执行 · 移动",
+        ActionImplementation::Copy { .. } => "可执行 · 复制",
+        ActionImplementation::Unsupported => "未接入执行器",
     }
+}
+
+/// Substitutes `{param:id}` and `{input:id}` references; metadata variables
+/// such as `{title}` are left for `expand_template`.
+/// Digest of everything that defines behavior: the legacy source text plus the
+/// declarative implementation. Editing either one invalidates the package hash.
+pub(crate) fn implementation_digest(code: &str, implementation: &ActionImplementation) -> String {
+    use sha2::{Digest, Sha256};
+    let declaration = serde_json::to_string(implementation).unwrap_or_default();
+    let mut hasher = Sha256::new();
+    hasher.update(code.as_bytes());
+    hasher.update(b"\n--implementation--\n");
+    hasher.update(declaration.as_bytes());
+    hex::encode(hasher.finalize())
+}
+fn substitute_references(
+    template: &str,
+    values: &serde_json::Map<String, serde_json::Value>,
+    flow_inputs: &serde_json::Map<String, serde_json::Value>,
+) -> Result<String> {
+    let mut output = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(start) = rest.find('{') {
+        output.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('}') else {
+            output.push_str(rest);
+            return Ok(output);
+        };
+        let token = &after[..end];
+        if let Some(id) = token.strip_prefix("param:") {
+            let value = values
+                .get(id)
+                .ok_or_else(|| anyhow::anyhow!("参数未提供：{id}"))?;
+            output.push_str(&reference_text(value));
+        } else if let Some(id) = token.strip_prefix("input:") {
+            let value = flow_inputs
+                .get(id)
+                .ok_or_else(|| anyhow::anyhow!("流程输入未提供：{id}"))?;
+            output.push_str(&reference_text(value));
+        } else {
+            output.push_str(&rest[start..start + 1 + end + 1]);
+        }
+        rest = &after[end + 1..];
+    }
+    output.push_str(rest);
+    Ok(output)
+}
+
+fn reference_text(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::String(text) => text.clone(),
+        serde_json::Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+/// Turns a stored step into the effective step for one file: the action's
+/// declarative implementation decides which executor runs, and its template is
+/// expanded with the step's parameter values (and the flow's run-time inputs).
+pub(crate) fn resolve_step(
+    step: &WorkflowStep,
+    action: &CustomAction,
+    flow_inputs: &serde_json::Map<String, serde_json::Value>,
+) -> Result<WorkflowStep> {
+    validate_step_parameters(step, action)?;
+    let mut resolved = step.clone();
+    match &action.implementation {
+        ActionImplementation::Unsupported => {
+            bail!("动作「{}」未接入执行器（{}）", action.name, action.id)
+        }
+        ActionImplementation::Rename { pattern } => {
+            resolved.parameters.insert(
+                "pattern".into(),
+                serde_json::Value::String(substitute_references(
+                    pattern,
+                    &step.parameters,
+                    flow_inputs,
+                )?),
+            );
+        }
+        ActionImplementation::Move { destination } | ActionImplementation::Copy { destination } => {
+            resolved.parameters.insert(
+                "destination".into(),
+                serde_json::Value::String(substitute_references(
+                    destination,
+                    &step.parameters,
+                    flow_inputs,
+                )?),
+            );
+        }
+    }
+    Ok(resolved)
 }
 
 fn builtin_action_definition(id: &str) -> Option<CustomAction> {
@@ -5178,7 +5349,18 @@ fn builtin_action_definition(id: &str) -> Option<CustomAction> {
         _ => return None,
     };
     let code = "export async function run(ctx, item, input) {\n  return {};\n}".to_string();
-    use sha2::{Digest, Sha256};
+    let implementation = match id {
+        "musicdesk.rename_file" => ActionImplementation::Rename {
+            pattern: "{param:pattern}".into(),
+        },
+        "musicdesk.move_file" => ActionImplementation::Move {
+            destination: "{param:destination}".into(),
+        },
+        "musicdesk.copy_file" => ActionImplementation::Copy {
+            destination: "{param:destination}".into(),
+        },
+        _ => ActionImplementation::Unsupported,
+    };
     Some(CustomAction {
         id: id.into(),
         name: name.into(),
@@ -5198,8 +5380,9 @@ fn builtin_action_definition(id: &str) -> Option<CustomAction> {
         idempotent: false,
         error_policy: ErrorPolicy::Stop,
         permissions,
-        implementation_hash: hex::encode(Sha256::digest(code.as_bytes())),
+        implementation_hash: implementation_digest(&code, &implementation),
         code,
+        implementation,
     })
 }
 
@@ -5300,6 +5483,13 @@ mod tests {
         assert!(!has_workflow_overlap(&same_action, &other_file, &running));
     }
 
+    fn builtin_actions() -> Vec<CustomAction> {
+        super::builtin_action_ids()
+            .into_iter()
+            .filter_map(super::builtin_action_definition)
+            .collect()
+    }
+
     fn sample() -> (Workflow, CustomAction) {
         let action = CustomAction {
             id: "user.organize_by_year".into(),
@@ -5325,7 +5515,10 @@ mod tests {
             error_policy: super::ErrorPolicy::Stop,
             permissions: vec![super::ActionPermission::FileWrite],
             implementation_hash: String::new(),
-            code: "export async function run(ctx, input) { return ctx.move(input.root); }".into(),
+            code: String::new(),
+            implementation: super::ActionImplementation::Move {
+                destination: "{param:root}".into(),
+            },
         };
         let workflow = Workflow {
             id: "weekly-cleanup".into(),
@@ -5360,7 +5553,8 @@ mod tests {
             error_policy: super::ErrorPolicy::Stop,
             permissions: Vec::new(),
             implementation_hash: String::new(),
-            code: "export async function run() {}".into(),
+            code: String::new(),
+            implementation: super::ActionImplementation::Unsupported,
         };
         let bundle =
             WorkflowBundle::from_workflow(&workflow, &[action.clone(), unrelated]).unwrap();
@@ -5436,10 +5630,9 @@ mod tests {
 
     #[test]
     fn action_hash_rejects_code_changed_after_hashing() {
-        use sha2::{Digest, Sha256};
-
         let (_, mut action) = sample();
-        action.implementation_hash = hex::encode(Sha256::digest(action.code.as_bytes()));
+        action.implementation_hash =
+            super::implementation_digest(&action.code, &action.implementation);
         super::validate_action(&action).unwrap();
         action.code.push_str("\nchanged");
         assert!(super::validate_action(&action).is_err());
@@ -5529,17 +5722,25 @@ mod tests {
 
     #[test]
     fn action_library_status_distinguishes_executable_and_sample_only_actions() {
+        assert_eq!(super::action_execution_status(&sample().1), "可执行 · 移动");
         assert_eq!(
-            super::action_execution_status("musicdesk.rename_file"),
-            "内置 · 可在流程执行"
+            super::action_execution_status(
+                &super::builtin_action_definition("musicdesk.rename_file").unwrap()
+            ),
+            "可执行 · 重命名"
         );
         assert_eq!(
-            super::action_execution_status("musicdesk.shutdown"),
-            "内置 · 执行器未接入"
+            super::action_execution_status(
+                &super::builtin_action_definition("musicdesk.run_program").unwrap()
+            ),
+            "未接入执行器"
         );
         assert_eq!(
-            super::action_execution_status("user.custom"),
-            "自定义 · 仅样例运行"
+            super::action_execution_status(
+                &super::builtin_action_definition("musicdesk.shutdown")
+                    .unwrap_or_else(|| sample().1)
+            ),
+            "未接入执行器"
         );
     }
 
@@ -5798,7 +5999,13 @@ mod tests {
             ],
             ..Default::default()
         };
-        let plan = build_plan(std::slice::from_ref(&source), &flow).unwrap();
+        let plan = build_plan(
+            std::slice::from_ref(&source),
+            &flow,
+            &builtin_actions(),
+            &serde_json::Map::new(),
+        )
+        .unwrap();
         assert_eq!(plan[0].target, folder.join("archive/小于10MB/song.mp3"));
         fs::remove_dir_all(folder).unwrap();
     }
@@ -5821,13 +6028,217 @@ mod tests {
             }],
             ..Default::default()
         };
-        let rows = preview_workflow(&[first.clone(), second.clone()], &flow);
+        let rows = preview_workflow(
+            &[first.clone(), second.clone()],
+            &flow,
+            &builtin_actions(),
+            &serde_json::Map::new(),
+        );
         assert_eq!(rows.len(), 2);
         assert!(rows.iter().all(|row| row.error.is_some()));
-        assert!(build_plan(&[first, second], &flow).is_err());
+        assert!(
+            build_plan(
+                &[first, second],
+                &flow,
+                &builtin_actions(),
+                &serde_json::Map::new()
+            )
+            .is_err()
+        );
         fs::remove_dir_all(folder).unwrap();
     }
 
+    fn text_input(id: &str, label: &str) -> ActionInput {
+        ActionInput {
+            id: id.into(),
+            label: label.into(),
+            kind: super::InputKind::Text,
+            required: true,
+            default_value: None,
+            placeholder: None,
+            choices: Vec::new(),
+        }
+    }
+
+    fn custom_action(
+        id: &str,
+        implementation: super::ActionImplementation,
+        inputs: Vec<ActionInput>,
+    ) -> CustomAction {
+        CustomAction {
+            id: id.into(),
+            name: "自定义动作".into(),
+            version: "1.0.0".into(),
+            description: String::new(),
+            target: super::ActionTarget::AudioFile,
+            license: "MIT".into(),
+            category: super::ActionCategory::ObjectAction,
+            inputs,
+            outputs: Vec::new(),
+            resource_scope: Default::default(),
+            concurrency_policy: Default::default(),
+            idempotent: false,
+            error_policy: Default::default(),
+            permissions: Vec::new(),
+            implementation_hash: String::new(),
+            code: String::new(),
+            implementation,
+        }
+    }
+
+    #[test]
+    fn a_custom_action_definition_decides_the_executed_target() {
+        let folder = std::env::temp_dir().join(format!("musicdesk-workbench-{}", new_id()));
+        fs::create_dir_all(&folder).unwrap();
+        let source = folder.join("song.mp3");
+        fs::write(&source, b"audio").unwrap();
+        let mut action = custom_action(
+            "user.add_suffix",
+            super::ActionImplementation::Rename {
+                pattern: "{title}{param:suffix}.{ext}".into(),
+            },
+            vec![text_input("suffix", "后缀")],
+        );
+        let flow = Workflow {
+            steps: vec![WorkflowStep {
+                action_id: action.id.clone(),
+                parameters: [("suffix".into(), "-live".into())].into_iter().collect(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let rows = preview_workflow(
+            std::slice::from_ref(&source),
+            &flow,
+            std::slice::from_ref(&action),
+            &serde_json::Map::new(),
+        );
+        assert_eq!(
+            rows[0].target.as_deref(),
+            Some(folder.join("song-live.mp3").as_path())
+        );
+        // Editing the action template changes what the executor produces, so
+        // the stored definition is the source of truth.
+        action.implementation = super::ActionImplementation::Rename {
+            pattern: "{title} remix.{ext}".into(),
+        };
+        let rows = preview_workflow(
+            std::slice::from_ref(&source),
+            &flow,
+            std::slice::from_ref(&action),
+            &serde_json::Map::new(),
+        );
+        assert_eq!(
+            rows[0].target.as_deref(),
+            Some(folder.join("song remix.mp3").as_path())
+        );
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn flow_inputs_fill_the_action_template_at_run_time() {
+        let folder = std::env::temp_dir().join(format!("musicdesk-workbench-{}", new_id()));
+        fs::create_dir_all(&folder).unwrap();
+        let source = folder.join("song.mp3");
+        fs::write(&source, b"audio").unwrap();
+        let action = custom_action(
+            "user.prefix",
+            super::ActionImplementation::Rename {
+                pattern: "{input:prefix}{title}.{ext}".into(),
+            },
+            Vec::new(),
+        );
+        let flow = Workflow {
+            steps: vec![WorkflowStep {
+                action_id: action.id.clone(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let inputs = [("prefix".to_string(), serde_json::json!("01 "))]
+            .into_iter()
+            .collect();
+        let rows = preview_workflow(
+            std::slice::from_ref(&source),
+            &flow,
+            std::slice::from_ref(&action),
+            &inputs,
+        );
+        assert_eq!(
+            rows[0].target.as_deref(),
+            Some(folder.join("01 song.mp3").as_path())
+        );
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn actions_without_an_executor_are_blocked_with_a_readable_reason() {
+        let folder = std::env::temp_dir().join(format!("musicdesk-workbench-{}", new_id()));
+        fs::create_dir_all(&folder).unwrap();
+        let source = folder.join("song.mp3");
+        fs::write(&source, b"audio").unwrap();
+        let action = custom_action(
+            "user.script_only",
+            super::ActionImplementation::Unsupported,
+            Vec::new(),
+        );
+        let flow = Workflow {
+            steps: vec![WorkflowStep {
+                action_id: action.id.clone(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let rows = preview_workflow(
+            std::slice::from_ref(&source),
+            &flow,
+            std::slice::from_ref(&action),
+            &serde_json::Map::new(),
+        );
+        let error = rows[0].error.as_deref().unwrap_or_default();
+        assert!(error.contains("未接入执行器"), "{error}");
+        assert!(
+            build_plan(
+                std::slice::from_ref(&source),
+                &flow,
+                std::slice::from_ref(&action),
+                &serde_json::Map::new(),
+            )
+            .is_err()
+        );
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn required_parameters_are_checked_against_the_action_definition() {
+        let folder = std::env::temp_dir().join(format!("musicdesk-workbench-{}", new_id()));
+        fs::create_dir_all(&folder).unwrap();
+        let source = folder.join("song.mp3");
+        fs::write(&source, b"audio").unwrap();
+        let action = custom_action(
+            "user.needs_suffix",
+            super::ActionImplementation::Rename {
+                pattern: "{title}{param:suffix}.{ext}".into(),
+            },
+            vec![text_input("suffix", "后缀")],
+        );
+        let flow = Workflow {
+            steps: vec![WorkflowStep {
+                action_id: action.id.clone(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let rows = preview_workflow(
+            std::slice::from_ref(&source),
+            &flow,
+            std::slice::from_ref(&action),
+            &serde_json::Map::new(),
+        );
+        let error = rows[0].error.as_deref().unwrap_or_default();
+        assert!(error.contains("缺少必填参数"), "{error}");
+        fs::remove_dir_all(folder).unwrap();
+    }
     #[test]
     fn preflight_refuses_to_replace_existing_target() {
         let folder = std::env::temp_dir().join(format!("musicdesk-workbench-{}", new_id()));
@@ -5849,7 +6260,15 @@ mod tests {
             }],
             ..Default::default()
         };
-        assert!(execute_workflow(std::slice::from_ref(&source), &flow).is_err());
+        assert!(
+            execute_workflow(
+                std::slice::from_ref(&source),
+                &flow,
+                &builtin_actions(),
+                &serde_json::Map::new(),
+            )
+            .is_err()
+        );
         assert_eq!(fs::read(&source).unwrap(), b"source");
         assert_eq!(
             fs::read(destination.join("song.mp3")).unwrap(),

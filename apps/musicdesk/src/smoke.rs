@@ -217,7 +217,10 @@ impl MusicDesk {
                         error_policy: workbench::ErrorPolicy::Stop,
                         permissions: vec![workbench::ActionPermission::FileRead],
                         implementation_hash: String::new(),
-                        code: "export async function run(ctx, item, input) { return {}; }".into(),
+                        code: String::new(),
+                        implementation: workbench::ActionImplementation::Rename {
+                            pattern: "{title}{param:suffix}.{ext}".into(),
+                        },
                     }];
                     self.workbench_action_selected_id = Some("smoke.rename".into());
                     let manifest = workbench::CustomAction {

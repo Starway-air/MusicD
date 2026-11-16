@@ -27,6 +27,7 @@ pub(crate) struct StepOutcome {
 }
 
 pub(crate) trait ActionExecutor: Send + Sync {
+    #[allow(dead_code)]
     fn id(&self) -> &'static str;
     fn execute(&self, context: &StepContext<'_>) -> Result<StepOutcome>;
 }
@@ -97,12 +98,14 @@ impl ActionExecutor for CopyFile {
     }
 }
 
+#[cfg(test)]
 fn registry() -> &'static [&'static dyn ActionExecutor] {
     static EXECUTORS: [&dyn ActionExecutor; 3] = [&RenameFile, &MoveFile, &CopyFile];
     &EXECUTORS
 }
 
 /// Finds the executor for an action id, if one is installed.
+#[cfg(test)]
 pub(crate) fn executor(id: &str) -> Option<&'static dyn ActionExecutor> {
     registry()
         .iter()
@@ -110,10 +113,22 @@ pub(crate) fn executor(id: &str) -> Option<&'static dyn ActionExecutor> {
         .find(|executor| executor.id() == id)
 }
 
-/// Runs one step, mapping an unknown action to a readable error.
-pub(crate) fn run(context: &StepContext<'_>) -> Result<StepOutcome> {
-    let Some(executor) = executor(&context.step.action_id) else {
-        bail!("动作尚未接入执行器：{}", context.step.action_id);
+/// Runs one step through the executor its declaration selects.
+///
+/// The action's stored implementation (not its id or any script text) decides
+/// which operation runs, so editing the definition changes execution.
+pub(crate) fn run(
+    context: &StepContext<'_>,
+    implementation: &crate::workbench::ActionImplementation,
+) -> Result<StepOutcome> {
+    use crate::workbench::ActionImplementation;
+    let executor: &dyn ActionExecutor = match implementation {
+        ActionImplementation::Rename { .. } => &RenameFile,
+        ActionImplementation::Move { .. } => &MoveFile,
+        ActionImplementation::Copy { .. } => &CopyFile,
+        ActionImplementation::Unsupported => {
+            bail!("动作没有可执行实现：{}", context.step.action_id)
+        }
     };
     executor.execute(context)
 }
@@ -158,7 +173,12 @@ mod tests {
             size_bytes: 0,
         };
         assert!(executor("musicdesk.shutdown").is_none());
-        let error = run(&context).unwrap_err().to_string();
+        let error = run(
+            &context,
+            &crate::workbench::ActionImplementation::Unsupported,
+        )
+        .unwrap_err()
+        .to_string();
         assert!(error.contains("musicdesk.shutdown"), "{error}");
     }
 }
