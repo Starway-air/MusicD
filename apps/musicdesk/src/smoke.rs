@@ -183,6 +183,25 @@ impl MusicDesk {
                     self.workbench_selected = Some(flow_id.clone());
                     self.workbench_prepare_run(&flow_id, window, cx);
                 }
+                if std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("workbench-editor")
+                    && let Some(flow) = self.workbench_state.workflows.first().cloned()
+                {
+                    let mut flow = flow;
+                    flow.runtime_inputs = vec![workbench::ActionInput {
+                        id: "suffix".into(),
+                        label: "文件名后缀".into(),
+                        kind: workbench::InputKind::Text,
+                        required: true,
+                        default_value: Some("-live".into()),
+                        placeholder: Some("例如 -live".into()),
+                        choices: Vec::new(),
+                    }];
+                    if let Some(slot) = self.workbench_state.workflows.first_mut() {
+                        slot.runtime_inputs = flow.runtime_inputs.clone();
+                    }
+                    self.workbench_load_flow_inputs(&flow, window, cx);
+                    self.workbench_selected = Some(flow.id.clone());
+                }
                 if std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("workbench-scroll") {
                     let template = self.workbench_state.workflows[0].clone();
                     self.workbench_state.workflows = (0..32)

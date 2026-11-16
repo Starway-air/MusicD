@@ -148,6 +148,7 @@ struct MusicDesk {
     workbench_action_name_input: Entity<InputState>,
     workbench_action_template_input: Entity<InputState>,
     workbench_action_input_rows: Vec<workbench::ActionInputEditor>,
+    workbench_flow_input_rows: Vec<workbench::ActionInputEditor>,
     workbench_name_input: Entity<InputState>,
     workbench_parallelism_input: Entity<InputState>,
     workbench_parameter_input: Entity<InputState>,
@@ -745,6 +746,7 @@ fn main() {
                                     .placeholder("例如 {artist} - {title}.{ext}")
                             }),
                             workbench_action_input_rows: Vec::new(),
+                            workbench_flow_input_rows: Vec::new(),
                             workbench_name_input: cx
                                 .new(|cx| InputState::new(window, cx).placeholder("流程名称")),
                             workbench_parallelism_input: cx

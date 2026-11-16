@@ -52,6 +52,25 @@ pub(crate) struct WorkbenchSetActionTarget {
 
 #[derive(Clone, PartialEq, serde::Deserialize, Action)]
 #[action(no_json)]
+pub(crate) struct WorkbenchSetFlowInputKind {
+    pub index: usize,
+    pub kind: InputKind,
+}
+
+#[derive(Clone, PartialEq, serde::Deserialize, Action)]
+#[action(no_json)]
+pub(crate) struct WorkbenchToggleFlowInputRequired {
+    pub index: usize,
+}
+
+#[derive(Clone, PartialEq, serde::Deserialize, Action)]
+#[action(no_json)]
+pub(crate) struct WorkbenchRemoveFlowInput {
+    pub index: usize,
+}
+
+#[derive(Clone, PartialEq, serde::Deserialize, Action)]
+#[action(no_json)]
 pub(crate) struct WorkbenchSetRunChoice {
     pub input_id: String,
     pub value: String,
@@ -736,6 +755,15 @@ impl crate::MusicDesk {
                                         this.workbench_parallelism_input.update(cx, |input, cx| {
                                             input.set_value(parallelism, window, cx)
                                         });
+                                        if let Some(flow) = this
+                                            .workbench_state
+                                            .workflows
+                                            .iter()
+                                            .find(|flow| flow.id == id)
+                                            .cloned()
+                                        {
+                                            this.workbench_load_flow_inputs(&flow, window, cx);
+                                        }
                                         this.workbench_name_input.update(cx, |input, cx| {
                                             input.set_value(name.clone(), window, cx)
                                         });
@@ -1419,6 +1447,143 @@ impl crate::MusicDesk {
             .map(|step| step_parameter_help(step, &self.workbench_state.custom_actions))
             .unwrap_or_else(|| "选择一个步骤以编辑参数".into());
 
+        let runtime_inputs_section = div()
+            .w_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(label(format!(
+                        "运行期输入 · {} 个",
+                        self.workbench_flow_input_rows.len()
+                    )))
+                    .child(div().flex_1())
+                    .child(
+                        ui::icon_button("workbench-flow-input-add", "plus", "添加运行期输入")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.workbench_add_flow_input(window, cx)
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .max_h(px(150.))
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .id("workbench-flow-inputs-scroll")
+                            .max_h(px(150.))
+                            .scrollable(ScrollbarAxis::Vertical)
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .children(self.workbench_flow_input_rows.iter().enumerate().map(
+                                |(index, input)| {
+                                    let kind = input.kind;
+                                    let kinds = [
+                                        InputKind::Text,
+                                        InputKind::Number,
+                                        InputKind::Boolean,
+                                        InputKind::Choice,
+                                    ];
+                                    div()
+                                        .w_full()
+                                        .p(px(6.))
+                                        .rounded(px(6.))
+                                        .border_1()
+                                        .border_color(crate::workspace::line())
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_1()
+                                                .child(TextInput::new(&input.id).flex_1().min_w_0())
+                                                .child(
+                                                    TextInput::new(&input.label).flex_1().min_w_0(),
+                                                )
+                                                .child(
+                                                    Button::new((
+                                                        "workbench-flow-input-kind",
+                                                        index,
+                                                    ))
+                                                    .label(input_kind_label(kind))
+                                                    .popup_menu(move |mut menu, _, _| {
+                                                        for candidate in kinds {
+                                                            menu = menu.menu_with_check(
+                                                                input_kind_label(candidate),
+                                                                candidate == kind,
+                                                                Box::new(
+                                                                    WorkbenchSetFlowInputKind {
+                                                                        index,
+                                                                        kind: candidate,
+                                                                    },
+                                                                ),
+                                                            );
+                                                        }
+                                                        menu
+                                                    }),
+                                                )
+                                                .child(
+                                                    gpui_component::checkbox::Checkbox::new((
+                                                        "workbench-flow-input-required",
+                                                        index,
+                                                    ))
+                                                    .checked(input.required)
+                                                    .label("必填")
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.workbench_toggle_flow_input_required(
+                                                            index, cx,
+                                                        );
+                                                    })),
+                                                )
+                                                .child(
+                                                    ui::icon_button(
+                                                        ("workbench-flow-input-remove", index),
+                                                        "trash-2",
+                                                        "移除运行期输入",
+                                                    )
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.workbench_remove_flow_input(index, cx);
+                                                    })),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_1()
+                                                .child(label("默认"))
+                                                .child(
+                                                    TextInput::new(&input.default_value)
+                                                        .flex_1()
+                                                        .min_w_0(),
+                                                )
+                                                .child(label("提示"))
+                                                .child(
+                                                    TextInput::new(&input.placeholder)
+                                                        .flex_1()
+                                                        .min_w_0(),
+                                                ),
+                                        )
+                                        .when(kind == InputKind::Choice, |d| {
+                                            d.child(TextInput::new(&input.choices).w_full())
+                                        })
+                                        .into_any_element()
+                                },
+                            )),
+                    ),
+            );
+
         let step_rows = steps.iter().cloned().enumerate().map(|(index, step)| {
             let step_id = step.id.clone();
             let click_step_id = step_id.clone();
@@ -1888,7 +2053,8 @@ impl crate::MusicDesk {
                                     .flex()
                                     .flex_col()
                                     .gap_3()
-                                    .child(selected_parameters),
+                                    .child(selected_parameters)
+                                    .child(runtime_inputs_section),
                             ),
                     )
                     .child(
@@ -1936,6 +2102,15 @@ impl crate::MusicDesk {
                                             this.show_toast("并行度应为 1 到 32", true, cx);
                                             return;
                                         };
+                                        let runtime_inputs =
+                                            this.workbench_flow_inputs_from_editor(cx);
+                                        let action_ids: HashSet<&str> = this
+                                            .workbench_state
+                                            .custom_actions
+                                            .iter()
+                                            .map(|action| action.id.as_str())
+                                            .chain(builtin_action_ids())
+                                            .collect();
                                         if let Some(flow) = this
                                             .workbench_state
                                             .workflows
@@ -1944,6 +2119,16 @@ impl crate::MusicDesk {
                                         {
                                             flow.name = name;
                                             flow.parallelism = parallelism;
+                                            flow.runtime_inputs = runtime_inputs;
+                                            if let Err(error) = validate_workflow(flow, &action_ids)
+                                            {
+                                                this.show_toast(
+                                                    &format!("流程定义无效：{error:#}"),
+                                                    true,
+                                                    cx,
+                                                );
+                                                return;
+                                            }
                                         }
                                         this.workbench_persist(cx);
                                         this.close_overlay(
@@ -2437,6 +2622,92 @@ impl crate::MusicDesk {
         }
     }
 
+    fn workbench_flow_inputs_from_editor(&self, cx: &App) -> Vec<ActionInput> {
+        self.workbench_flow_input_rows
+            .iter()
+            .map(|input| ActionInput {
+                id: input.id.read(cx).value().trim().to_string(),
+                label: input.label.read(cx).value().trim().to_string(),
+                kind: input.kind,
+                required: input.required,
+                default_value: nonempty_input(input.default_value.read(cx).value().as_ref()),
+                placeholder: nonempty_input(input.placeholder.read(cx).value().as_ref()),
+                choices: if input.kind == InputKind::Choice {
+                    input
+                        .choices
+                        .read(cx)
+                        .value()
+                        .split('|')
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                } else {
+                    Vec::new()
+                },
+            })
+            .collect()
+    }
+
+    fn workbench_add_flow_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let index = self.workbench_flow_input_rows.len() + 1;
+        let input = ActionInput {
+            id: format!("input_{index}"),
+            label: format!("输入 {index}"),
+            kind: InputKind::Text,
+            required: false,
+            default_value: None,
+            placeholder: Some("运行时填写".into()),
+            choices: Vec::new(),
+        };
+        self.workbench_flow_input_rows
+            .push(Self::action_input_editor(&input, window, cx));
+        cx.notify();
+    }
+
+    pub(crate) fn workbench_remove_flow_input(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.workbench_flow_input_rows.len() {
+            self.workbench_flow_input_rows.remove(index);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn workbench_set_flow_input_kind(
+        &mut self,
+        index: usize,
+        kind: InputKind,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(input) = self.workbench_flow_input_rows.get_mut(index) {
+            input.kind = kind;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn workbench_toggle_flow_input_required(
+        &mut self,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(input) = self.workbench_flow_input_rows.get_mut(index) {
+            input.required = !input.required;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn workbench_load_flow_inputs(
+        &mut self,
+        flow: &Workflow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.workbench_flow_input_rows = flow
+            .runtime_inputs
+            .iter()
+            .map(|input| Self::action_input_editor(input, window, cx))
+            .collect();
+    }
+
     fn workbench_export_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self
             .workbench_action_selected_id
@@ -2833,7 +3104,9 @@ impl crate::MusicDesk {
         self.workbench_selected = Some(flow.id.clone());
         self.workbench_selected_step = None;
         self.open_overlay(crate::overlays::Overlay::WorkflowEditor, cx);
+        let flow_for_inputs = flow.clone();
         self.workbench_state.workflows.push(flow);
+        self.workbench_load_flow_inputs(&flow_for_inputs, window, cx);
         self.workbench_name_input
             .update(cx, |input, cx| input.set_value("新建流程", window, cx));
         self.workbench_parallelism_input
