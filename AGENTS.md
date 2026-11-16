@@ -15,7 +15,7 @@
 | [docs/lyrics-and-sources.md](docs/lyrics-and-sources.md) | 标签字段、来源能力、歌词工作台和明确限制 |
 | [docs/ui-workflows.md](docs/ui-workflows.md) | 当前搜索、曲库、工作台和歌词界面行为 |
 | [docs/architecture.md](docs/architecture.md) 的“自动化工作台” | 当前工作台的数据流、文件执行边界和未接入能力 |
-| [docs/workbench-scripts.md](docs/workbench-scripts.md) | 已实现的流程/动作行为及生产自定义动作的完成条件 |
+| [docs/workbench-scripts.md](docs/workbench-scripts.md) | 已实现的流程/动作模型、脚本沙箱契约与执行边界 |
 | [README.md](README.md) | 面向使用者的功能与启动说明 |
 | [.github/workflows/windows.yml](.github/workflows/windows.yml) | 实际生效的 Windows CI、构建产物和标签发布流程 |
 

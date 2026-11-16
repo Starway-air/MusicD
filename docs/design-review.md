@@ -1,6 +1,6 @@
 # 设计复盘：我会推翻哪些实现
 
-最后核对：2026-11-15。基线提交 `b7cec3c`。本文只记录“现状问题 → 更好的结构 → 迁移代价”，不是已交付功能的说明；已实现部分见 [handoff.md](handoff.md)。
+最后核对：2026-11-16。基线提交 `6961bc2`。本文记录“问题 → 更好的结构 → 迁移代价”，并在各节标注落地情况；当前已交付能力与验证证据以 [handoff.md](handoff.md) 为准。
 
 判断标准只有四条：
 
@@ -9,9 +9,11 @@
 3. 大曲库、长列表、慢网络下是否仍然成立；
 4. 失败与取消是否有一处统一处理，而不是每个功能各写一遍。
 
+**落地概况（2026-11-16）**：第 2、3、4、5 节的问题已分别由 `OverlayStack`、`SourceSet`、`ui::list_viewport`、`TaskScope` 解决；第 6 节部分实现（区间撤销、行/词稳定 ID、文档权威编辑，视觉层未完全拆分）；第 7 节已完成 SQLite 索引、路径列表与页缓存；第 8 节已实现动作注册表、声明式动作与脚本宿主（批量宿主、进度/取消、运行历史界面未做）；第 9 节部分实现（整行拖动重排，无占位/边缘滚动/键盘排序）；第 10 节部分实现（布局探针、交互脚本与单测，无 CI 视觉基线）。第 1 节（巨型状态拆分）仍未开始。
+
 ## 1. 单一巨型状态：`MusicDesk`
 
-**现状**：`main.rs` 的 `MusicDesk` 定义了一百多个字段，涵盖搜索、下载队列、曲库、标签编辑、歌词工作台、工作台、插件、设置和十几个界面开关。所有页面方法都是 `&mut self`。
+**提出时的问题**：`main.rs` 的 `MusicDesk` 定义了一百多个字段，涵盖搜索、下载队列、曲库、标签编辑、歌词工作台、工作台、插件、设置和十几个界面开关。所有页面方法都是 `&mut self`。
 
 **为什么不好**：字段靠前缀（`workbench_*`、`lyric_*`）区分语义；同一份状态被多个页面共享，导致借用冲突只能靠复制字段解决；状态不变量（例如“编辑标签时不能同时打开歌词工作台”）没有类型约束；任何页面改动都可能影响其它页面。
 
@@ -37,7 +39,7 @@ prefs/{model,view}.rs
 
 ## 2. 浮层用布尔值 + 手写 Escape 顺序
 
-**现状**：`library_folders_dialog_open`、`match_picker_open`、`cover_viewer`、`lyric_calibration_open`、`workbench_editor_open`、`workbench_action_editor_open`，加上两个待确认导入的 `Option`；`layout.rs` 里的 Escape 处理是一串 if-else，z 序靠 `deferred(...).with_priority(n)` 的数字。
+**提出时的问题**：`library_folders_dialog_open`、`match_picker_open`、`cover_viewer`、`lyric_calibration_open`、`workbench_editor_open`、`workbench_action_editor_open`，加上两个待确认导入的 `Option`；`layout.rs` 里的 Escape 处理是一串 if-else，z 序靠 `deferred(...).with_priority(n)` 的数字。
 
 **为什么不好**：新增浮层时容易漏掉某一处关闭路径；无法表达“不可关闭”（例如匹配进行中）；无法统一 Tab 焦点陷阱；priority 数字没有唯一来源。
 
@@ -68,7 +70,7 @@ Escape / 点击遮罩 / 关闭按钮都只调用 `stack.pop_top()`；渲染按�
 
 ## 3. 来源与字段用“定长索引数组”建模
 
-**现状**：`lyric_sources: [bool; 11]`、`tag_sources: [bool; 11]`、`lyric_source_order: [usize; 11]`、`tag_source_order`、`match_fields: [bool; 22]`、下载来源 `[bool; 3]`。字段含义由常量索引决定，文档专门写了一条“旧索引保持兼容”。
+**提出时的问题**：`lyric_sources: [bool; 11]`、`tag_sources: [bool; 11]`、`lyric_source_order: [usize; 11]`、`tag_source_order`、`match_fields: [bool; 22]`、下载来源 `[bool; 3]`。字段含义由常量索引决定，文档专门写了一条“旧索引保持兼容”。
 
 **为什么不好**：加一个来源要同时改数组长度、反序列化、UI 列表和迁移；索引与语义分离，`[usize; 11]` 的顺序数组要自己维护唯一性（`deserialize_order` 就在做这件事）；插件来源已经用稳定 ID，内置来源却用索引，两套身份。
 
@@ -87,7 +89,7 @@ type Policies = BTreeMap<(SourceId, Capability), Policy>;
 
 ## 4. 每个列表页各写一套滚动装配
 
-**现状**：搜索、曲库、工作台文件、工作台流程、候选、TTML 树各自手写 `uniform_list` + `track_scroll` + `smooth_scroll::region` + `vertical_bar` + `layout_probe` + `FitList`，并且各自想办法约束行宽。
+**提出时的问题**：搜索、曲库、工作台文件、工作台流程、候选、TTML 树各自手写 `uniform_list` + `track_scroll` + `smooth_scroll::region` + `vertical_bar` + `layout_probe` + `FitList`，并且各自想办法约束行宽。
 
 **为什么不好**：本轮修的“长标题把下载面板挤出窗口”“窄窗口来源列被裁”就是这个模式的直接后果——行宽与视口没有单一来源；新增列表要复制 30 行装配代码。
 
@@ -109,7 +111,7 @@ pub fn virtual_list<T>(spec: ListSpec, rows: Vec<T>, row: impl Fn(&T) -> AnyElem
 
 ## 5. 异步任务没有作用域与统一取消
 
-**现状**：每个功能自己写 `generation` 计数与 `Arc<AtomicBool>` 取消；回传时手写“代次是否仍匹配”的判断；页面切换后没有统一清理。
+**提出时的问题**：每个功能自己写 `generation` 计数与 `Arc<AtomicBool>` 取消；回传时手写“代次是否仍匹配”的判断；页面切换后没有统一清理。
 
 **为什么不好**：同一段逻辑重复十几处，漏一处就是旧结果覆盖新状态；取消粒度和生命周期没有统一表达。
 
@@ -128,7 +130,7 @@ impl TaskScope {
 
 ## 6. 歌词文档模型与撤销
 
-**现状**：`Document::parse(text)` / `render(Output)` 以整串文本为中枢；撤销保存整串文本快照；TTML 通过原文区间补丁修改。
+**提出时的问题**：`Document::parse(text)` / `render(Output)` 以整串文本为中枢；撤销保存整串文本快照；TTML 通过原文区间补丁修改。
 
 **为什么不好**：大文档每次编辑都序列化一次；节点身份不稳定，所以 TTML 编辑器只能用字符串区间定位；撤销是内存快照，无法表达“合并/拆分句子”这类语义操作。
 
@@ -146,7 +148,7 @@ enum Op { SetTime{..}, SplitWord{..}, MergeWords{..}, SetText{..}, WrapGroup{..}
 
 ## 7. 曲库没有持久索引
 
-**现状**：启动扫描目录，`LibraryTrack` 全量常驻内存；标签读盘；封面按需解码但缓存只在内存。
+**提出时的现状**：启动扫描目录，`LibraryTrack` 全量常驻内存；标签读盘；封面按需解码但缓存只在内存。（现已改为路径列表 + 页缓存 + SQLite 索引，见本节末尾落地情况。）
 
 **为什么不好**：十万首级别启动慢、内存高；每次筛选都遍历全量；关掉应用后所有扫描结果丢失。
 
@@ -162,11 +164,13 @@ lyrics_docs(track_path, format, updated_at)
 
 **代价**：中大（新增依赖与迁移），但这是“批量曲库”产品定位的必经之路。
 
+**落地情况（2026-11-16）**：索引已升级到 schema v5，持久化排序列 + 覆盖索引，`query_path_list` 只取路径，列表改为 `library_paths` + 600 行页缓存；FTS 按 `tracks.rowid` 维护。10 万首合成基准：路径列表 80ms、首页 200 行 1.9ms。列表过滤仍用 `instr` 子串扫描，FTS 未用于列表。
+
 ## 8. 工作台动作执行器
 
-**现状**：6 个内置动作硬编码，只有重命名/复制/移动接入执行器；自定义动作只能跑 JSON 样例；没有取消、进度与运行历史。
+**现状（2026-11-16）**：已有 `workbench_actions.rs` 的 `ActionExecutor` 注册表（重命名/移动/复制），动作定义用声明式实现或 QuickJS 脚本决定调用哪个执行器；脚本在沙箱中返回 `rename/copy/move/skip` 指令，宿主负责路径校验、预览与落盘，每次运行写 `workbench-runs.jsonl`。仍未做：脚本批量宿主（当前每文件一个进程）、逐对象进度/取消、运行历史浏览界面、动作级权限声明。
 
-**为什么不好**：新增一个动作要改 `match`、定义元数据、写执行分支，三处分散；执行器与 UI 同层，无法单独测试；失败只回 `Result`，没有逐文件结果。
+**为什么不好（提出时）**：新增一个动作要改 `match`、定义元数据、写执行分支，三处分散；执行器与 UI 同层，无法单独测试；失败只回 `Result`，没有逐文件结果。
 
 **更好的结构**：动作注册表 + 执行器 trait + 运行记录。
 
@@ -183,7 +187,7 @@ trait ActionExecutor {
 
 ## 9. 拖拽交互
 
-**现状**：每行 `.on_drag` + 一个全局幽灵组件 + `drag_over` 改边框；没有占位、没有边缘自动滚动、没有键盘排序。
+**提出时的问题**：每行 `.on_drag` + 一个全局幽灵组件 + `drag_over` 改边框；没有占位、没有边缘自动滚动、没有键盘排序。
 
 **为什么不好**：落点只靠一行描边，长列表里不明确；拖到列表边缘不会滚动；只支持鼠标。
 
@@ -191,9 +195,11 @@ trait ActionExecutor {
 
 **代价**：小到中。可以先只加占位与自动滚动，键盘排序独立成小步。
 
+**落地情况（2026-11-16）**：流程行与步骤行已支持整行拖动重排（有单测），落点用强调描边；仍没有占位 gap、边缘自动滚动与键盘排序，也没有真实鼠标拖拽验收。
+
 ## 10. 验收方式
 
-**现状**：debug-only 布局探针 + PowerShell 脚本 + 手工截图。
+**提出时的问题**：debug-only 布局探针 + PowerShell 脚本 + 手工截图。
 
 **为什么不好**：探针只验证几何，不验证交互；截图靠人看，无法在 CI 上跑；状态层几乎没有测试。
 
@@ -204,6 +210,8 @@ trait ActionExecutor {
 3. 视觉层：CI 上离屏渲染固定场景与基线比对，人只在基线变更时审阅。
 
 **代价**：视觉层需要额外基建，优先做前两层。
+
+**落地情况（2026-11-16）**：布局探针 + `scripts/verify-ui-layout.ps1`（几何与部分交互断言）、`scripts/verify-ui-interaction.ps1`（真实 Escape/侧栏拖动）、`cargo test` 状态/单元测试均已有；已用真实鼠标验证“双击流程→编辑器”“运行→输入/预览→执行”和脚本动作 24 文件落盘。仍未做 CI 离屏基线与真实拖拽、多选/文件选择器的逐项点击验收。
 
 ## 目标模块地图（收敛后）
 

@@ -30,9 +30,9 @@ MusicD 是 Rust 2024 单一 Cargo workspace，应用位于 `apps/musicdesk`，�
 | `overlays.rs` | 模态浮层栈（文件夹弹窗/候选/封面/校准/流程编辑器/动作库）：唯一顺序来源，Escape 与遮罩点击都关栈顶，页面无关的浮层由根节点 `render_overlays` 统一绘制。 |
 | `task.rs` | 可取消任务作用域：代次票根 + 取消令牌，搜索与候选查询用它丢弃过期回传。 |
 | `sources.rs` | 来源身份与能力策略：`SourceSet<N>`（`Policy { enabled, priority }`），下载 3 项、标签/歌词各 11 项；旧数组由设置加载时一次性迁移。 |
-| `index.rs` | 曲库标签的 SQLite 缓存：键为路径 + (size, mtime)，指纹不符即回读文件，删库可重建。 |
+| `index.rs` | 曲库 SQLite 索引（schema v5）：路径 + (size, mtime) 指纹、元数据 JSON、持久化排序列（`title_key`/`name_lc`/`ext_lc`/`folder` 等）与覆盖索引；`query_path_list` 只返回有序路径，`page` 供首页缓存，FTS 按 `tracks.rowid` 维护。 |
 | `edit_journal.rs` | 歌词撤销/重做的区间操作日志（最小 diff），只在 UTF-8 字符边界替换。 |
-| `workbench_actions.rs` | 工作台步骤执行器注册表（重命名/移动/复制），预览与执行共用同一分发；未知动作报“执行器未接入”。 |
+| `workbench_actions.rs` | 内置步骤执行器注册表（重命名/移动/复制）；动作定义中的声明式实现或脚本决定调用哪个执行器。脚本在 QuickJS 沙箱中计算，返回指令后由宿主校验并落盘。 |
 | `domain.rs`, `provider.rs`, `search_order.rs`, `download.rs` | 搜索与下载领域模型、来源调用、排序、队列与文件下载。 |
 | `matching.rs`, `tag_sources.rs`, `extra_sources.rs`, `plugins/` | 标签/歌词/封面候选、内置来源、插件生命周期与 worker。 |
 | `workbench.rs` | 工作集、流程和动作定义、导入导出、预览编排、`workbench-runs.jsonl` 执行记录。 |
@@ -64,9 +64,9 @@ MusicD 是 Rust 2024 单一 Cargo workspace，应用位于 `apps/musicdesk`，�
 
 ### 自动化工作台
 
-工作台导入音频/歌词生成文件快照，不监听导入目录。流程是顺序步骤；当前生产执行器只支持模板重命名、复制和移动。执行前重建计划并检查路径、批内重复目标和已有目标；写入采用禁止覆盖的创建方式。不同流程只在动作 ID 与规范化输入文件都重叠时提示冲突。
+工作台导入音频/歌词生成文件快照，不监听导入目录。流程是顺序步骤；每条步骤的目标由动作定义（重命名模板/移动/复制）或脚本返回的指令决定。执行前重建计划并检查路径、批内重复目标、已有目标与并发冲突；写入采用禁止覆盖的创建方式。
 
-动作定义保存在 `actions.json`，流程保存在 `workbench.json`，加载时兼容旧流程内嵌动作。动作库可管理 schema 和动作包；自定义源码目前只支持隔离 JSON 样例运行，不进入生产流程。内置动作执行代码由 Rust 实现，不能在动作库里替换。后台触发、标签匹配动作、进度/取消和运行历史未实现。详见 [workbench-scripts.md](workbench-scripts.md)。
+动作定义保存在 `actions.json`，流程保存在 `workbench.json`，加载时兼容旧流程内嵌动作。自定义动作可以是声明式实现（模板）或 QuickJS 脚本；脚本在无文件/网络能力的沙箱中按文件运行，返回 `rename/copy/move/skip` 指令，路径校验、预览与落盘全部由宿主完成。内置动作的执行代码由 Rust 提供，动作库只能编辑名称、目标和参数元数据并恢复默认。目录监视、自动触发、逐文件进度/取消与运行历史界面未实现；每次执行写 `workbench-runs.jsonl`。详见 [workbench-scripts.md](workbench-scripts.md)。
 
 ## 配置与系统边界
 
@@ -83,7 +83,7 @@ GPUI 可滚动容器需先受外层 `flex_1 + min_h_0 + overflow_hidden` 约束�
 
 ## 当前未交付能力
 
-- 工作台导入目录监视、自动/定时触发、生产自定义脚本执行、动作级权限宿主、逐对象进度/取消和运行记录。
+- 工作台导入目录监视、自动/定时触发、动作级权限宿主、逐对象进度/取消与运行历史界面；脚本动作当前按文件各起一个宿主进程。
 - 完整 Rust 动态来源插件 SDK、所有内置来源迁移和任意协议表单适配。
 - macOS/Linux 整套构建和交互验收、安装器、发布签名与应用自动更新。
 
