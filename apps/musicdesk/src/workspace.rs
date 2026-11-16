@@ -263,7 +263,7 @@ impl MusicDesk {
                                 }),
                             ),
                     )
-                    .child(self.search_source_filter_button()),
+                    .child(self.search_source_filter_button(cx)),
             )
             .child(
                 div()
@@ -773,48 +773,70 @@ impl MusicDesk {
                     .menu_with_check("降序", descending, Box::new(LibraryOrdering { index: 8 }))
             })
     }
-    /// Dropdown that only hides sources in the result list; whether a source is
-    /// queried at all stays in settings.
-    fn search_source_filter_button(&self) -> impl IntoElement {
-        let options = crate::source_filter::download_options();
+    /// Inline checklist that only hides sources in the result list; whether a
+    /// source is queried at all stays in settings. Stays open while ticking.
+    fn search_source_filter_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let options = crate::source_filter::download_options(&self.settings);
         let filter = self.search_source_filter.clone();
         let visible = options
             .iter()
             .filter(|(key, _)| filter.visible(key))
             .count();
-        let label = if filter.any_hidden() {
-            format!("来源 {visible}/{}", options.len())
-        } else {
-            "来源".to_string()
-        };
-        let hidden = filter.any_hidden();
-        div().flex_none().w(px(170.)).child(
-            Button::new("search-source-filter")
-                .label(label)
-                .tooltip("勾选要在结果中显示的来源")
-                .popup_menu(move |mut menu, _, _| {
-                    menu = menu.menu_with_check(
-                        "全部来源",
-                        !hidden,
+        let label = format!("来源 {visible}/{}", options.len());
+        let open = self.search_source_menu_open;
+        let mut rows: Vec<AnyElement> = Vec::new();
+        rows.push(
+            ui::checkbox("search-filter-all", "全部来源", !filter.any_hidden())
+                .w(px(150.))
+                .on_click(cx.listener(|_, _, window, cx| {
+                    window.dispatch_action(
                         Box::new(crate::source_filter::ToggleSourceFilter {
                             scope: 0,
                             key: String::new(),
                         }),
+                        cx,
                     );
-                    menu = menu.separator();
-                    for (key, name) in options.iter() {
-                        menu = menu.menu_with_check(
-                            name.clone(),
-                            filter.visible(key),
-                            Box::new(crate::source_filter::ToggleSourceFilter {
-                                scope: 0,
-                                key: key.clone(),
-                            }),
-                        );
-                    }
-                    menu
-                }),
-        )
+                }))
+                .into_any_element(),
+        );
+        for (index, (key, name)) in options.iter().enumerate() {
+            let key = key.clone();
+            rows.push(
+                ui::checkbox(
+                    ("search-filter-source", index),
+                    name.clone(),
+                    filter.visible(&key),
+                )
+                .w(px(150.))
+                .on_click(cx.listener(move |_, _, window, cx| {
+                    window.dispatch_action(
+                        Box::new(crate::source_filter::ToggleSourceFilter {
+                            scope: 0,
+                            key: key.clone(),
+                        }),
+                        cx,
+                    );
+                }))
+                .into_any_element(),
+            );
+        }
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .children(ui::layout_probe("search-source-filter"))
+            .child(
+                ui::source_filter_trigger("search-source-filter-button", label, open).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.search_source_menu_open = !this.search_source_menu_open;
+                        cx.notify();
+                    }),
+                ),
+            )
+            .when(open, |d| {
+                d.child(div().w(px(330.)).child(ui::source_filter_panel(rows)))
+            })
     }
     pub(crate) fn open_library_editor(
         &mut self,

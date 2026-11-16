@@ -2,9 +2,7 @@
 use crate::workspace::{MatchScope, empty, label};
 use crate::*;
 use gpui::{prelude::*, *};
-use gpui_component::button::Button;
 use gpui_component::input::TextInput;
-use gpui_component::popup_menu::PopupMenuExt;
 use library::MetadataField;
 fn border() -> Rgba {
     theme_rgba(0x0000000e, 0xffffff12)
@@ -107,50 +105,78 @@ impl MusicDesk {
         self.find_candidates(cx);
         cx.notify();
     }
-    /// Checkbox dropdown limiting which sources the candidate list shows.
-    fn match_source_filter_button(&self) -> impl IntoElement {
-        let capability = match self.match_scope {
+    /// Capability string for the current picker mode.
+    fn match_capability_name(&self) -> &'static str {
+        match self.match_scope {
             MatchScope::Single(8) => "searchCovers",
             MatchScope::Single(3) => "getLyrics",
             _ => "searchSongs",
-        };
-        let options = crate::source_filter::tag_options(capability);
+        }
+    }
+    /// Inline checklist limiting which sources the candidate list shows.
+    fn match_source_filter_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let options =
+            crate::source_filter::tag_options(self.match_capability_name(), &self.settings);
         let filter = self.match_source_filter.clone();
         let visible = options
             .iter()
             .filter(|(key, _)| filter.visible(key))
             .count();
-        let label = if filter.any_hidden() {
+        let label = if filter.any_hidden() || options.len() < 11 {
             format!("来源 {visible}/{}", options.len())
         } else {
             "筛选来源".to_string()
         };
-        let hidden = filter.any_hidden();
-        Button::new("match-source-filter")
-            .label(label)
-            .tooltip("勾选要在候选中显示的来源")
-            .popup_menu(move |mut menu, _, _| {
-                menu = menu.menu_with_check(
-                    "全部来源",
-                    !hidden,
-                    Box::new(crate::source_filter::ToggleSourceFilter {
-                        scope: 1,
-                        key: String::new(),
-                    }),
-                );
-                menu = menu.separator();
-                for (key, name) in options.iter() {
-                    menu = menu.menu_with_check(
-                        name.clone(),
-                        filter.visible(key),
+        let open = self.match_source_menu_open;
+        ui::source_filter_trigger("match-source-filter", label, open).on_click(cx.listener(
+            |this, _, _, cx| {
+                this.match_source_menu_open = !this.match_source_menu_open;
+                cx.notify();
+            },
+        ))
+    }
+
+    fn match_source_filter_panel(&self, cx: &mut Context<Self>) -> Div {
+        let options =
+            crate::source_filter::tag_options(self.match_capability_name(), &self.settings);
+        let filter = self.match_source_filter.clone();
+        let mut rows: Vec<AnyElement> = Vec::new();
+        rows.push(
+            ui::checkbox("match-filter-all", "全部来源", !filter.any_hidden())
+                .w(px(150.))
+                .on_click(cx.listener(|_, _, window, cx| {
+                    window.dispatch_action(
+                        Box::new(crate::source_filter::ToggleSourceFilter {
+                            scope: 1,
+                            key: String::new(),
+                        }),
+                        cx,
+                    );
+                }))
+                .into_any_element(),
+        );
+        for (index, (key, name)) in options.iter().enumerate() {
+            let key = key.clone();
+            rows.push(
+                ui::checkbox(
+                    ("match-filter-source", index),
+                    name.clone(),
+                    filter.visible(&key),
+                )
+                .w(px(150.))
+                .on_click(cx.listener(move |_, _, window, cx| {
+                    window.dispatch_action(
                         Box::new(crate::source_filter::ToggleSourceFilter {
                             scope: 1,
                             key: key.clone(),
                         }),
+                        cx,
                     );
-                }
-                menu
-            })
+                }))
+                .into_any_element(),
+            );
+        }
+        ui::source_filter_panel(rows)
     }
     pub(crate) fn render_match_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
         ui::modal_scrim("match-dialog-overlay").child(ui::dialog_entrance(
@@ -175,7 +201,8 @@ impl MusicDesk {
                             .flex()
                             .items_center()
                             .gap(px(6.))
-                            .child(self.match_source_filter_button())
+                            .children(ui::layout_probe("match-source-filter"))
+                            .child(self.match_source_filter_button(cx))
                             .child(
                                 ui::icon_button("close-match-dialog", "x", "关闭候选窗口")
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -190,6 +217,14 @@ impl MusicDesk {
                             .into_any_element(),
                     ),
                 ))
+                .when(self.match_source_menu_open, |d| {
+                    d.child(
+                        div()
+                            .px(px(20.))
+                            .pb(px(10.))
+                            .child(self.match_source_filter_panel(cx)),
+                    )
+                })
                 .child(self.candidate_list(cx).flex_1())
                 .child(ui::dialog_footer(
                     Some(if self.matching_busy {

@@ -39,6 +39,16 @@ impl SourceFilter {
     pub(crate) fn any_hidden(&self) -> bool {
         !self.hidden.is_empty()
     }
+
+    /// True when every offered key is currently visible.
+    pub(crate) fn all_visible<'a>(&self, keys: impl Iterator<Item = &'a str>) -> bool {
+        keys.into_iter().all(|key| !self.hidden.contains(key))
+    }
+
+    /// Hides every offered key (the "uncheck all" half of the select-all item).
+    pub(crate) fn hide_all(&mut self, keys: impl IntoIterator<Item = String>) {
+        self.hidden = keys.into_iter().collect();
+    }
 }
 
 fn plugin_options(capability: &str) -> Vec<(String, String)> {
@@ -51,8 +61,11 @@ fn plugin_options(capability: &str) -> Vec<(String, String)> {
 }
 
 /// Sources that can return downloaded songs: built-ins plus musicUrl plugins.
-pub(crate) fn download_options() -> Vec<(String, String)> {
+/// Only sources enabled in settings are offered, so the filter mirrors what can
+/// actually be queried.
+pub(crate) fn download_options(settings: &crate::settings::AppSettings) -> Vec<(String, String)> {
     let mut options: Vec<(String, String)> = (0..crate::sources::DOWNLOAD_SOURCE_COUNT)
+        .filter(|index| settings.download_sources.enabled(*index))
         .map(|index| {
             (
                 plugins::builtin_key(index),
@@ -64,9 +77,20 @@ pub(crate) fn download_options() -> Vec<(String, String)> {
     options
 }
 
-/// Sources that can return tag/lyric/cover candidates.
-pub(crate) fn tag_options(capability: &str) -> Vec<(String, String)> {
+/// Sources that can return tag/lyric/cover candidates, limited to the ones the
+/// current settings have enabled for that capability.
+pub(crate) fn tag_options(
+    capability: &str,
+    settings: &crate::settings::AppSettings,
+) -> Vec<(String, String)> {
+    const COVER_SOURCES: [usize; 8] = [0, 1, 2, 4, 5, 6, 7, 8];
+    let enabled = |index: usize| match capability {
+        "getLyrics" => settings.lyric_sources.enabled(index),
+        "searchCovers" => settings.tag_sources.enabled(index) && COVER_SOURCES.contains(&index),
+        _ => settings.tag_sources.enabled(index),
+    };
     let mut options: Vec<(String, String)> = (0..crate::tag_sources::SOURCES.len())
+        .filter(|index| enabled(*index))
         .map(|index| {
             (
                 plugins::builtin_key(index),
@@ -77,7 +101,6 @@ pub(crate) fn tag_options(capability: &str) -> Vec<(String, String)> {
     options.extend(plugin_options(capability));
     options
 }
-
 /// Stable key used to match a song against the option list.
 pub(crate) fn song_key(song: &crate::domain::Song) -> String {
     if plugins::is_plugin(song) {

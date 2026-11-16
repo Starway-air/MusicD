@@ -662,6 +662,66 @@ pub fn list_viewport(
         .child(motion.region(crate::smooth_scroll::Target::Uniform(handle.clone())))
         .child(crate::smooth_scroll::vertical_bar(bar, handle))
 }
+
+/// Compact trigger for the inline source checklists.
+pub fn source_filter_trigger(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    open: bool,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .w(px(164.))
+        .h(px(30.))
+        .px(px(10.))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .rounded(px(metrics::RADIUS_CONTROL))
+        .border_1()
+        .border_color(if open {
+            tokens::accent_line()
+        } else {
+            tokens::border()
+        })
+        .bg(if open {
+            tokens::accent_soft()
+        } else {
+            tokens::raised()
+        })
+        .hover(|style| style.bg(tokens::subtle()))
+        .cursor_pointer()
+        .child(icon("sliders-horizontal", 14., tokens::text_secondary()))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(12.))
+                .font_weight(FontWeight::MEDIUM)
+                .child(label.into()),
+        )
+        .child(icon(
+            if open { "arrow-up" } else { "arrow-down" },
+            13.,
+            tokens::text_tertiary(),
+        ))
+}
+
+/// Card wrapping a source checklist; the caller owns the open state so clicks
+/// inside the list never close it.
+pub fn source_filter_panel(rows: Vec<AnyElement>) -> Div {
+    div()
+        .w_full()
+        .rounded(px(metrics::RADIUS_CARD))
+        .border_1()
+        .border_color(tokens::border_soft())
+        .bg(tokens::raised())
+        .shadow_sm()
+        .p(px(10.))
+        .child(div().flex().flex_wrap().gap(px(4.)).children(rows))
+}
 /// Empty-state block: restrained glyph in a soft disc, one line, one hint.
 pub fn empty_state(glyph: &'static str, title: &'static str, desc: &'static str) -> Div {
     div()

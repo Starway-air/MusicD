@@ -49,14 +49,19 @@ pub fn ordered_indices(
 ) -> Vec<usize> {
     let enabled = sources.enabled_array();
     let order = normalized_order(sources.order());
-    let unified = crate::plugins::source_order("musicUrl", &order);
+    // Built-in order comes straight from the user's settings; only plugin songs
+    // consult the catalog, which other tests may mutate.
     let rank = |song: &Song| {
-        let key = if crate::plugins::is_plugin(song) {
-            crate::plugins::song_source_key(song)
+        if crate::plugins::is_plugin(song) {
+            let unified = crate::plugins::source_order("musicUrl", &order);
+            let key = crate::plugins::song_source_key(song);
+            unified.iter().position(|k| k == &key).unwrap_or(usize::MAX)
         } else {
-            crate::plugins::builtin_key(source_index(song.platform))
-        };
-        unified.iter().position(|k| k == &key).unwrap_or(usize::MAX)
+            order
+                .iter()
+                .position(|index| *index == source_index(song.platform))
+                .unwrap_or(usize::MAX)
+        }
     };
     let mut rows: Vec<_> = songs
         .iter()

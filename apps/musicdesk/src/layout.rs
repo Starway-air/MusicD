@@ -99,16 +99,46 @@ impl Render for MusicDesk {
             .on_action(cx.listener(
                 |this, event: &crate::source_filter::ToggleSourceFilter, _, cx| {
                     if event.scope == 0 {
+                        let keys: Vec<String> =
+                            crate::source_filter::download_options(&this.settings)
+                                .into_iter()
+                                .map(|(key, _)| key)
+                                .collect();
                         if event.key.is_empty() {
-                            this.search_source_filter.reset();
+                            if this
+                                .search_source_filter
+                                .all_visible(keys.iter().map(String::as_str))
+                            {
+                                this.search_source_filter.hide_all(keys);
+                            } else {
+                                this.search_source_filter.reset();
+                            }
                         } else {
                             this.search_source_filter.toggle(&event.key);
                         }
-                    } else if event.key.is_empty() {
-                        this.match_source_filter.reset();
-                        this.refresh_visible_candidates();
                     } else {
-                        this.match_source_filter.toggle(&event.key);
+                        let capability = match this.match_scope {
+                            crate::workspace::MatchScope::Single(8) => "searchCovers",
+                            crate::workspace::MatchScope::Single(3) => "getLyrics",
+                            _ => "searchSongs",
+                        };
+                        let keys: Vec<String> =
+                            crate::source_filter::tag_options(capability, &this.settings)
+                                .into_iter()
+                                .map(|(key, _)| key)
+                                .collect();
+                        if event.key.is_empty() {
+                            if this
+                                .match_source_filter
+                                .all_visible(keys.iter().map(String::as_str))
+                            {
+                                this.match_source_filter.hide_all(keys);
+                            } else {
+                                this.match_source_filter.reset();
+                            }
+                        } else {
+                            this.match_source_filter.toggle(&event.key);
+                        }
                         this.refresh_visible_candidates();
                     }
                     cx.notify();

@@ -167,6 +167,8 @@ struct MusicDesk {
     search_scope: task::TaskScope,
     search_source_filter: source_filter::SourceFilter,
     match_source_filter: source_filter::SourceFilter,
+    search_source_menu_open: bool,
+    match_source_menu_open: bool,
     search_query: String,
     selection_anchor: Option<std::path::PathBuf>,
 
@@ -792,6 +794,8 @@ fn main() {
                             search_scope: task::TaskScope::default(),
                             search_source_filter: source_filter::SourceFilter::default(),
                             match_source_filter: source_filter::SourceFilter::default(),
+                            search_source_menu_open: false,
+                            match_source_menu_open: false,
                             search_query: String::new(),
                             selection_anchor: None,
                             cover_zoom: 1.,
