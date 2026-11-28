@@ -1,5 +1,10 @@
 // MusicDesk compatibility host; implemented from the public LX/Lyrico protocols.
-const host=(op,...args)=>{const r=JSON.parse(__host(JSON.stringify({op,args})));if(r.error)throw Error(r.error);return r.value};
+(() => {
+const hostBridge = globalThis.__host;
+const host=(op,...args)=>{const r=JSON.parse(hostBridge(JSON.stringify({op,args})));if(r.error)throw Error(r.error);return r.value};
+const { __kind: kind, __method: method, __arg: argument, __info: info, __strings: strings } = globalThis;
+const config = argument?.config ?? {};
+info.config = config;
 const console=new Proxy({},{get:()=>()=>{}});
 const window=globalThis; window.addEventListener=()=>{};
 class TextEncoder {encode(t){return new Uint8Array(host('encode',String(t)))}}
@@ -18,13 +23,39 @@ class URLSearchParams {
  set(k,v){this.delete(k);this.p.push([k,String(v)])} append(k,v){this.p.push([k,String(v)])} get(k){return this.p.find(p=>p[0]===k)?.[1]??null} delete(k){this.p=this.p.filter(p=>p[0]!==k)} has(k){return this.p.some(p=>p[0]===k)} toString(){return this.p.map(([k,v])=>encodeURIComponent(k)+'='+encodeURIComponent(v)).join('&')} entries(){return this.p[Symbol.iterator]()} [Symbol.iterator](){return this.entries()}
 }
 class URL {constructor(v,base){let p=host('url',String(v),base||null);Object.assign(this,p);this.searchParams=new URLSearchParams(p.search)} toString(){return this.origin+this.pathname+(this.searchParams.toString()?'?'+this.searchParams.toString():'')+this.hash}}
-let timerId=0;const timers=new Map();function setTimeout(fn,ms,...args){let id=++timerId;timers.set(id,()=>fn(...args));return id}function clearTimeout(id){timers.delete(id)}
+let timerId = 0;
+let timerClock = 0;
+const timers = new Map();
+function scheduleTimer(callback, delay, repeat, args) {
+ const id = ++timerId;
+ const duration = Math.max(1, Math.min(Number(delay) || 0, 2147483647));
+ if (typeof callback === 'function' && timers.size < 512) {
+  timers.set(id, { due: timerClock + duration, duration, repeat, callback, args });
+ }
+ return id;
+}
+function setTimeout(callback, delay, ...args) { return scheduleTimer(callback, delay, false, args); }
+function setInterval(callback, delay, ...args) { return scheduleTimer(callback, delay, true, args); }
+function clearTimeout(id) { timers.delete(id); }
+function runTimer() {
+ let next;
+ for (const entry of timers) {
+  if (!next || entry[1].due < next[1].due) next = entry;
+ }
+ if (!next) return false;
+ const [id, timer] = next;
+ timerClock = timer.due;
+ if (timer.repeat) timer.due += timer.duration;
+ else timers.delete(id);
+ timer.callback(...timer.args);
+ return true;
+}
 const cache=new Map();const noop=()=>'';
 const response=(method,url,body,options,binary=false)=>host('http',method,String(url),body,options||{},binary);
 const Platform={
  app:{getInfo:()=>({name:'MusicDesk',versionName:'0.1',packageName:'MusicDesk',versionCode:1}),getUserAgent:()=> 'MusicDesk/0.1'},
  runtime:{getInfo:()=>({pluginApiVersion:5,hostApiVersion:4,engine:'QuickJS',supportedHostApis:[]})},
- i18n:{t:(key,...args)=>{let s=(__strings||{})[key]||key;args.forEach((v,i)=>{s=s.replaceAll('{'+i+'}',String(v)).replace('%s',String(v))});return s}},
+ i18n:{t:(key,...args)=>{let s=(strings||{})[key]||key;args.forEach((v,i)=>{s=s.replaceAll('{'+i+'}',String(v)).replace('%s',String(v))});return s}},
  cache:{get:k=>{let r=cache.get(k);return r&&(!r.end||r.end>Date.now())?r.value:''},set:(k,v,ttl)=>{cache.set(k,{value:String(v??''),end:ttl>0?Date.now()+ttl:0});return ''},remove:k=>{cache.delete(k);return ''},clear:()=>cache.clear()},
  log:{debug:noop,warn:noop,error:noop},
  crypto:{md5:t=>host('md5',String(t)),aesEcbPkcs5EncryptBase64:(t,k)=>host('aes',t,k,'encrypt','base64'),aesEcbPkcs5EncryptHex:(t,k)=>host('aes',t,k,'encrypt','hex').toUpperCase(),aesEcbPkcs5DecryptBase64ToText:(t,k)=>host('aes',t,k,'decrypt','base64')},
@@ -36,25 +67,66 @@ const Platform={
 };
 const app=Platform.app,runtime=Platform.runtime;
 let __lxReady=null,__lxHandler=null;
-const lx={EVENT_NAMES:{request:'request',inited:'inited',updateAlert:'updateAlert'},env:'desktop',version:'2.0.0',currentScriptInfo:__info,
+function lxRequest(url, options, callback) {
+ if (typeof options === 'function') { callback = options; options = {}; }
+ options ||= {};
+ let cancelled = false;
+ Promise.resolve().then(() => {
+  if (cancelled) return;
+  let result;
+  try {
+   const headers = Object.fromEntries(Object.entries(options.headers || {}).map(([key, value]) => [key.toLowerCase(), value]));
+   let body = options.body ?? null;
+   if (options.form) {
+    body = new URLSearchParams(options.form).toString();
+    headers['content-type'] ||= 'application/x-www-form-urlencoded';
+   } else if (body instanceof Uint8Array) {
+    body = Array.from(body);
+   } else if (body && typeof body === 'object') {
+    body = JSON.stringify(body);
+    headers['content-type'] ||= 'application/json';
+   }
+   const reply = response(String(options.method || 'GET').toUpperCase(), url, body, { ...options, headers });
+   let parsed = reply.body;
+   if ((options.responseType || options.encoding) === 'arraybuffer') {
+    parsed = Buffer.from(reply.bodyBase64, 'base64');
+   } else {
+    try { parsed = JSON.parse(parsed); } catch {}
+   }
+   result = { statusCode: reply.statusCode, statusMessage: reply.statusMessage, headers: reply.headers,
+    body: parsed, raw: Buffer.from(reply.bodyBase64, 'base64') };
+  } catch (error) { callback(error, null, null); return; }
+  callback(null, result, result.body);
+ });
+ return () => { cancelled = true; };
+}
+const lx={EVENT_NAMES:{request:'request',inited:'inited',updateAlert:'updateAlert'},env:'desktop',version:'2.0.0',currentScriptInfo:info,
  on:(event,fn)=>{if(event==='request')__lxHandler=fn;return Promise.resolve()},
  send:(event,data)=>{if(event==='inited')__lxReady=data;return Promise.resolve()},
- request:(url,options,callback)=>{let cancelled=false;Promise.resolve().then(()=>{if(cancelled)return;try{const r=response((options?.method||'GET').toUpperCase(),url,options?.body??(options?.form?new URLSearchParams(options.form).toString():null),{...options,contentType:options?.form?'application/x-www-form-urlencoded':options?.headers?.['Content-Type']});let body=r.body;try{body=JSON.parse(body)}catch{}callback(null,{statusCode:r.statusCode,statusMessage:'',headers:r.headers,body,raw:Buffer.from(r.body)},body)}catch(e){callback(e,null,null)}});return ()=>{cancelled=true}},
- utils:{buffer:{from:(...a)=>Buffer.from(...a),bufToString:(b,f)=>Buffer.from(b).toString(f)},crypto:{md5:t=>host('md5',typeof t==='string'?t:Array.from(t)),randomBytes:n=>Buffer.from(host('random',n)),aesEncrypt:(b,mode,key,iv)=>Buffer.from(host('lxAES',Array.from(b),mode,Array.from(key),Array.from(iv||[]))),rsaEncrypt:(b,key)=>Buffer.from(host('rsa',Array.from(b),key))},zlib:{inflate:async b=>Buffer.from(host('zlib','inflate',Array.from(b))),deflate:async b=>Buffer.from(host('zlib','deflate',Array.from(b)))}}
+ request: lxRequest,
+ utils:{buffer:{from:(...a)=>Buffer.from(...a),bufToString:(b,f)=>Buffer.from(b).toString(f)},crypto:{md5:t=>host('md5',typeof t==='string'?t:Array.from(t)),randomBytes:n=>Buffer.from(host('random',n)),aesEncrypt:(b,mode,key,iv)=>Buffer.from(host('lxAES',Array.from(b),mode,Array.from(key),Array.from(iv||[]),true)),aesDecrypt:(b,mode,key,iv)=>Buffer.from(host('lxAES',Array.from(b),mode,Array.from(key),Array.from(iv||[]),false)),rsaEncrypt:(b,key)=>Buffer.from(host('rsa',Array.from(b),key))},zlib:{inflate:async b=>Buffer.from(host('zlib','inflate',Array.from(b))),deflate:async b=>Buffer.from(host('zlib','deflate',Array.from(b)))}}
 };
-Object.assign(globalThis,{lx,Platform,app,runtime,console,Buffer,TextEncoder,TextDecoder,URL,URLSearchParams,setTimeout,clearTimeout,btoa,atob,window});
-async function __run(){
+const process = Object.freeze({ env: Object.freeze({}), platform: 'win32', versions: Object.freeze({}) });
+Object.assign(globalThis,{lx,Platform,app,runtime,console,Buffer,TextEncoder,TextDecoder,URL,URLSearchParams,setTimeout,clearTimeout,setInterval,clearInterval:clearTimeout,btoa,atob,window,global:globalThis,self:globalThis,process,__config:config});
+let started = false;
+async function run() {
  try {
-  // Drain finite initialization timers; scripts have no persistent background event loop.
-  await Promise.resolve();
   let value;
-  if(__kind==='Lx'){
-   for(let i=0;!__lxReady&&i<512;i++){if(timers.size){let [id,fn]=timers.entries().next().value;timers.delete(id);fn()}await Promise.resolve()}
+  if(kind==='Lx'){
    if(!__lxReady||__lxReady.status===false)throw Error('LX initialization failed');
-   if(__method==='inspect')value=__lxReady;
-   else {if(!__lxHandler)throw Error('LX handler missing');value=await __lxHandler({source:__arg.source,action:__arg.action||'musicUrl',info:__arg.info})}
-  }else if(__method==='inspect')value={ok:true};
-  else {let fn=globalThis[__method];if(typeof fn!=='function')throw Error('Unsupported capability');value=await fn(__arg)}
+   if(method==='inspect')value=__lxReady;
+   else {if(!__lxHandler)throw Error('LX handler missing');value=await __lxHandler({source:argument.source,action:argument.action||method,info:argument.info})}
+  }else if(method==='inspect')value={ok:true};
+  else {let fn=globalThis[method];if(typeof fn!=='function')throw Error('Unsupported capability');value=await fn(argument)}
   __result=JSON.stringify({value:value??null});
  }catch(e){__result=JSON.stringify({error:String(e?.message||e)})}
 }
+Object.defineProperty(globalThis, '__run', { value: () => {
+ if (!started && (kind !== 'Lx' || __lxReady)) {
+  started = true;
+  run();
+  return true;
+ }
+ return runTimer();
+} });
+})();

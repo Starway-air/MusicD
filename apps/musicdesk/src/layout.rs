@@ -26,15 +26,38 @@ impl Render for MusicDesk {
         self.workspace_width = width - sidebar_width;
         self.workspace_height = f32::from(window.bounds().size.height) - ui::HEADER_H;
         self.compact_layout = self.workspace_width < 760.;
-        let main = match self.page {
+        self.anim.sync(
+            self.page as u8,
+            self.workbench_page as u8,
+            (self.editor_open, self.lyric_editor_open),
+            self.lyric_mode as u8,
+            self.settings_page as u8,
+            self.workbench_action_tab.map(|t| t as u8),
+            (
+                self.settings.library_grid,
+                self.settings.library_group_by_folder,
+            ),
+            self.search_source_menu_open,
+            self.match_source_menu_open,
+            self.library_menu.is_some(),
+            self.workbench_ui.action_context_menu.is_some(),
+        );
+        let has_search_plugin = crate::plugins::has_music_search_plugin();
+        let active_page = match self.page {
+            Page::Search if !has_search_plugin => Page::Library,
+            Page::Queue if !has_search_plugin && self.downloads.is_empty() => Page::Library,
+            other => other,
+        };
+        let main = match active_page {
             Page::Search => self
                 .render_search(cx, muted, ink, accent)
                 .into_any_element(),
             Page::Queue => self.render_queue(cx).into_any_element(),
             Page::Library => self.render_library(cx, muted, ink).into_any_element(),
-            Page::Workbench => self.render_workbench(cx).into_any_element(),
+            Page::Workbench => self.render_workbench_page(window, cx),
             Page::Settings => self.render_preferences(cx).into_any_element(),
         };
+        let main = ui::fade_box("main-page-transition", self.anim.page_seq, main);
         div()
             .id("workspace")
             .track_focus(&self.focus_handle)
@@ -45,11 +68,16 @@ impl Render for MusicDesk {
             .font_family("Segoe UI")
             .text_color(ink)
             .text_size(px(13.))
-            // Paint the glass tint once. The sidebar itself has no extra background.
+            // Paint the glass tint once. The sidebar itself has no extra background so DWM
+            // acrylic blur shines cleanly through a single composited gradient layer.
             .bg(if self.settings.glass_sidebar {
-                theme_rgba(0xf6f7f9fa, 0x202226d8)
+                gpui::linear_gradient(
+                    180.,
+                    gpui::linear_color_stop(theme_rgba(0xf4f7fb94, 0x20232a94), 0.),
+                    gpui::linear_color_stop(theme_rgba(0xe8edf586, 0x16181e86), 1.),
+                )
             } else {
-                theme_rgba(0xedeef0ff, 0x252629ff)
+                gpui::solid_background(theme_rgba(0xedeef0ff, 0x252629ff))
             })
             .on_key_up(cx.listener(|this, event: &KeyUpEvent, window, cx| {
                 if this.lyric_editor_open
@@ -70,6 +98,15 @@ impl Render for MusicDesk {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
+                    this.library_drag_origin = None;
+                    this.library_drag_active = false;
+                    if this.audition_scrub_dragging {
+                        this.commit_audition_scrub(cx);
+                    }
+                    if this.audition_volume_dragging {
+                        this.audition_volume_dragging = false;
+                        cx.notify();
+                    }
                     this.lyric_timeline_release(window, cx);
                     if this.overlay_open(crate::overlays::Overlay::Calibration) {
                         this.lyric_calibration.release();
@@ -78,7 +115,18 @@ impl Render for MusicDesk {
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, _, window, cx| this.lyric_timeline_release(window, cx)),
+                cx.listener(|this, _, window, cx| {
+                    this.library_drag_origin = None;
+                    this.library_drag_active = false;
+                    if this.audition_scrub_dragging {
+                        this.commit_audition_scrub(cx);
+                    }
+                    if this.audition_volume_dragging {
+                        this.audition_volume_dragging = false;
+                        cx.notify();
+                    }
+                    this.lyric_timeline_release(window, cx);
+                }),
             )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.lyric_key(event, window, cx);
@@ -145,13 +193,51 @@ impl Render for MusicDesk {
                 },
             ))
             .on_action(cx.listener(
+                |this, event: &crate::workbench::WorkbenchCreateTemplateFlow, window, cx| {
+                    this.workbench_create_template_flow(event.template_index, window, cx)
+                },
+            ))
+            .on_action(cx.listener(
                 |this, event: &crate::workbench::WorkbenchAddAction, window, cx| {
-                    this.workbench_add_selected_action(event.index, event.insert_at, window, cx)
+                    this.workbench_add_selected_action(event, window, cx)
+                },
+            ))
+            .on_action(cx.listener(
+                |this, event: &crate::workbench::WorkbenchSetActionInputKind, window, cx| {
+                    this.workbench_set_action_input_kind(event.index, event.kind, window, cx);
+                },
+            ))
+            .on_action(cx.listener(
+                |this, event: &crate::workbench::WorkbenchBindEdge, window, cx| {
+                    this.workbench_connect_edge(
+                        &event.flow_id,
+                        &event.from_step_id,
+                        &event.from_output,
+                        &event.to_step_id,
+                        &event.to_input,
+                        window,
+                        cx,
+                    );
+                },
+            ))
+            .on_action(cx.listener(
+                |this, event: &crate::workbench::WorkbenchSetActionOutputKind, window, cx| {
+                    this.workbench_set_action_output_kind(event.index, event.kind, window, cx);
                 },
             ))
             .on_action(cx.listener(
                 |this, event: &crate::workbench::WorkbenchSetFlowInputKind, _, cx| {
                     this.workbench_set_flow_input_kind(event.index, event.kind, cx);
+                },
+            ))
+            .on_action(cx.listener(
+                |this, event: &crate::workbench::input_defaults::SetInputDefault, window, cx| {
+                    this.workbench_set_input_default(event, window, cx);
+                },
+            ))
+            .on_action(cx.listener(
+                |this, event: &crate::workbench::WorkbenchSetFilePolicy, _, cx| {
+                    this.workbench_set_file_policy(event, cx);
                 },
             ))
             .on_action(cx.listener(
@@ -167,11 +253,6 @@ impl Render for MusicDesk {
             .on_action(cx.listener(
                 |this, event: &crate::workbench::WorkbenchSetActionKind, window, cx| {
                     this.workbench_set_action_kind(event.kind, window, cx);
-                },
-            ))
-            .on_action(cx.listener(
-                |this, event: &crate::workbench::WorkbenchSetActionInputKind, _, cx| {
-                    this.workbench_set_action_input_kind(event.index, event.kind, cx)
                 },
             ))
             .on_action(cx.listener(
@@ -195,6 +276,14 @@ impl Render for MusicDesk {
             .on_action(cx.listener(
                 |this, event: &crate::workbench::WorkbenchSetChoice, window, cx| {
                     this.workbench_set_choice(&event.input_id, &event.value, window, cx)
+                },
+            ))
+            .on_action(cx.listener(
+                |this,
+                 event: &crate::workbench::flow_editor::WorkbenchInsertTemplateVariable,
+                 window,
+                 cx| {
+                    this.workbench_insert_template_variable(event, window, cx);
                 },
             ))
             .on_action(
@@ -224,16 +313,26 @@ impl Render for MusicDesk {
                     .flex()
                     .flex_col()
                     .bg(ui::tokens::canvas())
+                    .when(
+                        self.settings.glass_sidebar && self.settings.sidebar_open,
+                        |d| {
+                            d.border_l_1()
+                                .border_color(theme_rgba(0x00000018, 0xffffff1a))
+                        },
+                    )
                     .child(self.page_header(cx))
                     .child(
                         div()
                             .flex_1()
                             .min_h_0()
+                            .min_w_0()
                             .w_full()
+                            .overflow_hidden()
                             .flex()
                             .flex_col()
                             .child(main),
-                    ),
+                    )
+                    .children(self.render_audition_bar(cx)),
             )
             .children(ui::layout_probe("window"))
             // Same top edge as the page and sidebar, without an additional title bar.
@@ -244,7 +343,15 @@ impl Render for MusicDesk {
             .when(self.sidebar_drag, |d| {
                 d.child(self.sidebar_resize_overlay(cx))
             })
+            .when(self.audition_scrub_dragging, |d| {
+                d.child(self.render_audition_scrub_overlay(cx))
+            })
+            .when(self.audition_volume_dragging, |d| {
+                d.child(self.render_audition_volume_overlay(cx))
+            })
+            .children(self.workbench_resize_overlay(cx))
             .children(self.render_library_menu(cx))
+            .children(self.render_source_context_menu(cx))
             .children(self.render_overlays(cx))
             .children(self.toast.as_ref().and_then(|text| {
                 ui::toast(
@@ -357,13 +464,27 @@ impl MusicDesk {
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
             )
             .when(!open, |d| {
+                let has_search = crate::plugins::has_music_search_plugin();
                 d.child(
-                    ui::icon_button("go-home", "home", "返回音乐搜索").on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.page = Page::Search;
-                            cx.notify();
+                    ui::icon_button(
+                        "go-home",
+                        "home",
+                        if has_search {
+                            "返回音乐搜索"
+                        } else {
+                            "返回本地曲库"
                         },
-                    )),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.switch_page(
+                            if has_search {
+                                Page::Search
+                            } else {
+                                Page::Library
+                            },
+                            cx,
+                        );
+                    })),
                 )
             })
     }
@@ -388,8 +509,15 @@ impl MusicDesk {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(ui::tokens::text_secondary())
                     .child(match self.page {
-                        Page::Search => "音乐搜索",
-                        Page::Queue => "下载队列",
+                        Page::Search if crate::plugins::has_music_search_plugin() => "音乐搜索",
+                        Page::Search => "本地曲库",
+                        Page::Queue
+                            if crate::plugins::has_music_search_plugin()
+                                || !self.downloads.is_empty() =>
+                        {
+                            "下载队列"
+                        }
+                        Page::Queue => "本地曲库",
                         Page::Library => "本地曲库",
                         Page::Workbench => "工作台",
                         Page::Settings => "设置",
@@ -418,12 +546,30 @@ impl MusicDesk {
 
     fn workspace_sidebar(&self, cx: &mut Context<Self>) -> Div {
         let settings = self.page == Page::Settings;
+        let glass = self.settings.glass_sidebar;
+        let section_fg = if glass {
+            theme_color(0x4b4e57, 0xaab0ba)
+        } else {
+            theme_color(0x85878c, 0x929599)
+        };
         let sidebar = div()
+            .relative()
             .w(px(self.sidebar_actual_width))
             .flex_none()
             .h_full()
             .flex()
             .flex_col()
+            .when(glass, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(1.))
+                        .bg(theme_rgba(0xffffff78, 0xffffff16)),
+                )
+            })
             .child(
                 div()
                     .h(px(ui::HEADER_H))
@@ -450,24 +596,42 @@ impl MusicDesk {
                                 .items_center()
                                 .text_size(px(13.))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme_color(0x737477, 0x9c9fa0))
+                                .text_color(if glass {
+                                    theme_color(0x42454e, 0xb4bac4)
+                                } else {
+                                    theme_color(0x737477, 0x9c9fa0)
+                                })
                                 .child("设置"),
                         )
-                        .children(SettingsPage::ALL.into_iter().map(|page| {
-                            ui::nav_item(
-                                page.title(),
-                                page.icon(),
-                                page.title(),
-                                self.settings_page.parent() == page,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.navigate_settings(page, cx);
-                                },
-                            ))
-                        }))
+                        .children(
+                            SettingsPage::visible_pages().into_iter().map(|page| {
+                                ui::nav_item(
+                                    page.title(),
+                                    page.icon(),
+                                    page.title(),
+                                    self.settings_page.parent() == page,
+                                    glass,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.navigate_settings(page, cx);
+                                    },
+                                ))
+                            }),
+                        )
                     })
                     .when(!settings, |d| {
+                        let has_search = crate::plugins::has_music_search_plugin();
+                        let show_queue = has_search || !self.downloads.is_empty();
+                        let mut nav_items: Vec<(Page, &'static str, &'static str)> = Vec::new();
+                        if has_search {
+                            nav_items.push((Page::Search, "search", "音乐搜索"));
+                        }
+                        if show_queue {
+                            nav_items.push((Page::Queue, "download", "下载队列"));
+                        }
+                        nav_items.push((Page::Library, "library", "本地曲库"));
+                        nav_items.push((Page::Workbench, "blocks", "工作台"));
                         d.child(
                             div()
                                 .h(px(34.))
@@ -477,58 +641,87 @@ impl MusicDesk {
                                 .items_center()
                                 .text_size(px(12.))
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme_color(0x85878c, 0x929599))
+                                .text_color(section_fg)
                                 .child("我的音乐"),
                         )
-                        .children(
-                            [
-                                (Page::Search, "search", "音乐搜索"),
-                                (Page::Queue, "download", "下载队列"),
-                                (Page::Library, "library", "本地曲库"),
-                                (Page::Workbench, "blocks", "工作台"),
-                            ]
-                            .into_iter()
-                            .map(|(page, icon, label)| {
-                                ui::nav_item(label, icon, label, self.page == page)
-                                    .when(
-                                        page == Page::Queue
-                                            && crate::download::active_count(&self.downloads) > 0,
-                                        |d| {
-                                            d.child(div().flex_1()).child(
-                                                div()
-                                                    .mr(px(6.))
-                                                    .text_size(px(11.))
-                                                    .text_color(theme_color(0x85878c, 0x929599))
-                                                    .child(
-                                                        crate::download::active_count(
-                                                            &self.downloads,
-                                                        )
+                        .children(nav_items.into_iter().map(|(page, icon, label)| {
+                            ui::nav_item(label, icon, label, self.page == page, glass)
+                                .when(
+                                    page == Page::Queue
+                                        && crate::download::active_count(&self.downloads) > 0,
+                                    |d| {
+                                        d.child(div().flex_1()).child(
+                                            div()
+                                                .mr(px(6.))
+                                                .text_size(px(11.))
+                                                .text_color(section_fg)
+                                                .child(
+                                                    crate::download::active_count(&self.downloads)
                                                         .to_string(),
-                                                    ),
-                                            )
-                                        },
-                                    )
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.focus_handle.focus(window);
-                                        this.page = page;
-                                        if page == Page::Workbench {
-                                            this.workbench_asset_metadata.clear();
-                                            this.workbench_refresh_asset_metadata(cx);
-                                        }
-                                        cx.notify();
-                                    }))
-                            }),
-                        )
+                                                ),
+                                        )
+                                    },
+                                )
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.focus_handle.focus(window);
+                                    this.switch_page(page, cx);
+                                    if page == Page::Workbench {
+                                        this.workbench_asset_metadata.clear();
+                                        this.workbench_refresh_asset_metadata(cx);
+                                        this.workbench_load_run_history(cx);
+                                    }
+                                    cx.notify();
+                                }))
+                        }))
                     }),
             )
-            .child(div().flex_1());
+            .child(div().flex_1())
+            .when_some(
+                match &self.update_state {
+                    crate::update::UpdateState::Available(info) => {
+                        Some(format!("更新 v{}", info.version))
+                    }
+                    crate::update::UpdateState::Ready { info, .. } => {
+                        Some(format!("重启更新 v{}", info.version))
+                    }
+                    _ => None,
+                },
+                |d, pill_label| {
+                    d.child(
+                        div().px(px(14.)).pb(px(4.)).child(
+                            div()
+                                .id("sidebar-update-pill")
+                                .w_full()
+                                .h(px(32.))
+                                .px(px(10.))
+                                .rounded(px(ui::metrics::RADIUS_CONTROL))
+                                .bg(ui::tokens::accent_soft())
+                                .border_1()
+                                .border_color(ui::tokens::accent_line())
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .cursor_pointer()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(ui::tokens::accent())
+                                .child(ui::icon("sparkles", 14., ui::tokens::accent()))
+                                .child(div().truncate().child(pill_label))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.open_settings(cx);
+                                    this.navigate_settings(SettingsPage::About, cx);
+                                })),
+                        ),
+                    )
+                },
+            );
 
         sidebar.child(div().px(px(14.)).pt(px(6.)).pb(px(10.)).child(if settings {
-            ui::nav_item("settings-back", "arrow-left", "返回", false)
+            ui::nav_item("settings-back", "arrow-left", "返回", false, glass)
                 .on_click(cx.listener(|this, _, _, cx| this.close_settings(cx)))
                 .into_any_element()
         } else {
-            ui::nav_item("open-settings", "settings", "设置", false)
+            ui::nav_item("open-settings", "settings", "设置", false, glass)
                 .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx)))
                 .into_any_element()
         }))

@@ -3,9 +3,20 @@
 
 use crate::{theme_color, theme_rgba};
 use gpui::{prelude::*, *};
+use gpui_component::{Selectable, StyledExt, popup_menu::PopupMenuExt, tooltip::Tooltip};
 use std::borrow::Cow;
 
 pub const HEADER_H: f32 = 48.;
+
+static ANIMATIONS_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn animations_enabled() -> bool {
+    ANIMATIONS_ENABLED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn set_animations_enabled(enabled: bool) {
+    ANIMATIONS_ENABLED.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
 
 /// Semantic palette. Every surface in the app resolves through these so the
 /// light and dark themes stay one design instead of a set of near-duplicate grays.
@@ -47,6 +58,9 @@ pub mod tokens {
     pub fn accent() -> Rgba {
         theme_color(0x3a85f7, 0x8ab4ff)
     }
+    pub fn accent_fg() -> Rgba {
+        theme_color(0xffffff, 0x15181e)
+    }
     pub fn accent_soft() -> Rgba {
         theme_color(0xeaf1fd, 0x1e2a3c)
     }
@@ -66,14 +80,16 @@ pub mod metrics {
     pub const RADIUS_CONTROL: f32 = 8.;
     pub const RADIUS_CARD: f32 = 12.;
     pub const RADIUS_DIALOG: f32 = 14.;
-    /// Standard secondary control (buttons, inputs, segmented tracks).
+    /// Standard secondary control (buttons, inputs, dropdown triggers, segmented tracks).
     pub const CONTROL_H: f32 = 32.;
-    /// Compact icon-only control.
+    /// Compact icon-only control and dense toolbar triggers.
     pub const CONTROL_H_SM: f32 = 28.;
-    /// Primary call to action.
-    pub const PRIMARY_H: f32 = 34.;
+    /// Primary call to action aligned with standard controls.
+    pub const PRIMARY_H: f32 = 32.;
     /// Horizontal page gutter.
     pub const GUTTER: f32 = 24.;
+    /// Trailing space reserved for overlaid scrollbars so controls stay clickable.
+    pub const SCROLLBAR_GUTTER: f32 = 18.;
     /// Fixed footer/status bar height.
     pub const FOOTER_H: f32 = 40.;
 }
@@ -153,6 +169,21 @@ embedded_icons!(
     "settings-2",
     "save",
     "image-plus",
+    "sparkles",
+    "repeat",
+    "repeat-1",
+    "volume-2",
+    "volume-1",
+    "volume-x",
+    "eye",
+    "eye-off",
+    "zap",
+    "square",
+    "chevron-down",
+    "chevron-up",
+    "crosshair",
+    "file-text",
+    "ban",
 );
 
 pub struct Assets;
@@ -207,8 +238,28 @@ impl<E: InteractiveElement> TitleBarExt for E {}
 pub fn icon_button(
     id: impl Into<ElementId>,
     name: &'static str,
-    label: &'static str,
+    label: impl Into<SharedString>,
 ) -> Stateful<Div> {
+    icon_button_active(id, name, label, false)
+}
+
+pub fn icon_button_active(
+    id: impl Into<ElementId>,
+    name: &'static str,
+    label: impl Into<SharedString>,
+    active: bool,
+) -> Stateful<Div> {
+    let label: SharedString = label.into();
+    let fg = if active {
+        tokens::accent()
+    } else {
+        tokens::text_secondary()
+    };
+    let bg = if active {
+        tokens::accent_soft()
+    } else {
+        gpui::transparent_black().into()
+    };
     div()
         .id(id)
         .no_drag()
@@ -218,12 +269,96 @@ pub fn icon_button(
         .items_center()
         .justify_center()
         .rounded(px(metrics::RADIUS_CONTROL))
+        .border_1()
+        .border_color(if active {
+            tokens::accent_line()
+        } else {
+            gpui::transparent_black().into()
+        })
+        .bg(bg)
         .cursor_pointer()
-        .hover(|style| style.bg(tokens::subtle()))
+        .hover(|style| {
+            style.bg(if active {
+                tokens::accent_soft()
+            } else {
+                tokens::subtle()
+            })
+        })
         .active(|style| style.bg(tokens::inset()))
-        .child(icon(name, 17., tokens::text_secondary()))
+        .child(icon(name, 16., fg))
         .tooltip(move |_, cx| {
-            cx.new(|_| gpui_component::tooltip::Tooltip::new(label))
+            let text = label.clone();
+            cx.new(|_| gpui_component::tooltip::Tooltip::new(text))
+                .into()
+        })
+}
+
+/// Primary accent-filled icon button (`28x28` default, `CONTROL_H_SM`), with clear disabled state.
+pub fn icon_button_primary(
+    id: impl Into<ElementId>,
+    name: &'static str,
+    label: impl Into<SharedString>,
+    enabled: bool,
+) -> Stateful<Div> {
+    let label: SharedString = label.into();
+    let fg = if enabled {
+        tokens::accent_fg()
+    } else {
+        tokens::text_tertiary()
+    };
+    div()
+        .id(id)
+        .no_drag()
+        .size(px(metrics::CONTROL_H_SM))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(metrics::RADIUS_CONTROL))
+        .bg(if enabled {
+            tokens::accent()
+        } else {
+            tokens::subtle()
+        })
+        .when(!enabled, |d| {
+            d.border_1().border_color(tokens::border_soft())
+        })
+        .when(enabled, |d| d.cursor_pointer().hover(|s| s.opacity(0.9)))
+        .when(!enabled, |d| d.cursor_default())
+        .child(icon(name, 16., fg))
+        .tooltip(move |_, cx| {
+            let text = label.clone();
+            cx.new(|_| gpui_component::tooltip::Tooltip::new(text))
+                .into()
+        })
+}
+
+/// Restrained danger-tinted icon button (`28x28` default) for stop/disable/destructive triggers.
+pub fn icon_button_danger(
+    id: impl Into<ElementId>,
+    name: &'static str,
+    label: impl Into<SharedString>,
+) -> Stateful<Div> {
+    let label: SharedString = label.into();
+    div()
+        .id(id)
+        .no_drag()
+        .size(px(metrics::CONTROL_H_SM))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(metrics::RADIUS_CONTROL))
+        .border_1()
+        .border_color(tokens::border_soft())
+        .bg(gpui::transparent_black())
+        .cursor_pointer()
+        .hover(|s| s.bg(tokens::subtle()).border_color(tokens::danger()))
+        .active(|s| s.bg(tokens::inset()))
+        .child(icon(name, 16., tokens::danger()))
+        .tooltip(move |_, cx| {
+            let text = label.clone();
+            cx.new(|_| gpui_component::tooltip::Tooltip::new(text))
                 .into()
         })
 }
@@ -299,7 +434,19 @@ pub fn nav_item(
     name: &'static str,
     label: &'static str,
     active: bool,
+    glass: bool,
 ) -> Stateful<Div> {
+    let fg = if active {
+        if glass {
+            theme_color(0x16181c, 0xf6f7f9)
+        } else {
+            tokens::text()
+        }
+    } else if glass {
+        theme_color(0x3a3d45, 0xc7cbd4)
+    } else {
+        tokens::text_secondary()
+    };
     div()
         .id(id)
         .h(px(32.))
@@ -308,16 +455,35 @@ pub fn nav_item(
         .flex()
         .items_center()
         .rounded(px(metrics::RADIUS_CONTROL))
+        .border_1()
+        .border_color(if glass && active {
+            theme_rgba(0xffffffe0, 0xffffff24)
+        } else {
+            gpui::transparent_black().into()
+        })
         .text_size(px(13.))
         .line_height(px(20.))
+        .when(active, |d| d.font_weight(FontWeight::MEDIUM))
         .cursor_pointer()
-        .text_color(if active {
-            tokens::text()
-        } else {
-            tokens::text_secondary()
+        .text_color(fg)
+        .when(active, |d| {
+            d.bg(if glass {
+                theme_rgba(0xffffffcc, 0xffffff20)
+            } else {
+                tokens::inset()
+            })
         })
-        .when(active, |d| d.bg(tokens::inset()))
-        .hover(|style| style.bg(tokens::subtle()))
+        .hover(move |style| {
+            style.bg(if glass {
+                if active {
+                    theme_rgba(0xffffffd8, 0xffffff26)
+                } else {
+                    theme_rgba(0xffffff6c, 0xffffff12)
+                }
+            } else {
+                tokens::subtle()
+            })
+        })
         .child(
             div()
                 .size(px(20.))
@@ -326,15 +492,7 @@ pub fn nav_item(
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(icon(
-                    name,
-                    17.,
-                    if active {
-                        tokens::text()
-                    } else {
-                        tokens::text_secondary()
-                    },
-                )),
+                .child(icon(name, 17., fg)),
         )
         .child(label)
 }
@@ -380,8 +538,10 @@ pub fn control_track() -> Div {
         .flex()
         .items_center()
         .gap(px(2.))
-        .p(px(2.))
-        .rounded(px(10.))
+        .p(px(3.))
+        .rounded(px(9.))
+        .border_1()
+        .border_color(tokens::border_soft())
         .bg(tokens::subtle())
 }
 
@@ -472,13 +632,17 @@ pub fn track_segment(
         .line_height(px(16.))
         .when(active, |d| {
             d.bg(tokens::raised())
+                .border_1()
+                .border_color(tokens::border())
                 .text_color(tokens::text())
                 .font_weight(FontWeight::MEDIUM)
                 .shadow_sm()
         })
         .when(!active, |d| {
-            d.text_color(tokens::text_secondary())
-                .hover(|s| s.text_color(tokens::text()))
+            d.text_color(tokens::text_secondary()).hover(|s| {
+                s.bg(theme_rgba(0x00000008, 0xffffff0d))
+                    .text_color(tokens::text())
+            })
         })
         .child(text.into())
 }
@@ -605,40 +769,112 @@ pub fn dialog_footer(status: Option<String>, actions: Vec<AnyElement>) -> Div {
 
 /// Three pulsing dots used where work is in flight and a spinner would rotate too fast.
 pub fn loading_dots(size: f32) -> impl IntoElement {
+    let animated = animations_enabled();
     div()
         .flex()
         .items_center()
         .gap(px(3.))
         .children((0..3).map(move |index| {
-            div()
-                .size(px(size))
-                .rounded_full()
-                .bg(tokens::accent())
-                .with_animation(
-                    ("loading-dot", index as usize),
-                    Animation::new(std::time::Duration::from_millis(680 + index as u64 * 160))
-                        .repeat(),
-                    move |dot, delta| {
-                        let wave = (delta * std::f32::consts::PI).sin();
-                        dot.opacity(0.35 + 0.65 * wave)
-                    },
-                )
+            let dot = div().size(px(size)).rounded_full().bg(tokens::accent());
+            if !animated {
+                return dot.opacity(0.7).into_any_element();
+            }
+            dot.with_animation(
+                ("loading-dot", index as usize),
+                Animation::new(std::time::Duration::from_millis(680 + index as u64 * 160)).repeat(),
+                move |dot, delta| {
+                    let wave = (delta * std::f32::consts::PI).sin();
+                    dot.opacity(0.35 + 0.65 * wave)
+                },
+            )
+            .into_any_element()
         }))
 }
 /// Fade-and-rise entrance used by every modal panel.
-pub fn dialog_entrance<E>(id: impl Into<ElementId>, panel: E) -> AnimationElement<E>
+pub fn dialog_entrance<E>(id: impl Into<ElementId>, panel: E) -> AnyElement
 where
     E: IntoElement + Styled + 'static,
 {
-    panel.with_animation(
+    if !animations_enabled() {
+        return panel.into_any_element();
+    }
+    panel
+        .with_animation(
+            id,
+            Animation::new(std::time::Duration::from_millis(150)).with_easing(ease_out_quint()),
+            |panel, delta| {
+                panel
+                    .relative()
+                    .top(px((1. - delta) * 8.))
+                    .opacity(0.35 + 0.65 * delta)
+            },
+        )
+        .into_any_element()
+}
+
+/// Smooth horizontal slide + fade entrance for drawers/inspectors when animations are enabled.
+pub fn slide_panel<E>(
+    id: impl Into<ElementId>,
+    from_right: bool,
+    anim_seq: usize,
+    panel: E,
+) -> AnyElement
+where
+    E: IntoElement + Styled + 'static,
+{
+    if !animations_enabled() {
+        return panel.into_any_element();
+    }
+    let offset = if from_right { 24. } else { -24. };
+    let anim_id = ElementId::Name(format!("{:?}:{anim_seq}", id.into()).into());
+    panel
+        .relative()
+        .with_animation(
+            anim_id,
+            Animation::new(std::time::Duration::from_millis(190)).with_easing(ease_out_quint()),
+            move |el, delta| {
+                let t = delta.clamp(0., 1.);
+                el.opacity(0.35 + 0.65 * t).left(px(offset * (1. - t)))
+            },
+        )
+        .into_any_element()
+}
+
+/// Soft fade + small vertical lift for expandable panels and cards.
+pub fn fade_panel<E>(id: impl Into<ElementId>, anim_seq: usize, panel: E) -> AnyElement
+where
+    E: IntoElement + Styled + 'static,
+{
+    if !animations_enabled() {
+        return panel.into_any_element();
+    }
+    let anim_id = ElementId::Name(format!("{:?}:{anim_seq}", id.into()).into());
+    panel
+        .relative()
+        .with_animation(
+            anim_id,
+            Animation::new(std::time::Duration::from_millis(150)).with_easing(ease_out_quint()),
+            move |el, delta| {
+                let t = delta.clamp(0., 1.);
+                el.opacity(0.35 + 0.65 * t).top(px(8. * (1. - t)))
+            },
+        )
+        .into_any_element()
+}
+
+/// Full-size flex wrapper with `fade_panel` entrance for `AnyElement` subviews.
+pub fn fade_box(id: impl Into<ElementId>, anim_seq: usize, child: impl IntoElement) -> AnyElement {
+    fade_panel(
         id,
-        Animation::new(std::time::Duration::from_millis(150)).with_easing(ease_out_quint()),
-        |panel, delta| {
-            panel
-                .relative()
-                .top(px((1. - delta) * 8.))
-                .opacity(0.35 + 0.65 * delta)
-        },
+        anim_seq,
+        div()
+            .size_full()
+            .min_h_0()
+            .min_w_0()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .child(child),
     )
 }
 
@@ -673,7 +909,7 @@ pub fn source_filter_trigger(
         .id(id)
         .flex_none()
         .w(px(164.))
-        .h(px(30.))
+        .h(px(metrics::CONTROL_H))
         .px(px(10.))
         .flex()
         .items_center()
@@ -690,37 +926,1026 @@ pub fn source_filter_trigger(
         } else {
             tokens::raised()
         })
-        .hover(|style| style.bg(tokens::subtle()))
+        .hover(|style| {
+            style
+                .bg(if open {
+                    tokens::accent_soft()
+                } else {
+                    tokens::subtle()
+                })
+                .border_color(tokens::accent_line())
+        })
+        .active(|style| style.bg(tokens::inset()))
         .cursor_pointer()
-        .child(icon("sliders-horizontal", 14., tokens::text_secondary()))
+        .child(icon(
+            "sliders-horizontal",
+            14.,
+            if open {
+                tokens::accent()
+            } else {
+                tokens::text_secondary()
+            },
+        ))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(px(12.))
+                .text_size(px(12.5))
                 .font_weight(FontWeight::MEDIUM)
+                .text_color(if open {
+                    tokens::accent()
+                } else {
+                    tokens::text()
+                })
                 .child(label.into()),
         )
-        .child(icon(
-            if open { "arrow-up" } else { "arrow-down" },
-            13.,
-            tokens::text_tertiary(),
+        .child(chevron_indicator(
+            open,
+            12.,
+            if open {
+                tokens::accent()
+            } else {
+                tokens::text_tertiary()
+            },
         ))
 }
 
-/// Card wrapping a source checklist; the caller owns the open state so clicks
-/// inside the list never close it.
-pub fn source_filter_panel(rows: Vec<AnyElement>) -> Div {
+/// Crisp vector chevron indicator (points downward when closed, upward when open).
+pub fn chevron_indicator(up: bool, size_px: f32, color: Rgba) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let cx = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
+            let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+            let dx = size_px * 0.27;
+            let dy = size_px * 0.14;
+            let (y_edge, y_tip) = if up {
+                (cy + dy, cy - dy)
+            } else {
+                (cy - dy, cy + dy)
+            };
+            let mut builder = gpui::PathBuilder::stroke(px(1.5));
+            builder.move_to(point(px(cx - dx), px(y_edge)));
+            builder.line_to(point(px(cx), px(y_tip)));
+            builder.line_to(point(px(cx + dx), px(y_edge)));
+            if let Ok(path) = builder.build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .size(px(size_px))
+    .flex_none()
+}
+
+/// Unified dropdown / popup-menu trigger matching `ui::tokens` and `ui::metrics`.
+#[derive(IntoElement)]
+pub struct SelectButton {
+    id: ElementId,
+    label: Option<SharedString>,
+    leading_icon: Option<&'static str>,
+    tooltip_text: Option<&'static str>,
+    compact: bool,
+    icon_only: bool,
+    selected: bool,
+    style: StyleRefinement,
+    interactivity: Interactivity,
+}
+
+impl SelectButton {
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        let id = id.into();
+        let mut interactivity = Interactivity::default();
+        interactivity.element_id = Some(id.clone());
+        Self {
+            id,
+            label: Some(label.into()),
+            leading_icon: None,
+            tooltip_text: None,
+            compact: false,
+            icon_only: false,
+            selected: false,
+            style: StyleRefinement::default(),
+            interactivity,
+        }
+    }
+
+    pub fn icon_only(id: impl Into<ElementId>, glyph: &'static str, tooltip: &'static str) -> Self {
+        let id = id.into();
+        let mut interactivity = Interactivity::default();
+        interactivity.element_id = Some(id.clone());
+        Self {
+            id,
+            label: None,
+            leading_icon: Some(glyph),
+            tooltip_text: Some(tooltip),
+            compact: true,
+            icon_only: true,
+            selected: false,
+            style: StyleRefinement::default(),
+            interactivity,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn leading_icon(mut self, glyph: &'static str) -> Self {
+        self.leading_icon = Some(glyph);
+        self
+    }
+
+    pub fn compact(mut self) -> Self {
+        self.compact = true;
+        self
+    }
+
+    pub fn tooltip(mut self, tooltip: &'static str) -> Self {
+        self.tooltip_text = Some(tooltip);
+        self
+    }
+}
+
+impl Styled for SelectButton {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl InteractiveElement for SelectButton {
+    fn interactivity(&mut self) -> &mut Interactivity {
+        &mut self.interactivity
+    }
+}
+
+impl Selectable for SelectButton {
+    fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    fn is_selected(&self) -> bool {
+        self.selected
+    }
+}
+
+impl PopupMenuExt for SelectButton {}
+
+impl RenderOnce for SelectButton {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        if self.icon_only {
+            let fg = if self.selected {
+                tokens::accent()
+            } else {
+                tokens::text_secondary()
+            };
+            let mut btn = div()
+                .id(self.id)
+                .no_drag()
+                .size(px(metrics::CONTROL_H_SM))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(metrics::RADIUS_CONTROL))
+                .cursor_pointer()
+                .when(self.selected, |d| {
+                    d.bg(tokens::accent_soft())
+                        .border_1()
+                        .border_color(tokens::accent_line())
+                })
+                .hover(|s| {
+                    s.bg(if self.selected {
+                        tokens::accent_soft()
+                    } else {
+                        tokens::subtle()
+                    })
+                })
+                .active(|s| s.bg(tokens::inset()))
+                .children(self.leading_icon.map(|glyph| icon(glyph, 16., fg)));
+            if let Some(tip) = self.tooltip_text {
+                btn = btn.tooltip(move |_, cx| cx.new(|_| Tooltip::new(tip)).into());
+            }
+            return btn.refine_style(&self.style);
+        }
+
+        let height = if self.compact {
+            metrics::CONTROL_H_SM
+        } else {
+            metrics::CONTROL_H
+        };
+        let fg = if self.selected {
+            tokens::accent()
+        } else {
+            tokens::text()
+        };
+        let icon_fg = if self.selected {
+            tokens::accent()
+        } else {
+            tokens::text_secondary()
+        };
+        let mut btn = div()
+            .id(self.id)
+            .no_drag()
+            .flex_none()
+            .h(px(height))
+            .px(px(if self.compact { 9. } else { 10. }))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(6.))
+            .rounded(px(metrics::RADIUS_CONTROL))
+            .border_1()
+            .border_color(if self.selected {
+                tokens::accent_line()
+            } else {
+                tokens::border()
+            })
+            .bg(if self.selected {
+                tokens::accent_soft()
+            } else {
+                tokens::raised()
+            })
+            .cursor_pointer()
+            .hover(|s| {
+                s.bg(if self.selected {
+                    tokens::accent_soft()
+                } else {
+                    tokens::subtle()
+                })
+                .border_color(tokens::accent_line())
+            })
+            .active(|s| s.bg(tokens::inset()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .children(self.leading_icon.map(|glyph| icon(glyph, 14., icon_fg)))
+                    .children(self.label.map(|text| {
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(if self.compact { 12. } else { 13. }))
+                            .line_height(px(18.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(fg)
+                            .truncate()
+                            .child(text)
+                    })),
+            )
+            .child(chevron_indicator(
+                self.selected,
+                12.,
+                if self.selected {
+                    tokens::accent()
+                } else {
+                    tokens::text_tertiary()
+                },
+            ));
+        if let Some(tip) = self.tooltip_text {
+            btn = btn.tooltip(move |_, cx| cx.new(|_| Tooltip::new(tip)).into());
+        }
+        btn.refine_style(&self.style)
+    }
+}
+
+/// Tracks previous UI mode values across frames to bump animation sequences strictly on transition.
+#[derive(Default)]
+pub struct TransitionState {
+    initialized: bool,
+    page: u8,
+    pub page_seq: usize,
+    wb_page: u8,
+    pub wb_page_seq: usize,
+    editors: (bool, bool),
+    pub editor_seq: usize,
+    lyric_mode: u8,
+    pub lyric_mode_seq: usize,
+    settings_page: u8,
+    pub settings_seq: usize,
+    action_tab: Option<u8>,
+    pub action_tab_seq: usize,
+    lib_view: (bool, bool),
+    pub lib_view_seq: usize,
+    search_filter: bool,
+    match_filter: bool,
+    lib_menu: bool,
+    action_menu: bool,
+    pub popover_seq: usize,
+}
+
+impl TransitionState {
+    #[allow(clippy::too_many_arguments)]
+    pub fn sync(
+        &mut self,
+        page: u8,
+        wb_page: u8,
+        editors: (bool, bool),
+        lyric_mode: u8,
+        settings_page: u8,
+        action_tab: Option<u8>,
+        lib_view: (bool, bool),
+        search_filter: bool,
+        match_filter: bool,
+        lib_menu: bool,
+        action_menu: bool,
+    ) {
+        if !self.initialized {
+            self.initialized = true;
+            self.page = page;
+            self.wb_page = wb_page;
+            self.editors = editors;
+            self.lyric_mode = lyric_mode;
+            self.settings_page = settings_page;
+            self.action_tab = action_tab;
+            self.lib_view = lib_view;
+            self.search_filter = search_filter;
+            self.match_filter = match_filter;
+            self.lib_menu = lib_menu;
+            self.action_menu = action_menu;
+            return;
+        }
+        if self.page != page {
+            self.page = page;
+            self.page_seq = self.page_seq.wrapping_add(1);
+        }
+        if self.wb_page != wb_page {
+            self.wb_page = wb_page;
+            self.wb_page_seq = self.wb_page_seq.wrapping_add(1);
+        }
+        if self.editors != editors {
+            self.editors = editors;
+            self.editor_seq = self.editor_seq.wrapping_add(1);
+        }
+        if self.lyric_mode != lyric_mode {
+            self.lyric_mode = lyric_mode;
+            self.lyric_mode_seq = self.lyric_mode_seq.wrapping_add(1);
+        }
+        if self.settings_page != settings_page {
+            self.settings_page = settings_page;
+            self.settings_seq = self.settings_seq.wrapping_add(1);
+        }
+        if self.action_tab != action_tab {
+            self.action_tab = action_tab;
+            self.action_tab_seq = self.action_tab_seq.wrapping_add(1);
+        }
+        if self.lib_view != lib_view {
+            self.lib_view = lib_view;
+            self.lib_view_seq = self.lib_view_seq.wrapping_add(1);
+        }
+        if (!self.search_filter && search_filter)
+            || (!self.match_filter && match_filter)
+            || (!self.lib_menu && lib_menu)
+            || (!self.action_menu && action_menu)
+        {
+            self.popover_seq = self.popover_seq.wrapping_add(1);
+        }
+        self.search_filter = search_filter;
+        self.match_filter = match_filter;
+        self.lib_menu = lib_menu;
+        self.action_menu = action_menu;
+    }
+}
+
+pub fn filter_popover(corner: Corner, panel: AnyElement) -> Div {
+    let mut anchor = div().absolute().size_0().top(relative(1.));
+    anchor = match corner {
+        Corner::TopRight | Corner::BottomRight => anchor.right_0(),
+        Corner::TopLeft | Corner::BottomLeft => anchor.left_0(),
+    };
+    anchor.child(
+        deferred(
+            anchored()
+                .anchor(corner)
+                .offset(point(px(0.), px(4.)))
+                .snap_to_window_with_margin(px(12.))
+                .child(panel),
+        )
+        .with_priority(3),
+    )
+}
+
+/// Downward-pointing caret triangle to visually tether floating popovers above bottom bar controls.
+pub fn popover_down_caret() -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let cx = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
+            let top = f32::from(bounds.origin.y);
+            let half = 6.0_f32;
+            let h = 6.0_f32;
+            let mut fill = gpui::PathBuilder::fill();
+            fill.move_to(point(px(cx - half), px(top)));
+            fill.line_to(point(px(cx + half), px(top)));
+            fill.line_to(point(px(cx), px(top + h)));
+            fill.close();
+            if let Ok(path) = fill.build() {
+                window.paint_path(path, tokens::raised());
+            }
+            let mut stroke = gpui::PathBuilder::stroke(px(1.));
+            stroke.move_to(point(px(cx - half), px(top)));
+            stroke.line_to(point(px(cx), px(top + h)));
+            stroke.line_to(point(px(cx + half), px(top)));
+            if let Ok(path) = stroke.build() {
+                window.paint_path(path, tokens::border());
+            }
+        },
+    )
+    .w(px(14.))
+    .h(px(7.))
+    .flex_none()
+}
+
+pub fn horizontal_wheel_delta(event: &ScrollWheelEvent) -> Option<Pixels> {
+    let delta = event.delta.pixel_delta(px(28.));
+    if event.modifiers.shift {
+        Some(if delta.x.is_zero() { delta.y } else { delta.x })
+    } else if delta.x.abs() > delta.y.abs() {
+        Some(delta.x)
+    } else {
+        None
+    }
+}
+
+/// Computes ping-pong horizontal scroll offset in pixels for overflowing text.
+pub fn marquee_offset(overflow: f32, elapsed_secs: f32) -> f32 {
+    if overflow <= 1.0 {
+        return 0.;
+    }
+    const SPEED_PX_PER_SEC: f32 = 22.0;
+    const PAUSE_SECS: f32 = 1.0;
+    let travel = (overflow / SPEED_PX_PER_SEC).max(0.8);
+    let cycle = (PAUSE_SECS + travel) * 2.0;
+    let t = elapsed_secs.max(0.).rem_euclid(cycle);
+    if t < PAUSE_SECS {
+        0.
+    } else if t < PAUSE_SECS + travel {
+        overflow * ((t - PAUSE_SECS) / travel)
+    } else if t < PAUSE_SECS * 2.0 + travel {
+        overflow
+    } else {
+        overflow * (1.0 - (t - (PAUSE_SECS * 2.0 + travel)) / travel)
+    }
+}
+
+fn marquee_hash(label: &str, text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    label.hash(&mut h);
+    text.hash(&mut h);
+    h.finish()
+}
+
+#[derive(Default)]
+struct OverflowCache {
+    widths: std::collections::HashMap<u64, (f32, f32)>,
+    hovered: Option<(u64, std::time::Instant)>,
+}
+
+thread_local! {
+    static OVERFLOW_CACHE: std::cell::RefCell<OverflowCache> =
+        std::cell::RefCell::new(OverflowCache::default());
+}
+
+fn overflow_metrics(key: u64) -> (f32, f32, Option<f32>) {
+    OVERFLOW_CACHE.with(|cell| {
+        let state = cell.borrow();
+        let (outer, inner) = state.widths.get(&key).copied().unwrap_or((0., 0.));
+        let hovered_secs = state
+            .hovered
+            .filter(|(id, _)| *id == key)
+            .map(|(_, started)| started.elapsed().as_secs_f32());
+        (outer, inner, hovered_secs)
+    })
+}
+
+fn record_overflow_width(key: u64, outer: Option<f32>, inner: Option<f32>) {
+    OVERFLOW_CACHE.with(|cell| {
+        let mut state = cell.borrow_mut();
+        if state.widths.len() > 512 {
+            state.widths.clear();
+        }
+        let entry = state.widths.entry(key).or_insert((0., 0.));
+        if let Some(w) = outer {
+            entry.0 = w;
+        }
+        if let Some(w) = inner {
+            entry.1 = w;
+        }
+    });
+}
+
+fn set_hovered_marquee(key: u64, hovered: bool) {
+    OVERFLOW_CACHE.with(|cell| {
+        let mut state = cell.borrow_mut();
+        if hovered {
+            if state.hovered.is_none_or(|(id, _)| id != key) {
+                state.hovered = Some((key, std::time::Instant::now()));
+            }
+        } else if state.hovered.is_some_and(|(id, _)| id == key) {
+            state.hovered = None;
+        }
+    });
+}
+
+/// Space-aware single-line text: truncates cleanly at rest, glides horizontally
+/// on hover (or when `always_scroll_secs` is `Some` for active playback), and
+/// optionally surfaces the full string in a tooltip when truncated.
+pub fn overflow_text(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    font_size: f32,
+    weight: FontWeight,
+    color: Rgba,
+    always_scroll_secs: Option<f32>,
+    show_tooltip: bool,
+) -> Stateful<Div> {
+    let id: ElementId = id.into();
+    let text: SharedString = text.into();
+    let key = marquee_hash(&format!("{id:?}"), &text);
+    let (outer_w, inner_w, hovered_secs) = overflow_metrics(key);
+    let overflow = if outer_w > 4. && inner_w > outer_w + 2. {
+        inner_w - outer_w
+    } else {
+        0.
+    };
+    let animated = animations_enabled();
+    let active_elapsed = if animated && overflow > 1. {
+        hovered_secs.or(always_scroll_secs)
+    } else {
+        None
+    };
+    let offset = active_elapsed
+        .map(|secs| marquee_offset(overflow, secs))
+        .unwrap_or(0.);
+    let line_h = (font_size + 5.).round();
+    let mut row = div()
+        .id(id)
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
+        .relative()
+        .text_size(px(font_size))
+        .line_height(px(line_h))
+        .font_weight(weight)
+        .text_color(color)
+        .on_hover(move |hovered, window, _| {
+            set_hovered_marquee(key, *hovered);
+            if *hovered && animations_enabled() {
+                window.refresh();
+            }
+        })
+        .child(
+            canvas(
+                move |bounds, _, _| {
+                    record_overflow_width(key, Some(f32::from(bounds.size.width)), None);
+                },
+                move |_, _, window, _| {
+                    if animations_enabled() && active_elapsed.is_some() && overflow > 1. {
+                        window.request_animation_frame();
+                    }
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .child(
+                    div()
+                        .when(active_elapsed.is_none(), |d| {
+                            d.min_w_0().max_w_full().truncate()
+                        })
+                        .when(active_elapsed.is_some(), |d| {
+                            d.flex_none().whitespace_nowrap().ml(px(-offset))
+                        })
+                        .child(text.clone()),
+                ),
+        )
+        // Hidden zero-height full-width probe so `inner_w` reflects actual unwrapped text width.
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .h(px(0.))
+                .opacity(0.)
+                .whitespace_nowrap()
+                .text_size(px(font_size))
+                .font_weight(weight)
+                .child(text.clone())
+                .child(
+                    canvas(
+                        move |bounds, _, _| {
+                            record_overflow_width(key, None, Some(f32::from(bounds.size.width)));
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                ),
+        );
+    if show_tooltip && overflow > 1. {
+        let tip = text.clone();
+        row = row.tooltip(move |_, cx| cx.new(|_| Tooltip::new(tip.clone())).into());
+    }
+    row
+}
+
+pub struct SourceFilterSection {
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub header_action: Option<AnyElement>,
+    pub rows: Vec<AnyElement>,
+}
+
+/// Structured floating source filter card with fixed header, select-all control,
+/// and grouped plugin/built-in sections inside the scroll body.
+pub fn grouped_source_filter_panel(
+    id: &'static str,
+    summary: String,
+    all_checked: bool,
+    on_toggle_all: AnyElement,
+    sections: Vec<SourceFilterSection>,
+) -> Div {
+    let empty_sections = sections.is_empty();
     div()
         .w_full()
         .rounded(px(metrics::RADIUS_CARD))
         .border_1()
-        .border_color(tokens::border_soft())
+        .border_color(tokens::border())
         .bg(tokens::raised())
-        .shadow_sm()
-        .p(px(10.))
-        .child(div().flex().flex_wrap().gap(px(4.)).children(rows))
+        .shadow_lg()
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .flex_none()
+                .px(px(12.))
+                .py(px(9.))
+                .border_b_1()
+                .border_color(tokens::border_soft())
+                .bg(tokens::subtle())
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(tokens::text())
+                                .child("来源筛选"),
+                        )
+                        .child(
+                            div()
+                                .px(px(6.))
+                                .py(px(1.))
+                                .rounded_full()
+                                .bg(if all_checked {
+                                    tokens::accent_soft()
+                                } else {
+                                    tokens::inset()
+                                })
+                                .text_size(px(11.))
+                                .text_color(if all_checked {
+                                    tokens::accent()
+                                } else {
+                                    tokens::text_secondary()
+                                })
+                                .child(summary),
+                        ),
+                )
+                .child(on_toggle_all),
+        )
+        .child(
+            div()
+                .id(id)
+                .max_h(px(330.))
+                .overflow_y_scroll()
+                .p(px(10.))
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .when(empty_sections, |d| {
+                    d.child(
+                        div()
+                            .py(px(12.))
+                            .text_center()
+                            .text_size(px(12.))
+                            .text_color(tokens::text_tertiary())
+                            .child("暂无已启用的来源"),
+                    )
+                })
+                .children(sections.into_iter().enumerate().map(|(si, section)| {
+                    div()
+                        .id(("filter-section", si))
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .px(px(4.))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(6.))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(tokens::text_secondary())
+                                        .child(section.title),
+                                )
+                                .when_some(section.subtitle, |d, sub| {
+                                    d.child(
+                                        div()
+                                            .flex_none()
+                                            .text_size(px(11.))
+                                            .text_color(tokens::text_tertiary())
+                                            .child(sub),
+                                    )
+                                })
+                                .children(section.header_action),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .p(px(6.))
+                                .rounded(px(metrics::RADIUS_CONTROL))
+                                .bg(tokens::subtle())
+                                .border_1()
+                                .border_color(tokens::border_soft())
+                                .flex()
+                                .flex_wrap()
+                                .gap(px(6.))
+                                .children(section.rows),
+                        )
+                })),
+        )
+}
+
+/// Radio-style pill for single-choice ("多选一") controls and wrap-able option groups.
+pub fn choice_chip(
+    id: impl Into<ElementId>,
+    title: impl Into<SharedString>,
+    selected: bool,
+) -> Stateful<Div> {
+    let title: SharedString = title.into();
+    div()
+        .id(id)
+        .flex_none()
+        .min_h(px(28.))
+        .px(px(10.))
+        .py(px(4.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(if selected {
+            tokens::accent_line()
+        } else {
+            tokens::border()
+        })
+        .bg(if selected {
+            tokens::accent_soft()
+        } else {
+            tokens::subtle()
+        })
+        .hover(|s| {
+            s.bg(if selected {
+                tokens::accent_soft()
+            } else {
+                tokens::inset()
+            })
+            .border_color(if selected {
+                tokens::accent_line()
+            } else {
+                theme_rgba(0x00000028, 0xffffff2e)
+            })
+        })
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .child(
+            div()
+                .size(px(14.))
+                .flex_none()
+                .rounded_full()
+                .border_1()
+                .border_color(if selected {
+                    tokens::accent()
+                } else {
+                    theme_rgba(0x00000038, 0xffffff40)
+                })
+                .bg(if selected {
+                    tokens::accent()
+                } else {
+                    tokens::canvas()
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(selected, |d| {
+                    d.child(div().size(px(5.)).rounded_full().bg(tokens::accent_fg()))
+                }),
+        )
+        .child(
+            div()
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .font_weight(if selected {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(if selected {
+                    tokens::accent()
+                } else {
+                    tokens::text()
+                })
+                .child(title),
+        )
+}
+
+/// Compact pill-style checkbox item for multi-choice ("多选多") and grouped source filters.
+pub fn filter_chip(
+    id: impl Into<ElementId>,
+    title: impl Into<SharedString>,
+    checked: bool,
+) -> Stateful<Div> {
+    let title: SharedString = title.into();
+    div()
+        .id(id)
+        .flex_none()
+        .min_h(px(28.))
+        .px(px(10.))
+        .py(px(4.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(if checked {
+            tokens::accent_line()
+        } else {
+            tokens::border()
+        })
+        .bg(if checked {
+            tokens::accent_soft()
+        } else {
+            tokens::subtle()
+        })
+        .hover(|s| {
+            s.bg(if checked {
+                tokens::accent_soft()
+            } else {
+                tokens::inset()
+            })
+            .border_color(if checked {
+                tokens::accent_line()
+            } else {
+                theme_rgba(0x00000028, 0xffffff2e)
+            })
+        })
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .child(
+            div()
+                .size(px(14.))
+                .flex_none()
+                .rounded(px(4.))
+                .border_1()
+                .border_color(if checked {
+                    tokens::accent()
+                } else {
+                    theme_rgba(0x00000038, 0xffffff40)
+                })
+                .bg(if checked {
+                    tokens::accent()
+                } else {
+                    tokens::canvas()
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(checked, |d| {
+                    d.child(icon("check", 10.5, tokens::accent_fg()))
+                }),
+        )
+        .child(
+            div()
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .font_weight(if checked {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(if checked {
+                    tokens::accent()
+                } else {
+                    tokens::text()
+                })
+                .child(title),
+        )
+}
+
+/// Crisp bordered check-toggle button ("勾选开启") unifying boolean toggles across forms and modals.
+pub fn check_toggle(
+    id: impl Into<ElementId>,
+    title: impl Into<SharedString>,
+    checked: bool,
+) -> Stateful<Div> {
+    let title: SharedString = title.into();
+    div()
+        .id(id)
+        .flex_none()
+        .min_h(px(30.))
+        .px(px(10.))
+        .py(px(4.))
+        .rounded(px(metrics::RADIUS_CONTROL))
+        .border_1()
+        .border_color(if checked {
+            tokens::accent_line()
+        } else {
+            tokens::border()
+        })
+        .bg(if checked {
+            tokens::accent_soft()
+        } else {
+            tokens::subtle()
+        })
+        .hover(|s| {
+            s.bg(if checked {
+                tokens::accent_soft()
+            } else {
+                tokens::inset()
+            })
+            .border_color(if checked {
+                tokens::accent_line()
+            } else {
+                theme_rgba(0x00000028, 0xffffff2e)
+            })
+        })
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .gap(px(7.))
+        .child(
+            div()
+                .size(px(15.))
+                .flex_none()
+                .rounded(px(4.))
+                .border_1()
+                .border_color(if checked {
+                    tokens::accent()
+                } else {
+                    theme_rgba(0x00000038, 0xffffff40)
+                })
+                .bg(if checked {
+                    tokens::accent()
+                } else {
+                    tokens::canvas()
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(checked, |d| {
+                    d.child(icon("check", 11., tokens::accent_fg()))
+                }),
+        )
+        .child(
+            div()
+                .text_size(px(12.5))
+                .line_height(px(18.))
+                .font_weight(if checked {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(if checked {
+                    tokens::accent()
+                } else {
+                    tokens::text()
+                })
+                .child(title),
+        )
 }
 /// Empty-state block: restrained glyph in a soft disc, one line, one hint.
 pub fn empty_state(glyph: &'static str, title: &'static str, desc: &'static str) -> Div {
@@ -853,45 +2078,79 @@ pub fn checkbox(
         .id(id)
         .flex_none()
         .min_h(px(30.))
+        .px(px(6.))
+        .py(px(2.))
+        .rounded(px(6.))
+        .hover(|s| s.bg(tokens::subtle()))
         .flex()
         .items_center()
-        .gap_2()
+        .gap(px(7.))
         .cursor_pointer()
         .child(
             div()
-                .size(px(16.))
+                .size(px(15.))
                 .flex_none()
                 .rounded(px(4.))
                 .border_1()
                 .border_color(if checked {
                     tokens::accent()
                 } else {
-                    tokens::border()
+                    theme_rgba(0x00000038, 0xffffff40)
                 })
+                .bg(if checked {
+                    tokens::accent()
+                } else {
+                    tokens::canvas()
+                })
+                .flex()
+                .items_center()
+                .justify_center()
                 .when(checked, |d| {
-                    d.bg(tokens::accent()).child(icon("check", 14., white()))
+                    d.child(icon("check", 11., tokens::accent_fg()))
                 }),
         )
-        .child(div().text_size(px(13.)).child(title.into()))
+        .child(
+            div()
+                .text_size(px(12.5))
+                .font_weight(if checked {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(if checked {
+                    tokens::text()
+                } else {
+                    tokens::text_secondary()
+                })
+                .child(title.into()),
+        )
 }
 pub fn switch(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
     div()
         .id(id)
         .flex_none()
-        .w(px(32.))
-        .h(px(19.))
+        .w(px(36.))
+        .h(px(20.))
         .p(px(2.))
         .rounded_full()
+        .border_1()
         .cursor_pointer()
         .flex()
         .items_center()
-        .when(on, |d| d.bg(tokens::accent()).justify_end())
+        .when(on, |d| {
+            d.bg(tokens::accent())
+                .border_color(tokens::accent())
+                .justify_end()
+        })
         .when(!on, |d| {
-            d.bg(theme_rgba(0x00000029, 0xffffff32)).justify_start()
+            d.bg(theme_rgba(0x0000001e, 0xffffff24))
+                .border_color(theme_rgba(0x00000026, 0xffffff32))
+                .hover(|s| s.bg(theme_rgba(0x0000002a, 0xffffff32)))
+                .justify_start()
         })
         .child(
             div()
-                .size(px(15.))
+                .size(px(14.))
                 .rounded_full()
                 .bg(gpui::white())
                 .shadow_sm(),
@@ -901,6 +2160,7 @@ pub fn switch(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
 pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
     div()
         .id(id)
+        .no_drag()
         .flex_none()
         .h(px(metrics::CONTROL_H))
         .px(px(12.))
@@ -917,6 +2177,8 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> State
         .active(|style| style.bg(tokens::inset()))
         .text_size(px(13.))
         .line_height(px(18.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(tokens::text())
         .child(label.into())
 }
 
@@ -985,12 +2247,13 @@ pub fn toast(
     if elapsed >= 3. {
         return None;
     }
-    // 120ms fade in, hold, 300ms fade out.
-    let (opacity, rise) = if elapsed < 0.12 {
+    let animated = animations_enabled();
+    // 120ms fade in, hold, 300ms fade out when animations are enabled.
+    let (opacity, rise) = if animated && elapsed < 0.12 {
         window.request_animation_frame();
         let progress = elapsed / 0.12;
         (progress, (1. - progress) * -4.)
-    } else if elapsed > 2.7 {
+    } else if animated && elapsed > 2.7 {
         window.request_animation_frame();
         ((3. - elapsed) / 0.3, 0.)
     } else {
@@ -1068,6 +2331,7 @@ pub fn layout_probe(name: impl Into<String>) -> Option<AnyElement> {
     }
 }
 
+#[allow(dead_code)]
 pub fn icon_text_button(
     id: impl Into<ElementId>,
     name: &'static str,
@@ -1075,33 +2339,20 @@ pub fn icon_text_button(
 ) -> Stateful<Div> {
     div()
         .id(id)
-        .px_2()
-        .py_1()
-        .rounded(px(6.))
+        .h(px(metrics::CONTROL_H_SM))
+        .px(px(10.))
+        .rounded(px(metrics::RADIUS_CONTROL))
+        .flex_none()
         .flex()
         .items_center()
-        .gap_1()
-        .cursor_pointer()
-        .hover(|s| s.bg(tokens::subtle()))
-        .child(icon(name, 14., tokens::text_secondary()))
-        .child(text.into())
-}
-
-pub fn segment(
-    id: impl Into<ElementId>,
-    text: impl Into<SharedString>,
-    active: bool,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .px_2()
-        .py_1()
-        .rounded(px(6.))
-        .flex_none()
-        .cursor_pointer()
+        .gap(px(6.))
         .text_size(px(12.))
-        .when(active, |d| d.bg(tokens::inset()))
-        .hover(|s| s.bg(tokens::subtle()))
+        .line_height(px(16.))
+        .text_color(tokens::text_secondary())
+        .cursor_pointer()
+        .hover(|s| s.bg(tokens::subtle()).text_color(tokens::text()))
+        .active(|s| s.bg(tokens::inset()))
+        .child(icon(name, 14., tokens::text_secondary()))
         .child(text.into())
 }
 
@@ -1119,4 +2370,274 @@ pub fn navigation_row(
     .id(id)
     .cursor_pointer()
     .hover(|d| d.bg(theme_rgba(0x00000006, 0xffffff08)))
+}
+
+/// Auto-growing wrapped `InputState` (`min_rows..=max_rows`).
+///
+/// In `gpui-component 0.3.1`, `SingleLine` inputs keep `scroll_size.width = 0`
+/// and clamp `offset.x` to 0, preventing horizontal scrolling past box width.
+/// Using `AutoGrow` ensures long text wraps visibly across rows and scrolls cleanly.
+pub fn wrapped_input(
+    window: &mut Window,
+    cx: &mut App,
+    min_rows: usize,
+    max_rows: usize,
+    placeholder: impl Into<SharedString>,
+) -> Entity<gpui_component::input::InputState> {
+    let placeholder: SharedString = placeholder.into();
+    let min_rows = min_rows.max(1);
+    let max_rows = max_rows.max(min_rows);
+    cx.new(|cx| {
+        gpui_component::input::InputState::new(window, cx)
+            .auto_grow(min_rows, max_rows)
+            .placeholder(placeholder)
+    })
+}
+
+/// Removes CR/LF line breaks inserted by paste or Enter for logically single-line fields.
+pub fn normalize_wrapped_single_line(
+    entity: &Entity<gpui_component::input::InputState>,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    let current = entity.read(cx).value().to_string();
+    if !current.contains(['\r', '\n']) {
+        return false;
+    }
+    let cleaned = current.replace("\r\n", " ").replace(['\r', '\n'], " ");
+    entity.update(cx, |state, cx| {
+        state.set_value(cleaned, window, cx);
+    });
+    true
+}
+
+/// Generic drag payload for any reorderable list in the application.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrderDragItem {
+    pub scope: &'static str,
+    pub key: String,
+}
+
+/// Floating drag preview chip for reorderable rows.
+pub struct OrderDragPreview(pub SharedString);
+
+impl Render for OrderDragPreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(12.))
+            .py(px(8.))
+            .rounded(px(metrics::RADIUS_CONTROL))
+            .bg(tokens::raised())
+            .border_1()
+            .border_color(tokens::accent_line())
+            .shadow_md()
+            .opacity(0.96)
+            .child(icon("grip", 14., tokens::accent()))
+            .child(
+                div()
+                    .max_w(px(240.))
+                    .truncate()
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .child(self.0.clone()),
+            )
+    }
+}
+
+/// Reusable selection-and-reorder action bar: Select All/Clear, Move Up/Down, Pin to Top ("置顶").
+#[allow(dead_code)]
+#[allow(clippy::too_many_arguments)]
+pub fn reorder_toolbar(
+    id_prefix: &'static str,
+    total_count: usize,
+    selected_count: usize,
+    can_move_up: bool,
+    can_move_down: bool,
+    can_pin_top: bool,
+    on_toggle_select_all: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_move_up: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_move_down: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_pin_top: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    let all_selected = total_count > 0 && selected_count >= total_count;
+    let status_text = if selected_count > 0 {
+        format!("已选 {selected_count} / {total_count} 项 · 可拖动排序或批量操作")
+    } else {
+        format!("共 {total_count} 项 · 单击选择 / Ctrl 增减 / Shift 连选 · 拖拽行可排序")
+    };
+    div()
+        .w_full()
+        .px(px(12.))
+        .py(px(8.))
+        .rounded(px(metrics::RADIUS_CARD))
+        .bg(tokens::subtle())
+        .border_1()
+        .border_color(tokens::border_soft())
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(px(8.))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(180.))
+                .text_size(px(12.))
+                .text_color(if selected_count > 0 {
+                    tokens::accent()
+                } else {
+                    tokens::text_secondary()
+                })
+                .child(status_text),
+        )
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.))
+                .child(
+                    icon_button_active(
+                        ElementId::Name(format!("{id_prefix}-select-all").into()),
+                        "list-checks",
+                        if all_selected {
+                            "取消全选"
+                        } else {
+                            "全选全部"
+                        },
+                        all_selected,
+                    )
+                    .when(total_count == 0, |d| d.opacity(0.35).cursor_default())
+                    .when(total_count > 0, |d| d.on_click(on_toggle_select_all)),
+                )
+                .child(
+                    icon_button(
+                        ElementId::Name(format!("{id_prefix}-move-up").into()),
+                        "arrow-up",
+                        "上移选中项",
+                    )
+                    .when(!can_move_up, |d| d.opacity(0.35).cursor_default())
+                    .when(can_move_up, |d| d.on_click(on_move_up)),
+                )
+                .child(
+                    icon_button(
+                        ElementId::Name(format!("{id_prefix}-move-down").into()),
+                        "arrow-down",
+                        "下移选中项",
+                    )
+                    .when(!can_move_down, |d| d.opacity(0.35).cursor_default())
+                    .when(can_move_down, |d| d.on_click(on_move_down)),
+                )
+                .child(
+                    icon_button_primary(
+                        ElementId::Name(format!("{id_prefix}-pin-top").into()),
+                        "list-start",
+                        if selected_count > 1 {
+                            format!("置顶选中的 {selected_count} 项")
+                        } else {
+                            "置顶选中项".into()
+                        },
+                        can_pin_top,
+                    )
+                    .when(can_pin_top, |d| d.on_click(on_pin_top)),
+                ),
+        )
+}
+
+/// Tail drop zone for dragging any item to the end of a sortable list.
+pub fn reorder_tail_drop_zone(
+    id: impl Into<ElementId>,
+    on_drop: impl Fn(&OrderDragItem, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .w_full()
+        .h(px(28.))
+        .rounded(px(metrics::RADIUS_CONTROL))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(11.))
+        .text_color(tokens::text_tertiary())
+        .drag_over::<OrderDragItem>(|d, _, _, _| {
+            d.border_color(tokens::accent()).bg(tokens::accent_soft())
+        })
+        .on_drop(on_drop)
+        .child("拖到此处移至末尾")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TransitionState, marquee_offset};
+
+    #[test]
+    fn marquee_offset_pauses_scrolls_and_returns_smoothly() {
+        assert_eq!(marquee_offset(0., 1.5), 0.);
+        assert_eq!(marquee_offset(80., 0.5), 0.);
+        let mid = marquee_offset(80., 2.5);
+        assert!(mid > 0. && mid < 80.);
+        assert_eq!(marquee_offset(80., 5.0), 80.);
+        let returning = marquee_offset(80., 7.0);
+        assert!(returning > 0. && returning < 80.);
+    }
+
+    #[test]
+    fn transition_state_only_advances_when_selected_view_changes() {
+        let mut t = TransitionState::default();
+        t.sync(
+            0,
+            0,
+            (false, false),
+            0,
+            0,
+            None,
+            (true, false),
+            false,
+            false,
+            false,
+            false,
+        );
+        assert_eq!(t.page_seq, 0);
+        t.sync(
+            0,
+            0,
+            (false, false),
+            0,
+            0,
+            None,
+            (true, false),
+            false,
+            false,
+            false,
+            false,
+        );
+        assert_eq!(t.page_seq, 0);
+        t.sync(
+            3,
+            1,
+            (true, false),
+            2,
+            4,
+            Some(1),
+            (false, false),
+            true,
+            false,
+            false,
+            false,
+        );
+        assert_eq!(t.page_seq, 1);
+        assert_eq!(t.wb_page_seq, 1);
+        assert_eq!(t.editor_seq, 1);
+        assert_eq!(t.lyric_mode_seq, 1);
+        assert_eq!(t.settings_seq, 1);
+        assert_eq!(t.action_tab_seq, 1);
+        assert_eq!(t.lib_view_seq, 1);
+        assert_eq!(t.popover_seq, 1);
+    }
 }

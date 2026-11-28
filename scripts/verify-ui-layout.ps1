@@ -55,12 +55,13 @@ try {
                 'cover-candidates'{@('match-dialog','candidate-list','cover-candidate','tag-footer','save-tag-button')}
                 'library-menu'{@('library-list','library-footer','library-context-menu')}
                 'settings'{@('match-field-grid')}
-                'workbench-editor'{@('workbench-root','workbench-editor-modal','workbench-editor-footer','workbench-editor-step-list','workbench-editor-parameter-panel')}
-                'workbench-actions'{@('workbench-root','workbench-action-library','workbench-action-list','workbench-action-editor','workbench-action-scroll')}
-                'workbench-action-review'{@('workbench-root','workbench-action-library','workbench-action-import-review')}
+                'workbench-editor'{@('workbench-root','workbench-editor-modal','workbench-editor-footer','workbench-editor-step-list','workbench-editor-parameter-panel');break}
+                'workbench-editor-chat'{@('workbench-root','workbench-chat-toggle','workbench-chat-pane','workbench-chat-history','workbench-chat-footer');break}
+                'workbench-actions'{@('workbench-root','workbench-action-library','workbench-action-editor','workbench-action-scroll','workbench-action-footer');break}
+                'workbench-action-review'{@('workbench-root','workbench-action-library','workbench-action-import-review');break}
                 'workbench-flow-review'{@('workbench-root','workbench-flow-import-review')}
                 'workbench-controls'{@('workbench-root','workbench-files-header','workbench-flow-header')}
-                'workbench-scroll'{@('workbench-root','workbench-files-panel','workbench-flow-panel','workbench-flow-list','workbench-flow-item','workbench-assets-viewport','workbench-sticky-group')}
+                'workbench-scroll'{@('workbench-root','workbench-files-panel','workbench-flow-panel','workbench-flow-list','workbench-assets-viewport','workbench-sticky-group')}
                 'library-folders-dialog'{@('library-list','library-folders-dialog','library-folders-panel')}
                 'library-folders-collapsed'{@('library-list','library-folders-dialog','library-folders-panel')}
                 'match-report'{@('match-report-dialog','match-report-panel')}
@@ -78,18 +79,28 @@ try {
                 $rect=$bounds.$targetName;$window=$bounds.window
                 if($null -eq $rect -or $rect.width -le 0 -or $rect.height -le 0 -or $rect.x -lt -1 -or $rect.y -lt -1 -or ($rect.x+$rect.width) -gt ($window.width+1) -or ($rect.y+$rect.height) -gt ($window.height+1)){throw "Out of bounds: $pageName/$targetName $(ConvertTo-Json $rect -Compress)"}
             }
-            if($pageName -eq 'workbench-editor'){
+            $workbenchRoot=$bounds.'workbench-root'
+            if($pageName -eq 'workbench-editor' -or ($pageName -eq 'workbench-editor-chat' -and $workbenchRoot.width -ge 1060)){
                 $dialog=$bounds.'workbench-editor-modal';$footer=$bounds.'workbench-editor-footer'
+                if($null -eq $dialog -or $null -eq $footer){throw 'Workflow editor and footer must remain available beside the chat on wide windows'}
                 if($footer.y -lt $dialog.y -or ($footer.y+$footer.height) -gt ($dialog.y+$dialog.height+1)){throw 'Workflow editor footer must stay inside the modal'}
                 $stepList=$bounds.'workbench-editor-step-list';$parameterPanel=$bounds.'workbench-editor-parameter-panel'
                 if($null -eq $stepList -or $stepList.height -lt 100){throw 'Workflow editor must keep a bounded, usable step list'}
-                if($null -ne $parameterPanel -and ($parameterPanel.x -lt $dialog.x -or ($parameterPanel.x+$parameterPanel.width) -gt ($dialog.x+$dialog.width+1))){throw 'Selected action parameters must remain inside the workflow editor'}
+                if($null -eq $parameterPanel -or $parameterPanel.height -lt 100 -or $parameterPanel.x -lt $dialog.x -or ($parameterPanel.x+$parameterPanel.width) -gt ($dialog.x+$dialog.width+1) -or ($parameterPanel.y+$parameterPanel.height) -gt ($footer.y+1)){throw 'Selected action parameters must remain usable inside the workflow editor'}
+            }
+            if($pageName -eq 'workbench-editor-chat'){
+                $chat=$bounds.'workbench-chat-pane';$history=$bounds.'workbench-chat-history';$chatFooter=$bounds.'workbench-chat-footer';$editor=$bounds.'workbench-editor-modal'
+                if($history.height -lt 100 -or ($history.y+$history.height) -gt ($chatFooter.y+1) -or ($chatFooter.y+$chatFooter.height) -gt ($chat.y+$chat.height+1)){throw 'Chat must keep a usable history viewport and an accessible footer'}
+                if($workbenchRoot.width -lt 1060){
+                    if($null -ne $editor -or [math]::Abs($chat.width-$workbenchRoot.width) -gt 1){throw 'Narrow chat must take the complete editing area'}
+                }elseif($null -eq $editor -or ($editor.x+$editor.width) -gt ($chat.x+1) -or $chat.width -lt 300){throw 'Wide chat must sit beside the workflow editor'}
             }
             if($pageName -eq 'workbench-scroll'){
                 $panel=$bounds.'workbench-flow-panel';$list=$bounds.'workbench-flow-list'
                 if($null -eq $list -or $list.height -lt 100 -or $list.height -gt ($panel.height-30)){throw 'Workflow list must have its own bounded scroll viewport'}
                 $flowItem=$bounds.'workbench-flow-item'
                 if($null -eq $flowItem -or [math]::Abs($flowItem.height-40) -gt 2){throw 'Workflow rows must remain compact and fill the scroll viewport'}
+                if([math]::Abs($flowItem.x-$list.x) -gt 1 -or [math]::Abs($flowItem.width-$list.width) -gt 1 -or $flowItem.y -ge ($list.y+$list.height) -or ($flowItem.y+$flowItem.height) -le $list.y){throw 'Measured workflow row must intersect and fill its virtualized viewport'}
                 $files=$bounds.'workbench-assets-viewport';$sticky=$bounds.'workbench-sticky-group'
                 $folder=$bounds.'workbench-folder-row';$asset=$bounds.'workbench-grouped-asset';$assetContent=$bounds.'workbench-grouped-asset-content'
                 if($null -eq $sticky -or [math]::Abs($sticky.height-40) -gt 2 -or $sticky.y -lt $files.y -or ($sticky.y+$sticky.height) -gt ($files.y+$files.height+1)){throw 'Workbench folder heading must stay pinned at the compact row height'}
@@ -97,15 +108,12 @@ try {
                 if($null -eq $assetContent -or $assetContent.x -lt ($folder.x+20)){throw 'Workbench file content must be indented beneath its folder heading'}
             }
             if($pageName -eq 'workbench-actions'){
-                $dialog=$bounds.'workbench-action-library';$list=$bounds.'workbench-action-list';$editor=$bounds.'workbench-action-editor'
-                if($null -eq $dialog -or $null -eq $list -or $null -eq $editor){throw 'Action library probes are missing'}
-                $minimumDialogWidth=[math]::Min(700,$bounds.window.width-300)
-                if($dialog.width -lt $minimumDialogWidth -or $dialog.height -lt 480){throw 'Action library dialog must provide a wider, taller editing area'}
-                $scroll=$bounds.'workbench-action-scroll'
-                if($null -eq $scroll -or $scroll.height -lt 120 -or $scroll.y -lt $dialog.y -or ($scroll.y+$scroll.height) -gt ($dialog.y+$dialog.height+1)){throw 'Action editor must have a visible, independently scrollable content area'}
-                $overlapX=($list.x -lt ($editor.x+$editor.width-1)) -and ($editor.x -lt ($list.x+$list.width-1))
-                $overlapY=($list.y -lt ($editor.y+$editor.height-1)) -and ($editor.y -lt ($list.y+$list.height-1))
-                if($overlapX -and $overlapY){throw 'Action library list and editor overlap'}
+                $dialog=$bounds.'workbench-action-library';$editor=$bounds.'workbench-action-editor'
+                if($null -eq $dialog -or $null -eq $editor){throw 'Action designer probes are missing'}
+                if([math]::Abs($dialog.width-$workbenchRoot.width) -gt 1 -or [math]::Abs($dialog.height-$workbenchRoot.height) -gt 1){throw 'Action library must fill the workbench content area'}
+                $scroll=$bounds.'workbench-action-scroll';$footer=$bounds.'workbench-action-footer'
+                if($null -eq $scroll -or $scroll.height -lt 120 -or $scroll.y -lt $editor.y -or ($scroll.y+$scroll.height) -gt ($footer.y+1)){throw 'Action editor must have a visible, independently scrollable content area'}
+                if($null -eq $footer -or $footer.height -lt 34 -or ($footer.y+$footer.height) -gt ($dialog.y+$dialog.height+1)){throw 'Action save button must stay in the fixed footer'}
             }
             if($pageName -like 'library*'){
                 $item=if($pageName -eq 'library-grouped'){$bounds.'library-grouped-track'}else{$bounds.'library-item'}

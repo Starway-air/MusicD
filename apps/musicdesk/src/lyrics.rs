@@ -77,20 +77,112 @@ pub(crate) fn mark_word(
 }
 /// Select by playback time rather than document order (TTML may contain parallel groups).
 pub(crate) fn playing_line(lines: &[Line], position: u64) -> Option<usize> {
+    let latest = lines
+        .iter()
+        .filter_map(|line| line.time_ms.filter(|&start| start <= position))
+        .max()?;
     lines
         .iter()
         .enumerate()
-        .filter(|(_, l)| {
-            l.time_ms.is_some_and(|t| t <= position) && l.end_ms.is_none_or(|end| position < end)
+        .filter(|(_, line)| {
+            line_has_lyrics(line)
+                && line.time_ms.is_some_and(|start| {
+                    start <= position
+                        && match line.end_ms {
+                            Some(end) => position < end,
+                            None => {
+                                start == latest
+                                    && line.words.last().is_none_or(|word| {
+                                        word.end <= word.start || position < word.end
+                                    })
+                            }
+                        }
+                })
         })
-        .max_by_key(|(_, l)| l.time_ms)
-        .map(|(i, _)| i)
+        .max_by_key(|(_, line)| (line.time_ms, !line.background, line.voice != "v2"))
+        .map(|(index, _)| index)
+}
+
+pub(crate) fn display_line_state(
+    lines: &[Line],
+    position: u64,
+) -> Option<(usize, bool, Option<usize>)> {
+    let visible = || {
+        lines.iter().enumerate().filter_map(|(index, line)| {
+            Some((index, line, line.time_ms?)).filter(|(_, line, _)| line_has_lyrics(line))
+        })
+    };
+    let active = playing_line(lines, position);
+    let current = active.or_else(|| {
+        visible()
+            .filter(|(_, _, start)| *start <= position)
+            .max_by_key(|(_, line, start)| (*start, !line.background, line.voice != "v2"))
+            .map(|(index, _, _)| index)
+    })?;
+    let start = lines[current].time_ms?;
+    let next = visible()
+        .filter(|(_, _, time)| *time > start)
+        .min_by_key(|(_, line, time)| (*time, line.background, line.voice == "v2"))
+        .map(|(index, _, _)| index);
+    Some((current, active.is_some(), next))
+}
+
+fn line_has_lyrics(line: &Line) -> bool {
+    !line.text.trim().is_empty() || line.words.iter().any(|word| !word.text.trim().is_empty())
 }
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Word {
     pub start: u64,
     pub end: u64,
     pub text: String,
+}
+
+#[cfg(test)]
+#[test]
+fn playback_keeps_the_latest_line_through_instrumental_gaps() {
+    let document = Document::parse(
+        "[00:01.00]作曲：例\n[00:15.00]<00:15.00>唱<00:18.50>\n[00:20.00]\n[00:25.00]<00:25.00>续<00:28.00>",
+    );
+    let lines = &document.lines;
+    assert_eq!(display_line_state(lines, 999), None);
+    assert_eq!(display_line_state(lines, 14999), Some((0, true, Some(1))));
+    assert_eq!(display_line_state(lines, 15000), Some((1, true, Some(3))));
+    assert_eq!(playing_line(lines, 18600), None);
+    assert_eq!(display_line_state(lines, 18600), Some((1, false, Some(3))));
+    assert_eq!(display_line_state(lines, 21000), Some((1, false, Some(3))));
+    assert_eq!(display_line_state(lines, 30000), Some((3, false, None)));
+}
+
+#[cfg(test)]
+#[test]
+fn tail_word_and_coincident_voices_respect_the_next_distinct_timestamp() {
+    let document = Document::parse("[00:01.00]<00:01.00>首<00:02.00>尾\n[00:05.00]下一句");
+    assert_eq!(document.lines[0].words[1].end, 5000);
+    assert_eq!(playing_line(&document.lines, 4000), Some(0));
+    assert_eq!(playing_line(&document.lines, 5000), Some(1));
+
+    let lines = vec![
+        Line {
+            time_ms: Some(5000),
+            text: "下一句".into(),
+            ..Default::default()
+        },
+        Line {
+            time_ms: Some(1000),
+            text: "主唱".into(),
+            ..Default::default()
+        },
+        Line {
+            time_ms: Some(1000),
+            end_ms: Some(6000),
+            text: "背景".into(),
+            background: true,
+            ..Default::default()
+        },
+    ];
+    assert_eq!(display_line_state(&lines, 2000), Some((1, true, Some(0))));
+    assert_eq!(playing_line(&lines, 5000), Some(0));
+    assert_eq!(playing_line(&lines[..=2], 5999), Some(0));
 }
 /// Stable identity of a lyric line inside the current document.
 ///
@@ -360,6 +452,21 @@ impl Document {
         if multi {
             doc.lines.sort_by_key(|l| l.time_ms.unwrap_or(u64::MAX));
         }
+        let mut starts = doc
+            .lines
+            .iter()
+            .filter_map(|line| line.time_ms)
+            .collect::<Vec<_>>();
+        starts.sort_unstable();
+        for line in &mut doc.lines {
+            let Some(word) = line.words.last_mut().filter(|word| word.end <= word.start) else {
+                continue;
+            };
+            let next = starts.get(starts.partition_point(|&start| start <= word.start));
+            if let Some(&end) = next {
+                word.end = end;
+            }
+        }
         doc
     }
     pub fn losses(&self, format: Output) -> Vec<&'static str> {
@@ -421,7 +528,16 @@ impl Document {
         let mut lines = self.lines.iter().collect::<Vec<_>>();
         lines.sort_by_key(|l| l.time_ms.unwrap_or(0));
         for l in lines {
-            let stamp = l.time_ms.map(format_time).unwrap_or_default();
+            let stamp = l
+                .time_ms
+                .map(|ms| {
+                    if format == Output::Lrc {
+                        format_lrc_time(ms)
+                    } else {
+                        format_time(ms)
+                    }
+                })
+                .unwrap_or_default();
             let text = if matches!(format, Output::Enhanced | Output::Spl) && !l.words.is_empty() {
                 if format == Output::Spl {
                     format!(
@@ -475,7 +591,10 @@ impl Document {
             && let Ok(xml) = roxmltree::Document::parse(template)
         {
             let nodes: Vec<_> = xml.descendants().filter(|n| n.has_tag_name("p")).collect();
-            if nodes.len() == self.lines.len() {
+            let has_nested_p = nodes
+                .windows(2)
+                .any(|pair| pair[1].range().start < pair[0].range().end);
+            if !has_nested_p && nodes.len() == self.lines.len() {
                 let mut result = template.clone();
                 for (i, node) in nodes.iter().copied().enumerate().rev() {
                     if self.original_lines.get(i) != self.lines.get(i) {
@@ -483,8 +602,9 @@ impl Document {
                             .original_lines
                             .iter()
                             .position(|l| Some(l) == self.lines.get(i))
+                            && let Some(orig_node) = nodes.get(original)
                         {
-                            result.replace_range(node.range(), &template[nodes[original].range()]);
+                            result.replace_range(node.range(), &template[orig_node.range()]);
                             continue;
                         }
                         if let Some(base) = self.original_lines.get(i)
@@ -538,8 +658,10 @@ impl Document {
                         "<body xmlns:ttm=\"http://www.w3.org/ns/ttml#metadata\"><div>",
                     );
                     for (i, line) in self.lines.iter().enumerate() {
-                        if let Some(original) = self.original_lines.iter().position(|l| l == line) {
-                            content.push_str(&template[nodes[original].range()]);
+                        if let Some(original) = self.original_lines.iter().position(|l| l == line)
+                            && let Some(orig_node) = nodes.get(original)
+                        {
+                            content.push_str(&template[orig_node.range()]);
                         } else if let Some(p) = generated_rows.get(i) {
                             content.push_str(&generated[p.range()]);
                         }
@@ -667,15 +789,19 @@ impl Document {
                 .iter()
                 .flat_map(|word| {
                     let parts = crate::syllables::tokenize(&word.text, true);
-                    let total = word.text.chars().count().max(1) as u64;
-                    let duration = word.end.saturating_sub(word.start);
-                    let mut consumed = 0;
+                    let total = word.text.chars().count().max(1) as u128;
+                    let duration = word.end.saturating_sub(word.start) as u128;
+                    let mut consumed = 0u128;
                     parts.into_iter().map(move |text| {
-                        let start = word.start + duration * consumed / total;
-                        consumed += text.chars().count() as u64;
+                        let start = word
+                            .start
+                            .saturating_add((duration * consumed / total) as u64);
+                        consumed += text.chars().count() as u128;
                         Word {
                             start,
-                            end: word.start + duration * consumed / total,
+                            end: word
+                                .start
+                                .saturating_add((duration * consumed / total) as u64),
                             text,
                         }
                     })
@@ -690,14 +816,17 @@ impl Document {
             }
             let tokens = crate::syllables::tokenize(&l.text, false);
             let start = l.time_ms.unwrap_or(0);
-            let duration = l.end_ms.unwrap_or(start + 3000).saturating_sub(start);
-            let count = tokens.len().max(1) as u64;
+            let duration = l
+                .end_ms
+                .unwrap_or(start.saturating_add(3000))
+                .saturating_sub(start) as u128;
+            let count = tokens.len().max(1) as u128;
             l.words = tokens
                 .into_iter()
                 .enumerate()
                 .map(|(i, text)| Word {
-                    start: start + duration * i as u64 / count,
-                    end: start + duration * (i + 1) as u64 / count,
+                    start: start.saturating_add((duration * i as u128 / count) as u64),
+                    end: start.saturating_add((duration * (i as u128 + 1) / count) as u64),
                     text,
                 })
                 .collect();
@@ -788,7 +917,8 @@ fn patch_ttml_times(
     {
         return None;
     }
-    let delta = new.time_ms? as i64 - old.time_ms? as i64;
+    let delta_i128 = i128::from(new.time_ms?) - i128::from(old.time_ms?);
+    let delta = i64::try_from(delta_i128).ok()?;
     if old.words.iter().zip(&new.words).any(|(a, b)| {
         a.start.saturating_add_signed(delta) != b.start
             || a.end.saturating_add_signed(delta) != b.end
@@ -1070,46 +1200,91 @@ pub fn parse_ttml(source: &str) -> Result<Document> {
     Ok(out)
 }
 pub fn parse_time(value: &str) -> Option<u64> {
+    const MAX_LYRIC_MS: u64 = 86_400_000;
     let s = value.trim().trim_matches(['[', ']', '<', '>']);
-    if let Some(ms) = s.strip_suffix("ms") {
-        return ms.parse().ok();
-    }
-    if let Some(sec) = s.strip_suffix('s') {
+    let parsed = if let Some(ms) = s.strip_suffix("ms") {
+        ms.parse().ok()?
+    } else if let Some(sec) = s.strip_suffix('s') {
         let t = sec.parse::<f64>().ok()?;
-        return (t.is_finite() && t >= 0.).then_some((t * 1000.) as u64);
-    }
-    if !s.contains(':') {
-        return s.parse().ok();
-    }
-    let parts: Vec<_> = s.split(':').collect();
-    if !(2..=3).contains(&parts.len()) {
-        return None;
-    }
-    let (seconds, fraction) = parts
-        .last()?
-        .split_once('.')
-        .unwrap_or((parts.last()?, "0"));
-    let sec = seconds.parse::<u64>().ok()?;
-    if sec >= 60 || fraction.len() > 3 || !fraction.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let min = parts[parts.len() - 2].parse::<u64>().ok()?;
-    if parts.len() == 3 && min >= 60 {
-        return None;
-    }
-    let hour = if parts.len() == 3 {
-        parts[0].parse::<u64>().ok()?
+        if !t.is_finite() || t < 0. || t > (MAX_LYRIC_MS as f64) / 1000. {
+            return None;
+        }
+        (t * 1000.).round() as u64
+    } else if !s.contains(':') {
+        s.parse().ok()?
     } else {
-        0
+        let parts: Vec<_> = s.split(':').collect();
+        if !(2..=3).contains(&parts.len()) {
+            return None;
+        }
+        let (seconds, fraction) = parts
+            .last()?
+            .split_once('.')
+            .unwrap_or((parts.last()?, "0"));
+        let sec = seconds.parse::<u64>().ok()?;
+        if sec >= 60 || fraction.len() > 3 || !fraction.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let min = parts[parts.len() - 2].parse::<u64>().ok()?;
+        if parts.len() == 3 && min >= 60 {
+            return None;
+        }
+        let hour = if parts.len() == 3 {
+            parts[0].parse::<u64>().ok()?
+        } else {
+            0
+        };
+        hour.checked_mul(3_600_000)?
+            .checked_add(min.checked_mul(60_000)?)?
+            .checked_add(
+                sec * 1000 + fraction.parse::<u64>().ok()? * 10u64.pow(3 - fraction.len() as u32),
+            )?
     };
-    hour.checked_mul(3600000)?
-        .checked_add(min.checked_mul(60000)?)?
-        .checked_add(
-            sec * 1000 + fraction.parse::<u64>().ok()? * 10u64.pow(3 - fraction.len() as u32),
-        )
+    (parsed <= MAX_LYRIC_MS).then_some(parsed)
 }
 pub fn format_time(ms: u64) -> String {
     format!("[{:02}:{:02}.{:03}]", ms / 60000, ms / 1000 % 60, ms % 1000)
+}
+
+/// Standard two-digit centisecond LRC timestamp (`[mm:ss.xx]`) compatible with external players.
+pub fn format_lrc_time(ms: u64) -> String {
+    format!(
+        "[{:02}:{:02}.{:02}]",
+        ms / 60000,
+        ms / 1000 % 60,
+        (ms % 1000) / 10
+    )
+}
+
+/// Convert rich lyric formats (TTML, QRC, YRC, Enhanced LRC, subtitles) into
+/// standard line-level LRC suitable for embedding into audio file tags.
+pub fn embedded_lrc(source: &str) -> String {
+    let cleaned = clean_import(source);
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let is_rich = trimmed.starts_with('<')
+        || trimmed.contains("<tt")
+        || trimmed.contains("LyricContent=")
+        || trimmed.contains("-->")
+        || trimmed.lines().any(|l| {
+            let l = l.trim();
+            l.starts_with("Dialogue:")
+                || l.starts_with('{')
+                || (l.starts_with('[')
+                    && l.find(']')
+                        .is_some_and(|i| l[1..i].contains(',') && l[i + 1..].contains('(')))
+                || (l.contains('<') && l.contains('>'))
+        });
+    if !is_rich {
+        return cleaned;
+    }
+    let doc = Document::parse(&cleaned);
+    if doc.lines.is_empty() {
+        return cleaned;
+    }
+    doc.render(Output::Lrc)
 }
 pub struct Playback {
     _stream: rodio::OutputStream,
@@ -1244,6 +1419,17 @@ mod sidecar_tests {
             super::sidecar_text("[ar:Artist]\n[00:01.00]hello"),
             "[ar:Artist]\n[00:01.00]hello"
         );
+    }
+
+    #[test]
+    fn embedded_lrc_normalizes_rich_formats_to_standard_lrc() {
+        let ttml = r#"<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata"><body><div><p begin="1.25s" end="3s"><span begin="1.25s" end="2s">你</span><span begin="2s" end="3s">好</span><span ttm:role="x-translation">Hello</span></p></div></body></tt>"#;
+        let out = super::embedded_lrc(ttml);
+        assert_eq!(out, "[00:01.25]你好\n[00:01.25]Hello");
+        let yrc = "[1000,2000](1000,400,0)你(1400,600,0)好";
+        assert_eq!(super::embedded_lrc(yrc), "[00:01.00]你好");
+        let plain = "[00:01.000]hello";
+        assert_eq!(super::embedded_lrc(plain), "[00:01.000]hello");
     }
 }
 
@@ -1731,6 +1917,19 @@ mod imported_format_tests {
         );
         assert_eq!(d.lines[0].text, "Always Online");
         assert_eq!(d.lines[0].words.len(), 2);
+    }
+    #[test]
+    fn parse_time_rejects_huge_overflow_values_and_nested_p_ttml_renders_safely() {
+        assert_eq!(super::parse_time("9999999999999999999ms"), None);
+        assert_eq!(super::parse_time("100000s"), None);
+        assert_eq!(super::parse_time("01:02.500"), Some(62_500));
+        let nested = r#"<tt><body><div><p begin="1s" end="4s">Outer<p begin="2s" end="3s">Inner</p></p></div></body></tt>"#;
+        let mut doc = Document::parse(nested);
+        if let Some(first) = doc.lines.first_mut() {
+            first.text.push_str(" edited");
+        }
+        let rendered = doc.render(super::Output::Ttml);
+        assert!(rendered.contains("Outer"));
     }
 }
 

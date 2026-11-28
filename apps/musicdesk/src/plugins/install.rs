@@ -14,7 +14,7 @@ pub async fn import_confirmed(input: String) -> Result<usize> {
 }
 
 async fn import_with_policy(input: String, allow_downgrade: bool) -> Result<usize> {
-    let input = input.trim().to_string();
+    let input = input.trim_start_matches('\u{feff}').trim().to_string();
     if input.is_empty() {
         bail!("请选择文件或输入订阅地址 / 脚本内容")
     }
@@ -58,6 +58,7 @@ async fn import_with_policy(input: String, allow_downgrade: bool) -> Result<usiz
     if plugins.is_empty() {
         bail!("没有找到支持的 LX 脚本或 Lyrico 插件")
     };
+    let package_name = smart_package_name(&package_name, &input, &plugins);
     for p in &mut plugins {
         p.package_id = package_id.clone();
         p.package_name = package_name.clone();
@@ -74,7 +75,9 @@ async fn import_with_policy(input: String, allow_downgrade: bool) -> Result<usiz
                 .then(|| {
                     format!(
                         "{} {} → {}",
-                        incoming.name, current.version, incoming.version
+                        current.display_name(),
+                        current.version,
+                        incoming.version
                     )
                 })
             })
@@ -84,21 +87,55 @@ async fn import_with_policy(input: String, allow_downgrade: bool) -> Result<usiz
         }
     }
     let count = plugins.len();
-    change(|catalog| {
-        for mut p in plugins {
-            if let Some(old) = catalog.plugins.iter_mut().find(|old| old.id == p.id) {
-                p.enabled = old.enabled;
-                p.config = old.config.clone();
-                p.disabled_capabilities = old.disabled_capabilities.clone();
-                p.auto_update = old.auto_update;
-                p.interval_hours = old.interval_hours;
-                *old = p;
-            } else {
-                catalog.plugins.push(p)
+    change(|catalog| merge_imported_plugins(catalog, plugins))?;
+    Ok(count)
+}
+
+fn merge_imported_plugins(catalog: &mut Catalog, plugins: Vec<Plugin>) {
+    for mut p in plugins {
+        if let Some(old) = catalog.plugins.iter_mut().find(|old| old.id == p.id) {
+            p.enabled = old.enabled;
+            p.custom_name = old.custom_name.clone();
+            merge_config_defaults(&mut p.config, &old.config);
+            p.disabled_capabilities = old.disabled_capabilities.clone();
+            p.disabled_sub_sources = old.disabled_sub_sources.clone();
+            p.auto_update = old.auto_update;
+            p.interval_hours = old.interval_hours;
+            if !old.package_id.is_empty() {
+                p.package_id = old.package_id.clone();
+                if !super::is_generic_package_name(&old.package_name) {
+                    p.package_name = old.package_name.clone();
+                }
+            }
+            *old = p;
+        } else {
+            catalog.plugins.push(p)
+        }
+    }
+}
+
+fn smart_package_name(raw_name: &str, input: &str, plugins: &[Plugin]) -> String {
+    if plugins.len() == 1 && super::is_generic_package_name(raw_name) {
+        let candidate = plugins[0].name.trim();
+        if !candidate.is_empty()
+            && candidate != "LX 来源"
+            && !super::is_generic_package_name(candidate)
+        {
+            return candidate.to_owned();
+        }
+        if let Ok(parsed) = reqwest::Url::parse(input)
+            && let Some(segments) = parsed.path_segments()
+        {
+            let parts: Vec<&str> = segments.filter(|s| !s.is_empty()).collect();
+            if parts.len() >= 2 {
+                let parent = parts[parts.len() - 2];
+                if !super::is_generic_package_name(parent) {
+                    return parent.to_owned();
+                }
             }
         }
-    })?;
-    Ok(count)
+    }
+    raw_name.to_owned()
 }
 
 fn compare_versions(incoming: &str, installed: &str) -> Option<std::cmp::Ordering> {
@@ -118,7 +155,7 @@ fn compare_versions(incoming: &str, installed: &str) -> Option<std::cmp::Orderin
     installed.resize(length, 0);
     Some(incoming.cmp(&installed))
 }
-fn normalize_url(url: &str) -> String {
+pub(super) fn normalize_url(url: &str) -> String {
     if url.trim_end_matches('/') == "https://github.com/Replica0110/Lyrico-Plugins" {
         "https://github.com/Replica0110/Lyrico-Plugins/releases/latest/download/catalog.json".into()
     } else {
@@ -215,6 +252,7 @@ async fn parse(data: Vec<u8>, subscription: Option<String>) -> Result<Vec<Plugin
         Ok(out)
     } else {
         let script = String::from_utf8(data)?;
+        let script = script.trim_start_matches('\u{feff}').to_owned();
         if !script.contains("lx") && !script.lines().take(30).any(|l| l.contains("@name")) {
             bail!("裸脚本仅支持 LX 格式；Lyrico 请导入 ZIP 包")
         };
@@ -285,18 +323,21 @@ fn unpack(data: Vec<u8>) -> Result<Vec<(Value, String)>> {
                     .filter(|(name, _)| name.starts_with(&include) && name.ends_with(".js"))
                 {
                     script.push_str(&format!("\n// {name}\n"));
-                    script.push_str(std::str::from_utf8(data)?);
+                    script.push_str(std::str::from_utf8(data)?.trim_start_matches('\u{feff}'));
                     script.push('\n');
                 }
             }
         }
         let entry = manifest["entry"].as_str().unwrap_or("source.js");
         safe_relative(entry)?;
-        script.push_str(std::str::from_utf8(
-            files
-                .get(&format!("{prefix}{entry}"))
-                .context("插件入口不存在")?,
-        )?);
+        script.push_str(
+            std::str::from_utf8(
+                files
+                    .get(&format!("{prefix}{entry}"))
+                    .context("插件入口不存在")?,
+            )?
+            .trim_start_matches('\u{feff}'),
+        );
         let locale = manifest["i18n"]["resources"]["zh-Hans"]
             .as_str()
             .or_else(|| manifest["i18n"]["resources"]["en"].as_str());
@@ -356,6 +397,7 @@ fn make(
         package_name: String::new(),
         id,
         name: manifest["name"].as_str().unwrap_or("Lyrico 来源").into(),
+        custom_name: None,
         version: manifest["versionName"].as_str().unwrap_or("1").into(),
         kind,
         enabled: true,
@@ -368,6 +410,7 @@ fn make(
             })
             .unwrap_or_default(),
         disabled_capabilities: Vec::new(),
+        disabled_sub_sources: Vec::new(),
         sources: json!({}),
         config,
         manifest,
@@ -382,7 +425,7 @@ fn make(
 }
 async fn validate(plugin: &mut Plugin) -> Result<()> {
     invoke(plugin.clone(), "syntax", json!({})).await?;
-    let result = match invoke(plugin.clone(), "inspect", json!({})).await {
+    let result = match invoke(plugin.clone(), "inspect", json!({"config":null})).await {
         Ok(value) => value,
         Err(error) if plugin.kind == Kind::Lx => {
             plugin.capabilities = vec!["musicUrl".into()];
@@ -392,17 +435,20 @@ async fn validate(plugin: &mut Plugin) -> Result<()> {
         Err(error) => return Err(error),
     };
     if plugin.kind == Kind::Lx {
-        plugin.sources = result["sources"].clone();
-        if !plugin.sources.is_object() {
-            bail!("LX 脚本未声明来源")
-        };
-        plugin.capabilities = vec!["musicUrl".into()];
-        if !plugin.sources.as_object().unwrap().values().any(|s| {
-            s["actions"]
-                .as_array()
-                .is_some_and(|a| a.iter().any(|v| v == "musicUrl"))
-        }) {
-            bail!("LX 脚本不支持 musicUrl")
+        let sources = &result["sources"];
+        plugin.capabilities = lx_capabilities(sources)?;
+        plugin.sources = sources.clone();
+        if let Some(fields) = result["configFields"].as_array() {
+            plugin.manifest["configFields"] = Value::Array(fields.clone());
+            for field in fields {
+                if let Some(key) = field["key"].as_str().filter(|key| !key.is_empty()) {
+                    plugin.config[key] = if field["type"] == "password" || field["secret"] == true {
+                        Value::Null
+                    } else {
+                        field["defaultValue"].clone()
+                    };
+                }
+            }
         }
     } else if !plugin
         .capabilities
@@ -412,6 +458,188 @@ async fn validate(plugin: &mut Plugin) -> Result<()> {
         bail!("插件没有支持的能力")
     };
     Ok(())
+}
+fn lx_capabilities(sources: &Value) -> Result<Vec<String>> {
+    let sources = sources.as_object().context("LX 脚本未声明来源")?;
+    if !sources
+        .values()
+        .any(|source| source_obj_has_action(source, "musicUrl"))
+    {
+        bail!("LX 脚本不支持 musicUrl");
+    }
+    let mut capabilities = vec!["musicUrl".into()];
+    if sources
+        .values()
+        .any(|source| source_obj_has_action(source, "search"))
+    {
+        capabilities.push("search".into());
+    }
+    Ok(capabilities)
+}
+fn merge_config_defaults(defaults: &mut Value, existing: &Value) {
+    if let (Some(defaults), Some(existing)) = (defaults.as_object_mut(), existing.as_object()) {
+        defaults.extend(existing.clone());
+    }
+}
+
+#[cfg(all(test, windows))]
+#[tokio::test]
+async fn chksz_credential_search_and_audio_probe_roundtrip() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    struct TemporaryCredential(keyring::Entry);
+    impl Drop for TemporaryCredential {
+        fn drop(&mut self) {
+            let _ = self.0.delete_credential();
+        }
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let root = format!("http://{}", listener.local_addr().unwrap());
+    let script = include_str!("../../../../plugins/chksz-music-source.js");
+    let config = json!({"apiKey":"offline-fixture+034"});
+    let script = script.replacen(
+        "const root = 'https://api.chksz.com';",
+        &format!("const root = '{root}';"),
+        1,
+    );
+    let mut plugin = parse(script.into_bytes(), None).await.unwrap().remove(0);
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    plugin.id = format!("lx.chksz-test.{}.{nonce}", std::process::id());
+    let credential = TemporaryCredential(super::credential_entry(&plugin.id).unwrap());
+    assert!(matches!(
+        credential.0.get_password(),
+        Err(keyring::Error::NoEntry)
+    ));
+
+    validate(&mut plugin).await.unwrap();
+    assert!(plugin.last_error.is_none());
+    assert!(plugin.supports("search"));
+    assert_eq!(plugin.manifest["configFields"][0]["key"], "apiKey");
+    assert_eq!(plugin.manifest["configFields"][0]["secret"], true);
+    assert!(super::save_plugin_config(&plugin.id, &Value::Null).is_err());
+    super::save_plugin_config(&plugin.id, &config).unwrap();
+    let attrs = credential.0.inner.get_attributes().unwrap();
+    assert!(attrs["target_name"].contains(&plugin.id));
+    assert!(attrs["target_name"].contains("MusicDesk.Plugins"));
+    assert_eq!(
+        credential.0.get_password().unwrap().len(),
+        config.to_string().len()
+    );
+    let oversized = json!({"apiKey":"x".repeat(2048)});
+    let error = super::save_plugin_config(&plugin.id, &oversized)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("2560"));
+    assert_eq!(super::config_for(&plugin), config);
+    plugin.config = Value::Null;
+    assert_eq!(super::config_for(&plugin), config);
+
+    listener.set_nonblocking(true).unwrap();
+    let server = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        let mut requests = 0;
+        while requests < 4 && std::time::Instant::now() < deadline {
+            let (mut connection, _) = match listener.accept() {
+                Ok(value) => value,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(10));
+                    continue;
+                }
+                Err(error) => panic!("mock accept: {error}"),
+            };
+            requests += 1;
+            connection
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0; 2048];
+            while !request.ends_with(b"\r\n\r\n") {
+                let length = connection.read(&mut chunk).unwrap();
+                assert!(length > 0);
+                request.extend_from_slice(&chunk[..length]);
+            }
+            let request = String::from_utf8(request).unwrap();
+            let route = request
+                .lines()
+                .next()
+                .unwrap()
+                .split_whitespace()
+                .nth(1)
+                .unwrap();
+            let write_json = |connection: &mut std::net::TcpStream, status: &str, data: Value| {
+                let body = data.to_string();
+                write!(connection, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            };
+            match route {
+                route
+                    if route.starts_with("/api/163_search?")
+                        && route.contains("keyword=fixture") =>
+                {
+                    assert!(route.contains("apikey=offline-fixture%2B034"));
+                    write_json(
+                        &mut connection,
+                        "200 OK",
+                        json!({"code":200,"data":{"songs":[{"id":12,"name":"离线歌曲","artists":[{"name":"测试歌手"}]}]}}),
+                    );
+                }
+                route if route.starts_with("/api/163_music?") => {
+                    assert!(
+                        route.contains("apikey=offline-fixture%2B034")
+                            && route.contains("id=12")
+                            && route.contains("level=lossless")
+                    );
+                    write_json(
+                        &mut connection,
+                        "200 OK",
+                        json!({"code":200,"data":[{"url":format!("{root}/fixture.flac"),"format":"flac","level":"lossless"}]}),
+                    );
+                }
+                "/fixture.flac" => {
+                    assert!(request.to_ascii_lowercase().contains("range: bytes=0-15"));
+                    write!(connection, "HTTP/1.1 206 Partial Content\r\nContent-Type: audio/flac\r\nContent-Range: bytes 0-15/10000\r\nContent-Length: 16\r\nConnection: close\r\n\r\n").unwrap();
+                    connection
+                        .write_all(b"fLaC\0\0\0\x22\0\0\0\0\0\0\0\0")
+                        .unwrap();
+                }
+                _ => {
+                    write_json(
+                        &mut connection,
+                        "401 Unauthorized",
+                        json!({"code":401,"msg":"offline-fixture+034"}),
+                    );
+                }
+            }
+        }
+        assert_eq!(requests, 4);
+    });
+    let songs = super::bridge::search_lx(plugin.clone(), "netease", "wy", "网易云音乐", "fixture")
+        .await
+        .unwrap();
+    assert_eq!(songs[0].title, "离线歌曲");
+    let (descriptor, metadata) =
+        super::bridge::resolve_plugin(plugin.clone(), &songs[0], "lossless")
+            .await
+            .unwrap();
+    assert_eq!(descriptor.size_bytes, Some(10000));
+    assert_eq!(descriptor.format, "flac");
+    assert_eq!(metadata["quality"], "lossless");
+    let error = super::bridge::search_lx(plugin, "netease", "wy", "网易云音乐", "bad")
+        .await
+        .unwrap_err();
+    assert!(error.contains("API Key 无效"));
+    assert!(!error.contains("offline-fixture"));
+    server.join().unwrap();
+    credential.0.delete_credential().unwrap();
+    assert!(matches!(
+        credential.0.get_password(),
+        Err(keyring::Error::NoEntry)
+    ));
 }
 pub async fn update_due(force: bool) -> Result<usize> {
     let ids = catalog()
@@ -442,7 +670,7 @@ pub async fn update_selected(ids: Vec<String>) -> Result<usize> {
     let mut updated = 0;
     for url in urls {
         let result = async {
-            let mut plugins = fetch(&url, 0).await?;
+            let mut plugins = fetch(&normalize_url(&url), 0).await?;
             plugins.retain(|p| ids.contains(&p.id));
             for p in &mut plugins {
                 validate(p).await?;
@@ -495,10 +723,12 @@ fn apply_subscription_update(
                 let changed = old.script != p.script;
                 updated += usize::from(changed);
                 p.enabled = old.enabled;
-                p.config = old.config.clone();
+                p.custom_name = old.custom_name.clone();
+                merge_config_defaults(&mut p.config, &old.config);
                 p.auto_update = old.auto_update;
                 p.interval_hours = old.interval_hours;
                 p.disabled_capabilities = old.disabled_capabilities.clone();
+                p.disabled_sub_sources = old.disabled_sub_sources.clone();
                 p.package_id = old.package_id.clone();
                 p.package_name = old.package_name.clone();
                 if !changed {
@@ -519,14 +749,72 @@ fn apply_subscription_update(
 }
 #[cfg(test)]
 mod tests {
-    use super::{apply_subscription_update, safe_relative, unpack};
+    use super::{
+        apply_subscription_update, lx_capabilities, make, merge_imported_plugins, safe_relative,
+        unpack,
+    };
     use crate::plugins::{Catalog, Kind, engine::tests::fixture};
+    use serde_json::json;
+
+    #[test]
+    fn reimport_and_subscription_updates_preserve_disabled_sub_sources() {
+        let url = "https://example.invalid/source.js";
+        let plugin = |script: &str| {
+            make(
+                Kind::Lx,
+                json!({"id": "chksz.update"}),
+                script.into(),
+                Some(url.into()),
+            )
+            .unwrap()
+        };
+        let mut current = plugin("old");
+        assert!(current.disabled_sub_sources.is_empty());
+        current.disabled_sub_sources = vec!["kg".into(), "custom_hi".into()];
+        let mut catalog = Catalog {
+            plugins: vec![current],
+            ..Catalog::default()
+        };
+        merge_imported_plugins(&mut catalog, vec![plugin("reimported")]);
+        assert_eq!(catalog.plugins[0].script, "reimported");
+        assert_eq!(catalog.plugins[0].disabled_sub_sources, ["kg", "custom_hi"]);
+        assert_eq!(
+            apply_subscription_update(&mut catalog, url, Some(vec![plugin("updated")])),
+            1
+        );
+        assert_eq!(catalog.plugins[0].script, "updated");
+        assert_eq!(catalog.plugins[0].disabled_sub_sources, ["kg", "custom_hi"]);
+        assert_eq!(
+            super::apply_selected_update(
+                &mut catalog,
+                url,
+                &["chksz.update".into()],
+                Some(vec![plugin("selected")])
+            ),
+            1
+        );
+        assert_eq!(catalog.plugins[0].disabled_sub_sources, ["kg", "custom_hi"]);
+    }
+
+    #[test]
+    fn lx_validation_accepts_malformed_siblings_with_a_music_source() {
+        let mut sources = json!({
+            "local": {"actions": ["search"]},
+            "null": null,
+            "scalar": "musicUrl",
+            "bad_actions": {"actions": "musicUrl"},
+        });
+        assert!(lx_capabilities(&sources).is_err());
+        sources["WY"] = json!({"actions": [null, "musicUrl", "search"]});
+        assert_eq!(lx_capabilities(&sources).unwrap(), ["musicUrl", "search"]);
+    }
     #[test]
     fn subscription_failure_preserves_code_and_update_preserves_preferences() {
         let url = "https://example.invalid/source.js";
         let mut p = fixture("old", Kind::Lx);
         p.subscription = Some(url.into());
         p.enabled = false;
+        p.custom_name = Some("自定义来源".into());
         p.disabled_capabilities = vec!["musicUrl".into()];
         p.interval_hours = 72;
         let mut catalog = Catalog {
@@ -544,6 +832,7 @@ mod tests {
         );
         assert_eq!(catalog.plugins[0].script, "new");
         assert!(!catalog.plugins[0].enabled);
+        assert_eq!(catalog.plugins[0].display_name(), "自定义来源");
         assert_eq!(catalog.plugins[0].interval_hours, 72);
         assert_eq!(catalog.plugins[0].disabled_capabilities, ["musicUrl"]);
         // An in-flight update cannot revive a removed or resubscribed source.
@@ -634,5 +923,47 @@ mod selected_update_tests {
         apply_selected_update(&mut c, url, &["a".into()], None);
         assert!(c.plugins[0].last_error.is_some());
         assert!(c.plugins[1].last_error.is_none());
+    }
+
+    #[test]
+    fn smart_package_name_replaces_generic_latest_js() {
+        let url = "https://gh-proxy.org/raw.githubusercontent.com/pdone/lx-music-source/main/changqing/latest.js";
+        let mut p = fixture("", Kind::Lx);
+        p.name = "长青音源".into();
+        assert_eq!(
+            super::smart_package_name("latest.js", url, &[p.clone()]),
+            "长青音源"
+        );
+        p.name = "LX 来源".into();
+        assert_eq!(
+            super::smart_package_name("latest.js", url, &[p.clone()]),
+            "changqing"
+        );
+        assert_eq!(
+            super::smart_package_name("custom-bundle.zip", url, &[p]),
+            "custom-bundle.zip"
+        );
+    }
+
+    #[test]
+    fn plugin_health_tracks_consecutive_failures_and_resets_on_success() {
+        let id = "test.health.plugin.unique";
+        crate::plugins::reset_plugin_health(id);
+        let _ = crate::plugins::record_plugin_failure(id, "HTTP 404");
+        let _ = crate::plugins::record_plugin_failure(id, "HTTP 404");
+        let _ = crate::plugins::record_plugin_failure(id, "HTTP 403");
+        {
+            let map = crate::plugins::health_store()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            assert_eq!(map.get(id).map(|(n, _)| *n), Some(3));
+        }
+        crate::plugins::record_plugin_success(id);
+        {
+            let map = crate::plugins::health_store()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            assert!(map.get(id).is_none());
+        }
     }
 }

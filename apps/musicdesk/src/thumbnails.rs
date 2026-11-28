@@ -70,6 +70,7 @@ impl MusicDesk {
         {
             self.thumbnail_loading.insert(key.clone());
             let id = key.clone();
+            let is_local = local.is_some();
             let task = self.runtime.spawn(async move {
                 let _permit = LOADS.acquire().await.ok()?;
                 let bytes = if let Some(path) = local {
@@ -89,6 +90,10 @@ impl MusicDesk {
                 let image = task.await.ok().flatten();
                 let _ = this.update(cx, |this, cx| {
                     this.thumbnail_loading.remove(&id);
+                    if image.is_none() && !is_local {
+                        cx.notify();
+                        return;
+                    }
                     if this.thumbnail_cache.len() >= 128
                         && let Some(key) = this.thumbnail_cache.keys().next().cloned()
                     {

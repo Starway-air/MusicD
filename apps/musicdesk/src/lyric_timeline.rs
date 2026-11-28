@@ -162,8 +162,7 @@ impl MusicDesk {
         let width = (self.workspace_width - 32.).max(1.);
         let cells = self.lyric_timeline.bounds.clone();
         let position = self
-            .playback
-            .as_ref()
+            .lyric_playback()
             .map(|p| p.sink.get_pos().as_millis() as u64);
         let words = self
             .lyric_document
@@ -340,10 +339,11 @@ impl MusicDesk {
                     let ratio = ((f32::from(e.position.x) - f32::from(bounds.origin.x))
                         / f32::from(bounds.size.width).max(1.))
                     .clamp(0., 1.);
-                    if let Some(p) = &this.playback {
-                        let _ = p.sink.try_seek(std::time::Duration::from_millis(
-                            start + (ratio * span as f32) as u64,
-                        ));
+                    let target = start + (ratio * span as f32) as u64;
+                    if this.lyric_playback().is_some() {
+                        let _ = this.audition.seek_ms(target);
+                        this.update_audition_lyric_line(target);
+                        this.lyric_last_followed_line = None;
                     }
                     cx.notify();
                 }),

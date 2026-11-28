@@ -18,13 +18,22 @@ fn execute_with_limit(request: Request, limit: Duration) -> Result<Value> {
     runtime.set_memory_limit(96 * 1024 * 1024);
     runtime.set_max_stack_size(1024 * 1024);
     let end = Instant::now() + limit;
+    let inspect = request.method == "inspect";
     runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() > end)));
     let context = JsContext::full(&runtime)?;
     context.with(|ctx| -> Result<()> {
-        ctx.globals().set("__host", Function::new(ctx.clone(), |input: String| -> String {
+        ctx.globals().set("__host", Function::new(ctx.clone(), move |input: String| -> String {
             let result = (|| {
                 let v: Value = serde_json::from_str(&input)?;
-                dispatch(v["op"].as_str().unwrap_or_default(), v["args"].as_array().context("args")?)
+                let op = v["op"].as_str().unwrap_or_default();
+                let args = v["args"].as_array().context("args")?;
+                if op == "http" {
+                    let remaining = end.saturating_duration_since(Instant::now());
+                    let maximum = if inspect { Duration::from_secs(5) } else { Duration::from_secs(20) };
+                    http(args, remaining.min(maximum))
+                } else {
+                    dispatch(op, args)
+                }
             })();
             match result {
                 Ok(value) => json!({"value":value}).to_string(),
@@ -42,17 +51,18 @@ fn execute_with_limit(request: Request, limit: Duration) -> Result<Value> {
         });
         ctx.eval::<(), _>(format!("Object.assign(globalThis,{}); var __result=null;", defaults))?;
         ctx.eval::<(), _>(include_str!("host.js"))?;
+        let script = request.plugin.script.trim_start_matches('\u{feff}');
         if request.method == "syntax" {
-            ctx.eval::<Function, _>(format!("new Function({})", json!(request.plugin.script)))?;
+            ctx.eval::<Function, _>(format!("new Function({})", json!(script)))?;
             ctx.globals().set("__result", r#"{"value":{"ok":true}}"#)?;
             return Ok(());
         }
-        if ctx.eval::<(), _>(request.plugin.script.as_str()).is_err() {
+        if ctx.eval::<(), _>(script).is_err() {
             bail!("Plugin initialization failed");
         }
-        ctx.eval::<(), _>("__run();")?;
         Ok(())
     })?;
+    let mut pumps = 0;
     for _ in 0..10000 {
         if context
             .with(|c| c.globals().get::<_, Option<String>>("__result"))?
@@ -64,20 +74,34 @@ fn execute_with_limit(request: Request, limit: Duration) -> Result<Value> {
             .execute_pending_job()
             .map_err(|_| anyhow::anyhow!("Plugin job failed"))?
         {
-            bail!("插件没有完成请求")
+            if pumps >= 512 || !context.with(|ctx| ctx.eval::<bool, _>("globalThis.__run()"))? {
+                bail!("插件没有完成请求")
+            }
+            pumps += 1;
         }
     }
     let text = context.with(|c| c.globals().get::<_, String>("__result"))?;
     let result: Value = serde_json::from_str(&text)?;
     if result.get("error").is_some() {
+        let mut message = result["error"]
+            .as_str()
+            .unwrap_or("unknown")
+            .split("http")
+            .next()
+            .unwrap_or("error")
+            .to_owned();
+        if let Some(config) = request.argument["config"].as_object() {
+            for secret in config
+                .values()
+                .filter_map(Value::as_str)
+                .filter(|value| !value.is_empty())
+            {
+                message = message.replace(secret, "[已隐藏]");
+            }
+        }
         bail!(
             "Plugin call failed: {}",
-            result["error"]
-                .as_str()
-                .unwrap_or("unknown")
-                .split("http")
-                .next()
-                .unwrap_or("error")
+            message.chars().take(500).collect::<String>()
         )
     }
     Ok(result["value"].clone())
@@ -150,19 +174,12 @@ fn dispatch(op: &str, a: &[Value]) -> Result<Value> {
             let mode = text(at(1));
             let key = bytes(at(2));
             let iv = bytes(at(3));
-            let out = if mode.ends_with("ecb") {
-                aes_ecb(&input, &key, true)?
-            } else if mode == "aes-128-cbc" {
-                use aes::cipher::block_padding::Pkcs7;
-                let mut buffer = vec![0; input.len() + 16];
-                buffer[..input.len()].copy_from_slice(&input);
-                cbc::Encryptor::<aes::Aes128>::new_from_slices(&key, &iv)
-                    .map_err(|_| anyhow::anyhow!("AES key"))?
-                    .encrypt_padded_mut::<Pkcs7>(&mut buffer, input.len())
-                    .map_err(|_| anyhow::anyhow!("AES padding"))?
-                    .to_vec()
-            } else {
-                bail!("Unsupported AES mode")
+            let encrypt = at(4).as_bool().unwrap_or(true);
+            let out = match mode {
+                "aes-128-ecb" => aes_ecb(&input, &key, encrypt)?,
+                "aes-128-cbc" => aes_cbc::<aes::Aes128>(&input, &key, &iv, encrypt)?,
+                "aes-256-cbc" => aes_cbc::<aes::Aes256>(&input, &key, &iv, encrypt)?,
+                _ => bail!("Unsupported AES mode"),
             };
             json!(out)
         }
@@ -210,10 +227,30 @@ fn dispatch(op: &str, a: &[Value]) -> Result<Value> {
             };
             json!({"href":url.as_str(),"origin":url.origin().ascii_serialization(),"protocol":format!("{}:",url.scheme()),"host":url.host_str(),"hostname":url.host_str(),"pathname":url.path(),"search":url.query().map(|q|format!("?{q}")).unwrap_or_default(),"hash":url.fragment().map(|q|format!("#{q}")).unwrap_or_default()})
         }
-        "http" => http(a)?,
         "xml" => xml(text(at(0)), text(at(1)), at(2))?,
         _ => bail!("Unknown host operation"),
     })
+}
+
+fn aes_cbc<C>(input: &[u8], key: &[u8], iv: &[u8], encrypt: bool) -> Result<Vec<u8>>
+where
+    C: aes::cipher::BlockCipher + BlockEncrypt + BlockDecrypt + KeyInit,
+{
+    use aes::cipher::{BlockDecryptMut, block_padding::Pkcs7};
+    let mut buffer = input.to_vec();
+    let output = if encrypt {
+        buffer.resize(input.len() + 16, 0);
+        cbc::Encryptor::<C>::new_from_slices(key, iv)
+            .map_err(|_| anyhow::anyhow!("AES key or IV"))?
+            .encrypt_padded_mut::<Pkcs7>(&mut buffer, input.len())
+            .map_err(|_| anyhow::anyhow!("AES padding"))?
+    } else {
+        cbc::Decryptor::<C>::new_from_slices(key, iv)
+            .map_err(|_| anyhow::anyhow!("AES key or IV"))?
+            .decrypt_padded_mut::<Pkcs7>(&mut buffer)
+            .map_err(|_| anyhow::anyhow!("AES padding"))?
+    };
+    Ok(output.to_vec())
 }
 fn aes_ecb(input: &[u8], key: &[u8], encrypt: bool) -> Result<Vec<u8>> {
     let cipher = aes::Aes128::new_from_slice(key).map_err(|_| anyhow::anyhow!("AES key"))?;
@@ -246,34 +283,46 @@ fn aes_ecb(input: &[u8], key: &[u8], encrypt: bool) -> Result<Vec<u8>> {
     }
     Ok(out)
 }
-fn http(a: &[Value]) -> Result<Value> {
-    let url = reqwest::Url::parse(text(&a[1]))?;
+fn http(a: &[Value], maximum: Duration) -> Result<Value> {
+    let method_val = a.first().unwrap_or(&Value::Null);
+    let url_val = a.get(1).unwrap_or(&Value::Null);
+    let body_val = a.get(2).unwrap_or(&Value::Null);
+    let options = a.get(3).unwrap_or(&Value::Null);
+    let url = reqwest::Url::parse(text(url_val))?;
     if !matches!(url.scheme(), "http" | "https")
         || !url.username().is_empty()
         || url.password().is_some()
     {
         bail!("URL scheme")
     }
-    let options = &a[3];
-    let timeout = options["readTimeoutMs"]
-        .as_u64()
-        .or_else(|| options["timeout"].as_u64())
-        .unwrap_or(12000)
-        .clamp(500, 20000);
+    if maximum.is_zero() {
+        bail!("HTTP request timed out");
+    }
+    let timeout = Duration::from_millis(
+        options["readTimeoutMs"]
+            .as_u64()
+            .or_else(|| options["timeout"].as_u64())
+            .unwrap_or(12000)
+            .clamp(1, 20000),
+    )
+    .min(maximum);
     let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_millis(timeout))
-        .connect_timeout(Duration::from_secs(8))
+        .timeout(timeout)
+        .connect_timeout(Duration::from_secs(8).min(timeout))
         .redirect(if options["followRedirects"] == false {
             reqwest::redirect::Policy::none()
         } else {
             reqwest::redirect::Policy::limited(5)
         })
         .build()?;
-    let mut request = client
-        .request(reqwest::Method::from_bytes(text(&a[0]).as_bytes())?, url)
-        .header("User-Agent", "MusicDesk/0.1");
+    let method_str = text(method_val);
+    let mut request = client.request(reqwest::Method::from_bytes(method_str.as_bytes())?, url);
+    let mut has_content_type = false;
+    let mut has_user_agent = false;
     if let Some(headers) = options["headers"].as_object() {
         for (k, v) in headers {
+            has_content_type |= k.eq_ignore_ascii_case("content-type");
+            has_user_agent |= k.eq_ignore_ascii_case("user-agent");
             request = request.header(
                 k,
                 if let Some(s) = v.as_str() {
@@ -284,23 +333,31 @@ fn http(a: &[Value]) -> Result<Value> {
             )
         }
     }
-    if a[0] != "GET" {
+    if !has_user_agent {
+        request = request.header(
+            "User-Agent",
+            concat!("MusicDesk/", env!("CARGO_PKG_VERSION")),
+        );
+    }
+    if !method_str.eq_ignore_ascii_case("GET") {
         let body = if let Some(b) = options["bodyBase64"].as_str() {
             STANDARD.decode(b)?
         } else if options["bodyBytes"].is_array() {
             bytes(&options["bodyBytes"])
-        } else if a[2].is_array() {
-            bytes(&a[2])
+        } else if body_val.is_array() {
+            bytes(body_val)
         } else {
-            text(&a[2]).as_bytes().to_vec()
+            text(body_val).as_bytes().to_vec()
         };
         request = request.body(body);
-        if let Some(content) = options["contentType"].as_str() {
+        if !has_content_type && let Some(content) = options["contentType"].as_str() {
             request = request.header("Content-Type", content)
         }
     }
     let response = request.send()?;
-    let status = response.status().as_u16();
+    let status = response.status();
+    let status_message = status.canonical_reason().unwrap_or_default();
+    let status = status.as_u16();
     let headers: serde_json::Map<String, Value> = response
         .headers()
         .iter()
@@ -312,7 +369,7 @@ fn http(a: &[Value]) -> Result<Value> {
         bail!("HTTP response too large")
     }
     Ok(
-        json!({"statusCode":status,"status":status,"code":status,"message":"","headers":headers,"body":String::from_utf8_lossy(&body),"bodyBase64":STANDARD.encode(&body)}),
+        json!({"statusCode":status,"statusMessage":status_message,"status":status,"code":status,"message":"","headers":headers,"body":String::from_utf8_lossy(&body),"bodyBase64":STANDARD.encode(&body)}),
     )
 }
 fn xml(op: &str, input: &str, q: &Value) -> Result<Value> {
@@ -466,9 +523,14 @@ fn xml(op: &str, input: &str, q: &Value) -> Result<Value> {
         }
     }
     let mut output = input.to_string();
-    patches.sort_by_key(|p| std::cmp::Reverse(p.0.start));
+    patches.sort_by_key(|p| (std::cmp::Reverse(p.0.start), std::cmp::Reverse(p.0.end)));
+    let mut last_start = output.len();
     for (range, new) in patches {
-        output.replace_range(range, &new)
+        if range.start > range.end || range.end > last_start {
+            continue;
+        }
+        last_start = range.start;
+        output.replace_range(range, &new);
     }
     Ok(json!(output))
 }
@@ -483,11 +545,13 @@ pub(super) mod tests {
             package_name: String::new(),
             id: "test".into(),
             name: "Test".into(),
+            custom_name: None,
             version: "1".into(),
             kind,
             enabled: true,
             capabilities: vec![],
             disabled_capabilities: vec![],
+            disabled_sub_sources: vec![],
             sources: json!({}),
             config: json!({}),
             manifest: json!({"strings":{}}),
@@ -547,6 +611,92 @@ pub(super) mod tests {
         )
     }
     #[test]
+    fn lx_bom_host_names_timers_and_config_work_together() {
+        let script = "\u{feff}const cache = new Map(), host = 1, response = 2, app = 3, runtime = 4;\n\
+            const { request, inited } = lx.EVENT_NAMES;\n\
+            lx.on(request, async ({ action, info }) => {\n\
+              await new Promise(resolve => setTimeout(resolve, 5));\n\
+              const crypto = lx.utils.crypto;\n\
+              const text = Buffer.from('sample'), key = Buffer.alloc(32), iv = Buffer.alloc(16);\n\
+              const roundtrip = crypto.aesDecrypt(crypto.aesEncrypt(text, 'aes-256-cbc', key, iv), 'aes-256-cbc', key, iv);\n\
+              return [action, info.keyword, lx.currentScriptInfo.config.fixture, __config.fixture, roundtrip.toString(), global === self];\n\
+            });\n\
+            const interval = setInterval(() => { clearInterval(interval); Promise.resolve().then(() => lx.send(inited, { status: true })); }, 1);";
+        let result = execute(Request {
+            plugin: fixture(script, Kind::Lx),
+            method: "search".into(),
+            argument: json!({"source":"wy","info":{"keyword":"needle"},"config":{"fixture":"demo"}}),
+        }).unwrap();
+        assert_eq!(
+            result,
+            json!(["search", "needle", "demo", "demo", "sample", true])
+        );
+    }
+
+    #[test]
+    fn lx_request_serializes_objects_and_retains_raw_reply_bytes() {
+        use std::io::{BufRead, BufReader};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+            let socket = loop {
+                match listener.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::WouldBlock
+                            && std::time::Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(10))
+                    }
+                    Err(error) => panic!("{error}"),
+                }
+            };
+            socket
+                .set_read_timeout(Some(std::time::Duration::from_secs(4)))
+                .unwrap();
+            let mut socket = BufReader::new(socket);
+            let mut length = 0;
+            let mut header_count = 0;
+            loop {
+                let mut line = String::new();
+                assert!(socket.read_line(&mut line).unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                let line = line.to_ascii_lowercase();
+                if let Some(value) = line.strip_prefix("content-length:") {
+                    length = value.trim().parse::<usize>().unwrap();
+                }
+                if let Some(value) = line.strip_prefix("content-type:") {
+                    assert_eq!(value.trim(), "application/json");
+                    header_count += 1;
+                }
+            }
+            assert_eq!(header_count, 1);
+            let mut body = vec![0; length];
+            std::io::Read::read_exact(&mut socket, &mut body).unwrap();
+            assert_eq!(body, br#"{"prompt":"ok"}"#);
+            std::io::Write::write_all(
+                socket.get_mut(),
+                b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\n{\"ok\": true}",
+            )
+            .unwrap();
+        });
+        let result = execute(Request {
+            plugin: fixture(
+                "lx.send('inited', {status:true}); lx.on('request', ({info}) => new Promise((resolve, reject) => lx.request(info.url, {method:'POST', headers:{'cOnTent-TyPe':'application/json'}, body:{prompt:'ok'}}, (error, reply) => error ? reject(error) : resolve([reply.statusCode, reply.statusMessage, reply.body.ok, reply.raw.toString()]))));",
+                Kind::Lx,
+            ),
+            method: "musicUrl".into(),
+            argument: json!({"source":"wy","info":{"url":format!("http://{address}/")}}),
+        });
+        server.join().unwrap();
+        assert_eq!(result.unwrap(), json!([200, "OK", true, "{\"ok\": true}"]));
+    }
+    #[test]
     fn lyrico_sync_host_and_promises() {
         let p = fixture(
             "function searchSongs(r){return [{id:Platform.crypto.md5(r.keyword),title:r.keyword}]}",
@@ -563,7 +713,7 @@ pub(super) mod tests {
     #[test]
     fn no_file_process_or_environment_access() {
         let p = fixture(
-            "function searchSongs(){return [typeof require,typeof process,typeof std,typeof os]}",
+            "function searchSongs(){return [typeof require,Object.keys(process.env).length,typeof process.exit,typeof std,typeof os]}",
             Kind::Lyrico,
         );
         assert_eq!(
@@ -573,7 +723,7 @@ pub(super) mod tests {
                 argument: json!({})
             })
             .unwrap(),
-            json!(["undefined", "undefined", "undefined", "undefined"])
+            json!(["undefined", 0, "undefined", "undefined", "undefined"])
         )
     }
     #[test]

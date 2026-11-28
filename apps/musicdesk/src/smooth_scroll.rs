@@ -45,13 +45,29 @@ struct Motion {
     running: bool,
     last: Option<Instant>,
     user_at: Option<Instant>,
-    pending: Option<usize>,
+    pending: Option<(usize, bool)>,
+    refine: Option<usize>,
 }
 #[derive(Clone, Default)]
 pub struct Smooth(Rc<RefCell<Motion>>);
 impl Smooth {
     pub fn request_reveal(&self, index: usize) {
-        self.0.borrow_mut().pending = Some(index);
+        let mut s = self.0.borrow_mut();
+        s.pending = Some((index, false));
+        s.refine = None;
+    }
+    /// Immediately anchors/centers `index` without multi-screen smooth scrolling,
+    /// avoiding janky height re-estimation oscillation on replay or tab switches.
+    pub fn request_snap(&self, index: usize) {
+        let mut s = self.0.borrow_mut();
+        s.running = false;
+        s.pending = Some((index, true));
+        s.refine = None;
+    }
+    pub fn stop(&self) {
+        let mut s = self.0.borrow_mut();
+        s.running = false;
+        s.refine = None;
     }
     pub fn to(&self, target: Target, y: f32, user: bool, window: &mut Window, cx: &mut App) {
         let current = target.offset();
@@ -64,9 +80,12 @@ impl Smooth {
         }
         if user {
             s.user_at = Some(Instant::now());
+            s.pending = None;
+            s.refine = None;
         }
         s.target = y.clamp(-target.limit(), 0.);
         if (s.target - current).abs() < 0.5 {
+            s.running = false;
             return;
         }
         if s.running {
@@ -137,9 +156,20 @@ impl Smooth {
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
             move |_, hitbox, window, cx| {
                 if let Target::List(list) = &target {
-                    let pending = smooth.0.borrow_mut().pending.take();
-                    if let Some(index) = pending {
-                        smooth.reveal(list, index, window, cx);
+                    let (pending, refine) = {
+                        let mut s = smooth.0.borrow_mut();
+                        let pending = s.pending.take();
+                        let refine = if pending.is_some() {
+                            None
+                        } else {
+                            s.refine.take()
+                        };
+                        (pending, refine)
+                    };
+                    if let Some((index, snap)) = pending {
+                        smooth.reveal_mode(list, index, snap, window, cx);
+                    } else if let Some(index) = refine {
+                        smooth.refine_center(list, index, window);
                     }
                 }
                 let target = target.clone();
@@ -159,32 +189,92 @@ impl Smooth {
         .absolute()
         .inset_0()
     }
+    #[cfg(debug_assertions)]
     pub fn reveal(&self, list: &ListState, index: usize, window: &mut Window, cx: &mut App) {
-        let viewport = list.viewport_bounds();
-        if let Some(bounds) = list.bounds_for_item(index) {
-            let current = f32::from(list.scroll_px_offset_for_scrollbar().y);
-            let delta = f32::from(bounds.center().y - viewport.center().y);
-            self.to(
-                Target::List(list.clone()),
-                current - delta,
-                false,
-                window,
-                cx,
-            );
-        } else if !self
+        self.reveal_mode(list, index, false, window, cx);
+    }
+    fn reveal_mode(
+        &self,
+        list: &ListState,
+        index: usize,
+        snap: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let user_recent = self
             .0
             .borrow()
             .user_at
-            .is_some_and(|t| t.elapsed() < Duration::from_secs(2))
-        {
-            // A distant seek can target an unmeasured row: anchor logically, then layout
-            // measures only its visible neighbourhood. Sequential playback stays animated.
-            list.scroll_to(ListOffset {
-                item_ix: index,
-                offset_in_item: -viewport.size.height / 2. + px(21.),
-            });
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(2));
+        if !snap && user_recent {
+            return;
+        }
+        let viewport = list.viewport_bounds();
+        let viewport_h = f32::from(viewport.size.height).max(0.);
+        if let Some(bounds) = list.bounds_for_item(index) {
+            let current = f32::from(list.scroll_px_offset_for_scrollbar().y);
+            let limit = f32::from(list.max_offset_for_scrollbar().height).max(0.);
+            let delta = f32::from(bounds.center().y - viewport.center().y);
+            let desired = (current - delta).clamp(-limit, 0.);
+            if (desired - current).abs() < 1.0 {
+                self.0.borrow_mut().running = false;
+                return;
+            }
+            if snap || (viewport_h > 0. && (desired - current).abs() > viewport_h * 1.4) {
+                self.0.borrow_mut().running = false;
+                list.set_offset_from_scrollbar(point(px(0.), px(desired)));
+                window.refresh();
+            } else {
+                self.to(Target::List(list.clone()), desired, false, window, cx);
+            }
+        } else {
+            // Never pass a negative `offset_in_item` to GPUI's `ListState::scroll_to`:
+            // List only renders items starting from `item_ix` downward, so a negative
+            // offset leaves empty blank space above `item_ix`. Instead anchor a few rows
+            // above `index` with `offset_in_item = 0` so preceding rows render immediately,
+            // then refine exact vertical centering on the next frame once measured.
+            let anchor = safe_anchor_offset(index, viewport_h);
+            {
+                let mut s = self.0.borrow_mut();
+                s.running = false;
+                s.refine = if anchor.item_ix > 0 || index > 0 {
+                    Some(index)
+                } else {
+                    None
+                };
+            }
+            list.scroll_to(anchor);
             window.refresh();
         }
+    }
+    fn refine_center(&self, list: &ListState, index: usize, window: &mut Window) {
+        let viewport = list.viewport_bounds();
+        let Some(bounds) = list.bounds_for_item(index) else {
+            return;
+        };
+        let current = f32::from(list.scroll_px_offset_for_scrollbar().y);
+        let limit = f32::from(list.max_offset_for_scrollbar().height).max(0.);
+        let delta = f32::from(bounds.center().y - viewport.center().y);
+        let desired = (current - delta).clamp(-limit, 0.);
+        if (desired - current).abs() >= 1.5 {
+            self.0.borrow_mut().running = false;
+            list.set_offset_from_scrollbar(point(px(0.), px(desired)));
+            window.refresh();
+        }
+    }
+}
+/// Computes a non-negative `ListOffset` that places `index` near the middle of a
+/// viewport of height `viewport_h` while ensuring rows above `index` are rendered.
+pub(crate) fn safe_anchor_offset(index: usize, viewport_h: f32) -> ListOffset {
+    const ESTIMATED_ROW_HEIGHT: f32 = 48.0;
+    let lead_rows = if viewport_h > 0. {
+        ((viewport_h * 0.5) / ESTIMATED_ROW_HEIGHT).floor() as usize
+    } else {
+        3
+    };
+    ListOffset {
+        item_ix: index.saturating_sub(lead_rows),
+        offset_in_item: px(0.),
     }
 }
 fn step(current: f32, target: f32, dt: f32) -> f32 {
@@ -239,7 +329,8 @@ impl Form {
 }
 #[cfg(test)]
 mod tests {
-    use super::step;
+    use super::{safe_anchor_offset, step};
+    use gpui::px;
     #[test]
     fn motion_is_monotonic_in_both_directions_and_settles() {
         for (mut x, goal) in [(0., -500.), (-500., 0.)] {
@@ -251,5 +342,17 @@ mod tests {
             }
             assert_eq!(x, goal);
         }
+    }
+    #[test]
+    fn safe_anchor_offset_is_never_negative_and_leads_target_row() {
+        let top = safe_anchor_offset(0, 500.);
+        assert_eq!(top.item_ix, 0);
+        assert_eq!(top.offset_in_item, px(0.));
+        let mid = safe_anchor_offset(25, 480.);
+        assert_eq!(mid.item_ix, 20);
+        assert_eq!(mid.offset_in_item, px(0.));
+        let near_top = safe_anchor_offset(2, 480.);
+        assert_eq!(near_top.item_ix, 0);
+        assert_eq!(near_top.offset_in_item, px(0.));
     }
 }

@@ -325,11 +325,11 @@ impl MusicDesk {
                     .child(label("结构操作"))
                     .child(div().flex_1())
                     .child(
-                        ui::button("ttml-apply", "应用字段修改")
-                            .child(ui::icon("check", 14., ui::tokens::text_secondary()))
-                            .on_click(cx.listener(|this, _, window, cx| {
+                        ui::icon_button("ttml-apply", "check", "应用字段修改").on_click(
+                            cx.listener(|this, _, window, cx| {
                                 this.flush_lyric_structure(window, cx);
-                            })),
+                            }),
+                        ),
                     ),
             )
             .child(
@@ -460,7 +460,7 @@ impl MusicDesk {
             .into_any_element()
     }
     pub(crate) fn start_lyric_calibration(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.playback = None;
+        self.audition.pause();
         self.focus_handle.focus(window);
         if self.lyric_calibration.audio.is_some() {
             self.lyric_calibration.stop();
@@ -532,63 +532,55 @@ impl MusicDesk {
             .flex()
             .flex_col()
             .gap(px(10.))
-            .child(label(
-                "听到鼓点后，按空格、G 或点击跟拍。先听 4 拍，再连续跟拍 16 次。",
-            ))
+            .child(label("先听 4 拍准备，再随鼓点按空格、G 或点击敲击 16 次。"))
             .child(calibration_section("鼓点速度"))
+            .child(div().flex().child(ui::control_track().children(
+                [90, 120, 150].into_iter().map(|bpm| {
+                    ui::track_segment(
+                        ("calibration-bpm", bpm as u32),
+                        format!("{bpm} BPM"),
+                        c.bpm == bpm as u32,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.lyric_calibration.audio.is_none() {
+                            this.lyric_calibration.bpm = bpm as u32;
+                            this.lyric_calibration.offsets.clear();
+                            this.lyric_calibration.result = None;
+                            cx.notify();
+                        }
+                    }))
+                }),
+            )))
+            .child(calibration_section("以哪个按键时刻计算延迟"))
             .child(
-                div()
-                    .flex()
-                    .child(
-                        ui::control_track().children([90, 120, 150].into_iter().map(|bpm| {
+                div().flex().child(
+                    ui::control_track().children(
+                        [
+                            calibration::Judge::Down,
+                            calibration::Judge::Up,
+                            calibration::Judge::Midpoint,
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, judge)| {
                             ui::track_segment(
-                                ("calibration-bpm", bpm as u32),
-                                format!("{bpm} BPM"),
-                                c.bpm == bpm as u32,
+                                ("calibration-judge", i),
+                                judge.label(),
+                                c.judge == judge,
                             )
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
                                     if this.lyric_calibration.audio.is_none() {
-                                        this.lyric_calibration.bpm = bpm as u32;
+                                        this.lyric_calibration.judge = judge;
                                         this.lyric_calibration.offsets.clear();
                                         this.lyric_calibration.result = None;
                                         cx.notify();
                                     }
                                 },
                             ))
-                        })),
-                    )
-                    .child(calibration_section("以哪个按键时刻计算延迟"))
-                    .child(
-                        div().flex().child(
-                            ui::control_track().children(
-                                [
-                                    calibration::Judge::Down,
-                                    calibration::Judge::Up,
-                                    calibration::Judge::Midpoint,
-                                ]
-                                .into_iter()
-                                .enumerate()
-                                .map(|(i, judge)| {
-                                    ui::track_segment(
-                                        ("calibration-judge", i),
-                                        judge.label(),
-                                        c.judge == judge,
-                                    )
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            if this.lyric_calibration.audio.is_none() {
-                                                this.lyric_calibration.judge = judge;
-                                                this.lyric_calibration.offsets.clear();
-                                                this.lyric_calibration.result = None;
-                                                cx.notify();
-                                            }
-                                        },
-                                    ))
-                                }),
-                            ),
-                        ),
+                        }),
                     ),
+                ),
             )
             .child(div().flex().gap_2().children((0..4).map(|i| {
                 div().h(px(12.)).flex_1().rounded(px(6.)).bg(
@@ -617,66 +609,69 @@ impl MusicDesk {
                     .flex_wrap()
                     .gap_2()
                     .child(
-                        ui::icon_text_button(
-                            "calibration-start",
-                            if c.audio.is_some() { "pause" } else { "play" },
-                            if c.audio.is_some() {
-                                "停止测量"
-                            } else {
-                                "播放鼓点并测量"
-                            },
-                        )
+                        if c.audio.is_some() {
+                            ui::icon_button_danger("calibration-start", "square", "停止测量")
+                        } else {
+                            ui::icon_button_primary("calibration-start", "play", "开始测量", true)
+                        }
+                        .size(px(ui::metrics::PRIMARY_H))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.start_lyric_calibration(window, cx)
                         })),
                     )
                     .child(
-                        ui::icon_text_button("calibration-tap", "timer", "随鼓点点击 · 空格 / G")
-                            .when(c.audio.is_none(), |d| d.opacity(0.35).cursor_default())
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    this.lyric_calibration.press();
-                                    cx.notify();
-                                }),
-                            )
-                            .on_mouse_up(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    this.lyric_calibration.release();
-                                    cx.notify();
-                                }),
-                            ),
+                        ui::primary_button_state(
+                            "calibration-tap",
+                            "timer",
+                            "随鼓点敲击 · 空格 / G",
+                            c.audio.is_some(),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.lyric_calibration.press();
+                                cx.notify();
+                            }),
+                        )
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.lyric_calibration.release();
+                                cx.notify();
+                            }),
+                        ),
                     )
                     .when(c.result.is_some(), |d| {
                         d.child(
-                            ui::icon_text_button("calibration-save", "check", "保存延迟补偿")
-                                .on_click(cx.listener(|this, _, _, cx| {
+                            ui::primary_button("calibration-save", "check", "保存补偿").on_click(
+                                cx.listener(|this, _, _, cx| {
                                     if let Some(r) = this.lyric_calibration.result {
                                         let mut next = this.settings.clone();
                                         next.lyric_input_latency_ms = r.delay_ms.clamp(-500, 500);
                                         match settings::save_settings(&next) {
                                             Ok(()) => {
+                                                let clamped = next.lyric_input_latency_ms;
                                                 this.settings = next;
-                                                this.lyric_latency = r.delay_ms;
+                                                this.lyric_latency = clamped;
                                                 this.lyric_calibration.stop();
                                                 this.close_overlay(
                                                     crate::overlays::Overlay::Calibration,
                                                     cx,
                                                 );
                                                 this.status =
-                                                    format!("已保存输入补偿 {} ms", r.delay_ms);
+                                                    format!("已保存输入补偿 {} ms", clamped);
                                             }
                                             Err(e) => this.status = format!("保存补偿失败：{e}"),
                                         }
                                         cx.notify();
                                     }
-                                })),
+                                }),
+                            ),
                         )
                     }),
             )
             .child(label(format!(
-                "本轮最长 {:.1} 秒；前四拍准备，后十六拍记录。更换输出设备或蓝牙模式后请重新测量。",
+                "单轮最长 {:.1} 秒 · 更换输出设备或蓝牙模式后请重新校准",
                 c.duration_ms() as f64 / 1000.
             )))
     }
@@ -697,7 +692,7 @@ impl MusicDesk {
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| this.dismiss_top_layer(cx)))
                 .child(ui::dialog_header(
                     "校准打轴按键延迟",
-                    Some("按音频采样时钟测量按键延迟，不会改动歌词时间".into()),
+                    Some("基于音频采样时钟测算输入延迟".into()),
                     Some(
                         ui::icon_button("close-calibration", "x", "关闭校准 · Esc")
                             .on_click(

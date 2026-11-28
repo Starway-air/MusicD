@@ -5,7 +5,9 @@
 
 mod actions;
 mod audio_analysis;
+mod audition;
 mod calibration;
+mod code_editor;
 mod domain;
 mod download;
 mod edit_journal;
@@ -21,6 +23,7 @@ mod lyric_timeline;
 mod lyric_workspace;
 mod lyrics;
 mod matching;
+mod ordering;
 mod overlays;
 mod plugins;
 mod preferences;
@@ -42,6 +45,7 @@ mod thumbnails;
 mod tray;
 mod ttml_editor;
 mod ui;
+mod update;
 mod watcher;
 mod workbench;
 mod workbench_actions;
@@ -90,21 +94,105 @@ enum Page {
     Settings,
 }
 
+#[derive(Clone)]
+enum AuditionQueueEntry {
+    Local(std::path::PathBuf),
+    Search(Song),
+}
+
+fn audition_progress(position: u64, start: u64, end: u64) -> f32 {
+    (position.saturating_sub(start) as f32 / end.saturating_sub(start).max(1) as f32).clamp(0., 1.)
+}
+
+fn audition_text_width(text: &str, font_size: f32) -> f32 {
+    text.chars()
+        .map(|character| match character {
+            ' ' | '\t' => 0.35,
+            'i' | 'l' | 'I' | '.' | ',' | '\'' | '!' | ':' | ';' => 0.40,
+            'm' | 'w' | 'M' | 'W' => 0.96,
+            c if c.is_ascii_uppercase() => 0.72,
+            c if c.is_ascii() => 0.62,
+            _ => 1.12,
+        })
+        .sum::<f32>()
+        * font_size
+}
+
+fn audition_marquee(
+    text: &str,
+    font_size: f32,
+    slot_width: f32,
+    progress: f32,
+    animations: bool,
+) -> gpui::Div {
+    let viewport = gpui::div()
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
+        .text_size(px(font_size));
+    let text_width = audition_text_width(text, font_size);
+    let overflow = (text_width + 6. - slot_width).max(0.);
+    if !animations {
+        return viewport
+            .flex()
+            .items_center()
+            .when(overflow == 0., |d| d.justify_center())
+            .child(
+                gpui::div()
+                    .min_w_0()
+                    .when(overflow > 0., |d| d.w_full().truncate())
+                    .when(overflow == 0., |d| d.flex_none().whitespace_nowrap())
+                    .child(text.to_owned()),
+            );
+    }
+    if overflow <= 0. {
+        return viewport.flex().items_center().justify_center().child(
+            gpui::div()
+                .flex_none()
+                .whitespace_nowrap()
+                .child(text.to_owned()),
+        );
+    }
+    let offset = overflow * ((progress - 0.12) / 0.76).clamp(0., 1.);
+    viewport.flex().items_center().child(
+        gpui::div()
+            .flex_none()
+            .whitespace_nowrap()
+            .ml(px(-offset))
+            .child(text.to_owned()),
+    )
+}
+
 struct MusicDesk {
     #[cfg(target_os = "windows")]
     tray: Option<tray::Tray>,
     focus_handle: gpui::FocusHandle,
     search_input: Entity<InputState>,
-    key_input: Entity<InputState>,
     plugin_input: Entity<InputState>,
+    plugin_rename: Entity<InputState>,
+    plugin_package_rename_input: Entity<InputState>,
+    plugin_editing_package: Option<String>,
     plugin_config: Entity<InputState>,
+    plugin_config_baseline: serde_json::Value,
+    plugin_field_inputs: HashMap<String, Entity<InputState>>,
+    plugin_secret_visible: std::collections::HashSet<String>,
+    plugin_show_raw_json: bool,
     plugin_interval: Entity<InputState>,
     plugin_subscription: Entity<InputState>,
+    pref_download_concurrency_input: Entity<InputState>,
+    pref_download_connections_input: Entity<InputState>,
+    pref_filename_template_input: Entity<InputState>,
+    pref_match_concurrency_input: Entity<InputState>,
+    pref_workbench_threads_input: Entity<InputState>,
     plugin_busy: bool,
     plugin_downgrade_pending: Vec<String>,
     plugin_downgrade_message: String,
     plugin_selected_group: Option<String>,
     plugin_selected: Option<String>,
+    source_order_selected: HashMap<&'static str, std::collections::HashSet<String>>,
+    source_order_anchor: HashMap<&'static str, String>,
+    source_context_menu: Option<plugins::ui::SourceContextMenu>,
+    ai_key_visible: bool,
     lrcshare_input: Entity<InputState>,
     title_input: Entity<InputState>,
     artist_input: Entity<InputState>,
@@ -127,6 +215,12 @@ struct MusicDesk {
     library_view_generation: u64,
     library_view_signature: Option<library_workspace::LibraryViewSignature>,
     workbench_state: workbench::WorkbenchState,
+    workbench_draft: Option<workbench::draft::DraftSession>,
+    workbench_page: workbench::home::WorkbenchPage,
+    workbench_chat_open: bool,
+    workbench_flow_show_inputs: bool,
+    workbench_action_filter: Entity<InputState>,
+    workbench_ai: workbench::assistant::AssistantState,
     workbench_selected: Option<String>,
     workbench_selected_step: Option<String>,
     workbench_selected_assets: std::collections::HashSet<std::path::PathBuf>,
@@ -139,12 +233,14 @@ struct MusicDesk {
     workbench_collapsed_groups: std::collections::HashSet<String>,
     library_folder_collapsed: std::collections::HashSet<std::path::PathBuf>,
 
-    workbench_pending_action_import: Option<workbench::CustomAction>,
+    workbench_pending_action_import: Option<workbench::PendingActionImport>,
     workbench_pending_flow_import: Option<workbench::WorkflowBundle>,
     workbench_run_dialog: Option<workbench::RunDialog>,
     workbench_action_selected_id: Option<String>,
+    workbench_action_tab: Option<workbench::action_catalog::DesignTab>,
     workbench_action_target: workbench::ActionTarget,
     workbench_action_kind: workbench::ImplementationKind,
+    workbench_action_capabilities: Vec<String>,
     workbench_action_name_input: Entity<InputState>,
     workbench_action_template_input: Entity<InputState>,
     workbench_action_script_input: Entity<InputState>,
@@ -156,16 +252,9 @@ struct MusicDesk {
     workbench_parameter_inputs: HashMap<String, Entity<InputState>>,
     workbench_action_manifest_input: Entity<InputState>,
     workbench_action_test_result: String,
-    workbench_preview: Vec<workbench::PreviewRow>,
     workbench_busy: bool,
-    workbench_running_actions: HashMap<
-        String,
-        (
-            std::collections::HashSet<String>,
-            std::collections::HashSet<String>,
-        ),
-    >,
-    workbench_pending_run: Option<(workbench::Workflow, Vec<std::path::PathBuf>)>,
+    workbench_running_actions: HashMap<String, workbench::RunResources>,
+    pub(crate) workbench_ui: workbench::WorkbenchUiState,
     selected_library_path: Option<std::path::PathBuf>,
     library_fields: [bool; 22],
     extra_tag_inputs: [Entity<InputState>; 17],
@@ -224,6 +313,8 @@ struct MusicDesk {
     library_batch: bool,
     library_collapsed_folders: std::collections::HashSet<std::path::PathBuf>,
     library_menu: Option<library_workspace::LibraryMenu>,
+    library_drag_origin: Option<(gpui::Point<gpui::Pixels>, Vec<std::path::PathBuf>)>,
+    library_drag_active: bool,
     workspace_width: f32,
     workspace_height: f32,
     sidebar_drag: bool,
@@ -267,7 +358,33 @@ struct MusicDesk {
     lyric_audio_duration: u64,
     lyric_converted: bool,
     lyric_journal: edit_journal::Journal,
-    playback: Option<lyrics::Playback>,
+    lyric_last_followed_line: Option<usize>,
+    audition: audition::AuditionPlayer,
+    audition_cancel: Arc<AtomicBool>,
+    audition_generation: u64,
+    audition_ticker_id: u64,
+    audition_loading_track: Option<audition::AuditionTrack>,
+    audition_error: Option<String>,
+    audition_queue: Vec<AuditionQueueEntry>,
+    audition_queue_index: Option<usize>,
+    audition_loop: audition::AuditionLoopMode,
+    audition_scrub_dragging: bool,
+    audition_scrub_ratio: Option<f32>,
+    audition_volume_dragging: bool,
+    audition_volume_menu_open: bool,
+    audition_volume_bounds: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
+    audition_play_started: std::time::Instant,
+    audition_lyrics_slot_width: std::rc::Rc<std::cell::Cell<f32>>,
+    audition_lyrics: lyrics::Document,
+    audition_lyrics_loading: bool,
+    audition_lyric_line_idx: Option<usize>,
+    audition_lyric_seq: u64,
+    hide_unplayable_search: bool,
+    unplayable_songs: std::collections::HashSet<String>,
+    dismissed_plugin_warnings: std::collections::HashSet<String>,
+    update_state: update::UpdateState,
+    update_cancel: Arc<AtomicBool>,
+    update_announced_version: Option<String>,
     watch_attempts: HashMap<std::path::PathBuf, std::time::Instant>,
     watch_report: String,
 
@@ -283,6 +400,7 @@ struct MusicDesk {
     settings_page: preferences::SettingsPage,
     page_before_settings: Page,
     show_licenses: bool,
+    anim: ui::TransitionState,
     _appearance_subscription: Subscription,
 }
 
@@ -290,8 +408,8 @@ impl MusicDesk {
     fn search(&mut self, cx: &mut Context<Self>) {
         let keyword = self.search_input.read(cx).value().to_string();
         let key = self.api_key.clone().unwrap_or_default();
-        if key.is_empty() && !plugins::download_available() {
-            self.status = "请在设置中导入下载来源或填写 API Key".into();
+        if !plugins::has_music_search_plugin() {
+            self.status = "尚未导入音乐搜索插件，请前往「设置 → 插件」导入".into();
             cx.notify();
             return;
         }
@@ -300,12 +418,8 @@ impl MusicDesk {
             cx.notify();
             return;
         }
-        if !self.settings.download_sources.any_enabled() {
-            self.status = "请至少启用一个搜索来源".into();
-            cx.notify();
-            return;
-        }
         self.previews.clear();
+        self.unplayable_songs.clear();
         self.search_query = keyword.clone();
         let sources = self.settings.download_sources.enabled_array();
         let (ticket, token) = self.search_scope.begin();
@@ -342,6 +456,7 @@ impl MusicDesk {
                                 failures.len()
                             )
                         };
+                        this.probe_search_source_health(ticket, cx);
                     }
                     Ok(Err(error)) => this.status = error.to_string(),
                     Err(_) => this.status = "搜索任务异常退出".into(),
@@ -410,9 +525,14 @@ impl MusicDesk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.playback = None;
         self.lyric_editor_open = false;
+        self.lyric_last_followed_line = None;
+        self.audition.set_speed(1.0);
+        self.candidate_scope.cancel();
+        self.candidate_searching = false;
         self.match_candidates.clear();
+        self.match_candidates_all.clear();
+        self.match_source_menu_open = false;
         self.chosen_candidate = None;
         self.field_sources = std::array::from_fn(|_| None);
         self.draft_matched_values = std::array::from_fn(|_| None);
@@ -484,27 +604,2025 @@ impl MusicDesk {
 }
 
 impl MusicDesk {
-    fn source_enabled(&self, platform: &str) -> bool {
-        match sources::download_index(platform) {
-            Some(index) => self.settings.download_sources.enabled(index),
-            None => true,
+    fn song_source_enabled(&self, song: &Song) -> bool {
+        if plugins::is_plugin(song) {
+            plugins::song_music_enabled(song)
+        } else {
+            match sources::download_index(song.platform) {
+                Some(index) => self.settings.download_sources.enabled(index),
+                None => true,
+            }
+        }
+    }
+
+    pub(crate) fn is_auditioning_key(&self, key: &str) -> bool {
+        let snap = self.audition.snapshot();
+        if let Some(track) = snap.track
+            && track.key == key
+        {
+            return matches!(snap.status, audition::AuditionStatus::Playing);
+        }
+        false
+    }
+
+    pub(crate) fn disable_unhealthy_plugin(
+        &mut self,
+        plugin_id: String,
+        sub_source_code: Option<String>,
+        health_key: String,
+        plugin_name: String,
+        cx: &mut Context<Self>,
+    ) {
+        let result = if let Some(code) = sub_source_code.as_deref() {
+            plugins::disable_plugin_sub_source(&plugin_id, code)
+        } else {
+            plugins::disable_plugin(&plugin_id)
+        };
+        match result {
+            Ok(()) => {
+                self.dismissed_plugin_warnings.remove(&health_key);
+                if sub_source_code.is_none() {
+                    self.dismissed_plugin_warnings.remove(&plugin_id);
+                }
+                let kind_label = if sub_source_code.is_some() {
+                    "失效子音源"
+                } else {
+                    "失效音源"
+                };
+                self.show_toast(&format!("已禁用{kind_label}「{plugin_name}」"), false, cx);
+            }
+            Err(err) => {
+                self.show_toast(&format!("禁用失败：{err:#}"), true, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn probe_search_source_health(&mut self, ticket: task::Ticket, cx: &mut Context<Self>) {
+        let mut seen_sources = std::collections::HashSet::new();
+        let mut samples: Vec<Song> = Vec::new();
+        for song in &self.results {
+            if !plugins::is_plugin(song) {
+                continue;
+            }
+            let key = plugins::song_download_source_key(song);
+            if seen_sources.insert(key) {
+                samples.push(song.clone());
+            }
+        }
+        if samples.is_empty() {
+            return;
+        }
+        let key = self.api_key.clone().unwrap_or_default();
+        let token = self.search_scope.token();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        self.runtime.spawn(async move {
+            use futures_util::{StreamExt, stream};
+            let Ok(provider) = ChkszProvider::new(key) else {
+                return;
+            };
+            let provider = &provider;
+            let mut tasks = stream::iter(samples)
+                .map(|song| async move {
+                    let supported = plugins::bridge::supported_qualities(&song);
+                    let mut tiers: Vec<String> = Vec::new();
+                    let pref = default_quality(&song);
+                    tiers.push(pref);
+                    for fallback in ["320k", "128k", "flac"] {
+                        if supported.iter().any(|q| q.id.as_ref() == fallback)
+                            && !tiers.iter().any(|t| t == fallback)
+                        {
+                            tiers.push(fallback.to_owned());
+                        }
+                    }
+                    let probe_tiers: Vec<String> = tiers.into_iter().take(2).collect();
+                    let mut results = Vec::new();
+                    let mut any_ok = false;
+                    for q in probe_tiers {
+                        let res = provider.resolve(&song, &q).await;
+                        match res {
+                            Ok(desc) => {
+                                any_ok = true;
+                                results.push((
+                                    q,
+                                    workspace::QualityPreview::Ready {
+                                        size: desc.size_bytes,
+                                        descriptor: Box::new(desc),
+                                        size_loading: false,
+                                        at: std::time::Instant::now(),
+                                    },
+                                ));
+                                break;
+                            }
+                            Err(err) => {
+                                let preview =
+                                    if err.downcast_ref::<provider::QualityUnavailable>().is_some()
+                                    {
+                                        workspace::QualityPreview::Unavailable(err.to_string())
+                                    } else {
+                                        workspace::QualityPreview::Error(err.to_string())
+                                    };
+                                results.push((q, preview));
+                            }
+                        }
+                    }
+                    (song.key(), results, any_ok, supported.len())
+                })
+                .buffer_unordered(4);
+            while let Some(item) = tasks.next().await {
+                if tx.send(item).is_err() {
+                    break;
+                }
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            while let Some((song_key, previews, any_ok, supported_len)) = rx.recv().await {
+                if token.cancelled() {
+                    break;
+                }
+                if this
+                    .update(cx, |this, cx| {
+                        if !this.search_scope.is_current(ticket) {
+                            return;
+                        }
+                        let probed_count = previews.len();
+                        for (q, preview) in previews {
+                            this.previews.insert(format!("{song_key}:{q}"), preview);
+                        }
+                        if any_ok {
+                            this.unplayable_songs.remove(&song_key);
+                        } else if probed_count >= supported_len.min(2) {
+                            this.unplayable_songs.insert(song_key);
+                        }
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn lyric_playback(&self) -> Option<&lyrics::Playback> {
+        let path = self.selected_library_path.as_deref()?;
+        self.audition.playback_for_local(path)
+    }
+
+    pub(crate) fn stop_lyric_playback(&mut self) {
+        if let Some(path) = self.selected_library_path.clone() {
+            self.audition.stop_if_local(&path);
+        }
+        self.lyric_last_followed_line = None;
+    }
+
+    pub(crate) fn stop_audition(&mut self, cx: &mut Context<Self>) {
+        self.reset_audition_request();
+        self.audition_volume_menu_open = false;
+        self.audition_lyrics = Default::default();
+        self.audition_lyrics_loading = false;
+        self.audition_lyric_line_idx = None;
+        self.lyric_last_followed_line = None;
+        self.audition.stop();
+        cx.notify();
+    }
+
+    fn reset_audition_request(&mut self) {
+        self.audition_cancel.store(true, Ordering::Relaxed);
+        self.audition_generation = self.audition_generation.wrapping_add(1);
+        self.audition_loading_track = None;
+        self.audition_error = None;
+        self.audition_scrub_dragging = false;
+        self.audition_scrub_ratio = None;
+        self.audition_volume_dragging = false;
+    }
+
+    fn open_audition_in_lyric_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self
+            .audition
+            .snapshot()
+            .track
+            .and_then(|track| track.local_path)
+        else {
+            return;
+        };
+        if self.selected_library_path.as_ref() == Some(&path) {
+            self.open_audition_lyric_track(path, None, window, cx);
+        } else if let Some(track) = self.library_track(&path).cloned() {
+            self.open_audition_lyric_track(path, Some(track), window, cx);
+        } else {
+            let generation = self.audition_generation;
+            let page = self.page;
+            let selected = self.selected_library_path.clone();
+            let source_path = path.clone();
+            let task = self
+                .runtime
+                .spawn_blocking(move || library::read_track(&source_path));
+            cx.spawn_in(window, async move |this, cx| {
+                let result = task.await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if this.audition_generation != generation
+                        || this.page != page
+                        || this.selected_library_path != selected
+                    {
+                        return;
+                    }
+                    match result {
+                        Ok(Ok(track)) => {
+                            this.open_audition_lyric_track(path, Some(track), window, cx)
+                        }
+                        Ok(Err(error)) => {
+                            this.show_toast(&format!("无法打开歌词工作台：{error:#}"), true, cx)
+                        }
+                        Err(error) => this.show_toast(&format!("读取曲目失败：{error}"), true, cx),
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
+    fn open_audition_lyric_track(
+        &mut self,
+        path: std::path::PathBuf,
+        track: Option<library::LibraryTrack>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.audition.playback_for_local(&path).is_none() {
+            return;
+        }
+        if let Some(track) = track {
+            self.select_library_track(track, window, cx);
+        } else if !self.lyric_editor_open {
+            let mut document = lyrics::Document::parse(&self.lyrics_input.read(cx).value());
+            document.carry_ids_from(&self.lyric_document);
+            self.lyric_document = document;
+        }
+        self.selected_paths.clear();
+        self.selected_paths.insert(path.clone());
+        self.selection_anchor = Some(path);
+        self.focus_handle.focus(window);
+        self.page = Page::Library;
+        self.editor_open = true;
+        self.lyric_editor_open = true;
+        self.lyric_mode = lyrics::Mode::Preview;
+        *self.scrollers.lyric_layout.borrow_mut() = None;
+        self.scrollers.lyric_motion.stop();
+        self.lyric_last_followed_line = None;
+        if self.lyric_document.lines.is_empty()
+            && self.lyrics_input.read(cx).value().trim().is_empty()
+            && !self.audition_lyrics.lines.is_empty()
+        {
+            self.replace_lyric_source(
+                self.audition_lyrics.render(lyrics::Output::Ttml),
+                window,
+                cx,
+            );
+        }
+        self.audition.set_speed(self.lyric_speed);
+        self.sync_audition_lyric_document();
+        if let Some(pos) = self
+            .lyric_playback()
+            .map(|p| p.sink.get_pos().as_millis() as u64)
+        {
+            if self.settings.lyric_follow_playback {
+                let line = lyrics::playing_line(&self.lyric_document.lines, pos);
+                self.scrollers.lyric_motion.request_snap(line.unwrap_or(0));
+                self.lyric_last_followed_line = line;
+            }
+            if matches!(
+                self.audition.snapshot().status,
+                audition::AuditionStatus::Playing
+            ) {
+                self.start_audition_ticker(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn leave_lyric_workspace(&mut self, cx: &mut Context<Self>) {
+        self.lyric_calibration.stop();
+        self.close_overlay(crate::overlays::Overlay::Calibration, cx);
+        self.lyric_analysis_cancel.store(true, Ordering::Relaxed);
+        self.cancel_timeline_drag();
+        self.audition.set_speed(1.0);
+        self.sync_audition_lyric_document();
+        self.lyric_last_followed_line = None;
+        cx.notify();
+    }
+
+    fn switch_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        if self.page == Page::Library && self.lyric_editor_open && page != Page::Library {
+            self.leave_lyric_workspace(cx);
+        }
+        self.page = page;
+        cx.notify();
+    }
+
+    fn sync_audition_lyric_document(&mut self) {
+        let snap = self.audition.snapshot();
+        if let Some(path) = self.selected_library_path.as_ref()
+            && snap
+                .track
+                .as_ref()
+                .and_then(|track| track.local_path.as_ref())
+                == Some(path)
+        {
+            self.set_audition_lyrics(self.lyric_document.clone(), snap.position_ms);
+        }
+    }
+
+    fn set_audition_lyrics(&mut self, document: lyrics::Document, pos_ms: u64) {
+        self.audition_lyrics = document;
+        self.audition_lyrics_loading = false;
+        self.update_audition_lyric_line(pos_ms);
+    }
+
+    fn update_audition_lyric_line(&mut self, pos_ms: u64) {
+        let current = lyrics::display_line_state(&self.audition_lyrics.lines, pos_ms)
+            .map(|(index, _, _)| index);
+        if current != self.audition_lyric_line_idx {
+            self.audition_lyric_line_idx = current;
+            self.audition_lyric_seq = self.audition_lyric_seq.wrapping_add(1);
+        }
+    }
+
+    fn start_audition_ticker(&mut self, cx: &mut Context<Self>) {
+        let generation = self.audition_generation;
+        self.audition_ticker_id = self.audition_ticker_id.wrapping_add(1);
+        let ticker_id = self.audition_ticker_id;
+        let mut interval_ms = 32;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(interval_ms))
+                    .await;
+                let keep_going = this
+                    .update(cx, |this, cx| {
+                        if this.audition_generation != generation
+                            || this.audition_ticker_id != ticker_id
+                        {
+                            return false;
+                        }
+                        let in_lyric_workbench = this.page == Page::Library
+                            && this.lyric_editor_open
+                            && this.lyric_playback().is_some();
+                        interval_ms = if in_lyric_workbench
+                            || (ui::animations_enabled() && !this.audition_lyrics.lines.is_empty())
+                        {
+                            32
+                        } else {
+                            120
+                        };
+                        let snap = this.audition.snapshot();
+                        let active = matches!(
+                            snap.status,
+                            audition::AuditionStatus::Playing | audition::AuditionStatus::Loading
+                        ) || this.audition_loading_track.is_some();
+                        this.update_audition_lyric_line(snap.position_ms);
+                        if in_lyric_workbench
+                            && matches!(snap.status, audition::AuditionStatus::Playing)
+                            && this.settings.lyric_follow_playback
+                        {
+                            let pos = snap.position_ms;
+                            if matches!(
+                                this.lyric_mode,
+                                lyrics::Mode::Preview
+                                    | lyrics::Mode::Lines
+                                    | lyrics::Mode::Words
+                                    | lyrics::Mode::Timing
+                            ) {
+                                let current_line =
+                                    lyrics::playing_line(&this.lyric_document.lines, pos);
+                                if current_line != this.lyric_last_followed_line {
+                                    if let Some(i) = current_line {
+                                        if this
+                                            .lyric_last_followed_line
+                                            .is_some_and(|prev| i < prev)
+                                        {
+                                            this.scrollers.lyric_motion.request_snap(i);
+                                        } else {
+                                            this.scrollers.lyric_motion.request_reveal(i);
+                                        }
+                                        this.lyric_last_followed_line = Some(i);
+                                    } else if pos < 1500
+                                        && this
+                                            .lyric_last_followed_line
+                                            .is_some_and(|prev| prev > 0)
+                                    {
+                                        this.scrollers.lyric_motion.request_snap(0);
+                                        this.lyric_last_followed_line = None;
+                                    }
+                                }
+                            }
+                            this.lyric_timeline.follow(pos, this.lyric_audio_duration);
+                        }
+                        if snap.finished {
+                            match this.audition_loop {
+                                audition::AuditionLoopMode::SingleLoop => {
+                                    if this.audition.replay_current().is_ok() {
+                                        this.audition_lyric_line_idx = None;
+                                        this.audition_lyric_seq =
+                                            this.audition_lyric_seq.wrapping_add(1);
+                                        this.lyric_last_followed_line = None;
+                                        if in_lyric_workbench && this.settings.lyric_follow_playback
+                                        {
+                                            this.scrollers.lyric_motion.request_snap(0);
+                                        }
+                                        cx.notify();
+                                        return true;
+                                    } else {
+                                        this.audition.pause();
+                                    }
+                                }
+                                audition::AuditionLoopMode::ListLoop => {
+                                    if this.audition_queue.len() > 1 {
+                                        this.audition_step(1, cx);
+                                        return false;
+                                    } else if this.audition.replay_current().is_ok() {
+                                        this.audition_lyric_line_idx = None;
+                                        this.audition_lyric_seq =
+                                            this.audition_lyric_seq.wrapping_add(1);
+                                        this.lyric_last_followed_line = None;
+                                        if in_lyric_workbench && this.settings.lyric_follow_playback
+                                        {
+                                            this.scrollers.lyric_motion.request_snap(0);
+                                        }
+                                        cx.notify();
+                                        return true;
+                                    } else {
+                                        this.audition.pause();
+                                    }
+                                }
+                            }
+                        }
+                        cx.notify();
+                        active && !snap.finished
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn audition_step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let len = self.audition_queue.len();
+        if len == 0 {
+            return;
+        }
+        let current = self.audition_queue_index.unwrap_or(0);
+        let next = ((current as isize + delta).rem_euclid(len as isize)) as usize;
+        self.audition_queue_index = Some(next);
+        match self.audition_queue[next].clone() {
+            AuditionQueueEntry::Local(path) => self.play_audition_local_inner(path, cx),
+            AuditionQueueEntry::Search(song) => self.play_audition_search_inner(song, cx),
+        }
+    }
+
+    fn load_audition_lyrics_for_local(
+        &mut self,
+        path: std::path::PathBuf,
+        title: String,
+        artist: String,
+        album: String,
+        generation: u64,
+        cx: &mut Context<Self>,
+    ) {
+        self.audition_lyrics = Default::default();
+        self.audition_lyric_line_idx = None;
+        self.audition_lyrics_loading = true;
+        let api_key = self.api_key.clone().unwrap_or_default();
+        let settings = self.settings.clone();
+        let task = self.runtime.spawn(async move {
+            let path_for_read = path.clone();
+            let embedded = tokio::task::spawn_blocking(move || {
+                let mut raw = library::read_track(&path_for_read)
+                    .ok()
+                    .map(|t| t.metadata.lyrics)
+                    .unwrap_or_default();
+                if raw.trim().is_empty() {
+                    let lrc = path_for_read.with_extension("lrc");
+                    if let Ok(text) = std::fs::read_to_string(&lrc) {
+                        raw = text;
+                    }
+                }
+                raw
+            })
+            .await
+            .unwrap_or_default();
+            if !embedded.trim().is_empty() {
+                return Some(lyrics::Document::parse(&embedded));
+            }
+            let provider = ChkszProvider::new(api_key).ok()?;
+            let song = Song {
+                provider_id: "local",
+                platform: "netease",
+                source_name: "本地曲库",
+                id: String::new(),
+                title,
+                artist,
+                album,
+                cover_url: None,
+                duration_seconds: None,
+            };
+            let fetched = matching::best_matching_lyrics(&provider, &song, &settings)
+                .await
+                .ok()?;
+            if fetched.trim().is_empty() {
+                None
+            } else {
+                Some(lyrics::Document::parse(&fetched))
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await.ok().flatten();
+            let _ = this.update(cx, |this, cx| {
+                if this.audition_generation != generation || !this.audition_lyrics_loading {
+                    return;
+                }
+                this.audition_lyrics_loading = false;
+                if let Some(doc) = result {
+                    let pos = this.audition.snapshot().position_ms;
+                    this.set_audition_lyrics(doc, pos);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn load_audition_lyrics_for_song(
+        &mut self,
+        song: Song,
+        generation: u64,
+        cx: &mut Context<Self>,
+    ) {
+        self.audition_lyrics = Default::default();
+        self.audition_lyric_line_idx = None;
+        self.audition_lyrics_loading = true;
+        let api_key = self.api_key.clone().unwrap_or_default();
+        let settings = self.settings.clone();
+        let task = self.runtime.spawn(async move {
+            let provider = ChkszProvider::new(api_key).ok()?;
+            let fetched = matching::best_matching_lyrics(&provider, &song, &settings)
+                .await
+                .ok()?;
+            if fetched.trim().is_empty() {
+                None
+            } else {
+                Some(lyrics::Document::parse(&fetched))
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await.ok().flatten();
+            let _ = this.update(cx, |this, cx| {
+                if this.audition_generation != generation {
+                    return;
+                }
+                this.audition_lyrics_loading = false;
+                if let Some(doc) = result {
+                    let pos = this.audition.snapshot().position_ms;
+                    this.set_audition_lyrics(doc, pos);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn audition_local_track(
+        &mut self,
+        path: std::path::PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let key = format!("local:{}", path.display());
+        let snap = self.audition.snapshot();
+        if snap.track.as_ref().is_some_and(|t| t.key == key)
+            && matches!(
+                snap.status,
+                audition::AuditionStatus::Playing | audition::AuditionStatus::Paused
+            )
+        {
+            self.audition.toggle_pause();
+            if matches!(
+                self.audition.snapshot().status,
+                audition::AuditionStatus::Playing
+            ) {
+                self.start_audition_ticker(cx);
+            }
+            cx.notify();
+            return;
+        }
+        self.set_local_audition_queue(&path);
+        self.play_audition_local_inner(path, cx);
+    }
+
+    fn set_local_audition_queue(&mut self, path: &std::path::Path) {
+        let paths: Vec<std::path::PathBuf> = if !self.library_paths.is_empty() {
+            self.library_paths.clone()
+        } else {
+            self.library_fallback
+                .iter()
+                .map(|t| t.path.clone())
+                .collect()
+        };
+        if !paths.is_empty() {
+            self.audition_queue_index = paths.iter().position(|entry| entry == path);
+            self.audition_queue = paths.into_iter().map(AuditionQueueEntry::Local).collect();
+            if self.audition_queue_index.is_none() {
+                self.audition_queue_index = Some(self.audition_queue.len());
+                self.audition_queue
+                    .push(AuditionQueueEntry::Local(path.to_path_buf()));
+            }
+        } else {
+            self.audition_queue = vec![AuditionQueueEntry::Local(path.to_path_buf())];
+            self.audition_queue_index = Some(0);
+        }
+    }
+
+    fn local_audition_track(&self, path: std::path::PathBuf) -> audition::AuditionTrack {
+        let key = format!("local:{}", path.display());
+        let track = self.library_track(&path);
+        let title = track
+            .as_ref()
+            .map(|t| t.metadata.title.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                path.file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned()
+            });
+        let artist = track
+            .as_ref()
+            .map(|t| t.metadata.artist.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "未知歌手".into());
+        let album = track
+            .as_ref()
+            .map(|t| t.metadata.album.clone())
+            .unwrap_or_default();
+        let duration_hint_ms = track
+            .as_ref()
+            .filter(|t| t.duration_seconds > 0)
+            .map(|t| t.duration_seconds * 1000);
+        audition::AuditionTrack {
+            key,
+            title,
+            artist,
+            album,
+            source_label: "本地曲库".into(),
+            cover_url: None,
+            duration_hint_ms,
+            local_path: Some(path),
+        }
+    }
+
+    fn play_audition_local_inner(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
+        self.reset_audition_request();
+        self.audition.set_speed(
+            if self.page == Page::Library
+                && self.lyric_editor_open
+                && self.selected_library_path.as_deref() == Some(path.as_path())
+            {
+                self.lyric_speed
+            } else {
+                1.0
+            },
+        );
+        let generation = self.audition_generation;
+        let audition_track = self.local_audition_track(path.clone());
+        let (title, artist, album) = (
+            audition_track.title.clone(),
+            audition_track.artist.clone(),
+            audition_track.album.clone(),
+        );
+        if let Err(err) = self.audition.play_local(audition_track, path.clone()) {
+            self.audition_error = Some(format!("试听失败：{err:#}"));
+            self.show_toast(&format!("无法试听该本地文件：{err:#}"), true, cx);
+        } else {
+            self.audition_play_started = std::time::Instant::now();
+            self.load_audition_lyrics_for_local(path, title, artist, album, generation, cx);
+            self.start_audition_ticker(cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn audition_search_song(&mut self, song: Song, cx: &mut Context<Self>) {
+        let key = song.key();
+        let snap = self.audition.snapshot();
+        if snap.track.as_ref().is_some_and(|t| t.key == key)
+            && matches!(
+                snap.status,
+                audition::AuditionStatus::Playing | audition::AuditionStatus::Paused
+            )
+        {
+            self.audition.toggle_pause();
+            if matches!(
+                self.audition.snapshot().status,
+                audition::AuditionStatus::Playing
+            ) {
+                self.start_audition_ticker(cx);
+            }
+            cx.notify();
+            return;
+        }
+        // Build queue from ordered visible search results.
+        let ordered = search_order::ordered_indices(
+            &self.results,
+            &self.settings.download_sources,
+            &self.search_source_filter,
+            self.settings.search_sort,
+            &self.search_query,
+        );
+        let queue_songs: Vec<Song> = ordered
+            .into_iter()
+            .filter(|&idx| {
+                !self.hide_unplayable_search
+                    || !self.unplayable_songs.contains(&self.results[idx].key())
+            })
+            .map(|idx| self.results[idx].clone())
+            .collect();
+        if !queue_songs.is_empty() {
+            self.audition_queue_index = queue_songs.iter().position(|s| s.key() == key);
+            self.audition_queue = queue_songs
+                .into_iter()
+                .map(AuditionQueueEntry::Search)
+                .collect();
+            if self.audition_queue_index.is_none() {
+                self.audition_queue_index = Some(self.audition_queue.len());
+                self.audition_queue
+                    .push(AuditionQueueEntry::Search(song.clone()));
+            }
+        } else {
+            self.audition_queue = vec![AuditionQueueEntry::Search(song.clone())];
+            self.audition_queue_index = Some(0);
+        }
+        self.play_audition_search_inner(song, cx);
+    }
+
+    fn play_audition_search_inner(&mut self, song: Song, cx: &mut Context<Self>) {
+        let key = song.key();
+        self.audition.set_speed(1.0);
+        self.audition_cancel.store(true, Ordering::Relaxed);
+        self.audition.stop();
+        self.audition_generation = self.audition_generation.wrapping_add(1);
+        let generation = self.audition_generation;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.audition_cancel = cancel.clone();
+        self.audition_error = None;
+        self.audition_scrub_dragging = false;
+        self.audition_scrub_ratio = None;
+        let track = audition::AuditionTrack {
+            key: key.clone(),
+            title: song.title.clone(),
+            artist: song.artist.clone(),
+            album: song.album.clone(),
+            source_label: song.source_label(),
+            cover_url: song.cover_url.clone(),
+            duration_hint_ms: song.duration_seconds.map(|s| s * 1000),
+            local_path: None,
+        };
+        self.audition_loading_track = Some(track.clone());
+        self.load_audition_lyrics_for_song(song.clone(), generation, cx);
+        // Reuse already-resolved quality URL if available, otherwise resolve preferred/standard quality.
+        let cached_url = self
+            .quality_by_song
+            .get(&key)
+            .and_then(|q| self.previews.get(&format!("{key}:{q}")))
+            .and_then(|p| match p {
+                workspace::QualityPreview::Ready { descriptor, .. } => {
+                    Some((descriptor.url.clone(), descriptor.format.clone()))
+                }
+                _ => None,
+            })
+            .or_else(|| {
+                plugins::bridge::supported_qualities(&song)
+                    .into_iter()
+                    .find_map(|q| match self.previews.get(&format!("{key}:{}", q.id)) {
+                        Some(workspace::QualityPreview::Ready { descriptor, .. }) => {
+                            Some((descriptor.url.clone(), descriptor.format.clone()))
+                        }
+                        _ => None,
+                    })
+            });
+        let preferred_quality = self
+            .quality_by_song
+            .get(&key)
+            .cloned()
+            .unwrap_or_else(|| default_quality(&song));
+        let api_key = self.api_key.clone().unwrap_or_default();
+        let song_key_for_fail = key.clone();
+        let task = self.runtime.spawn(async move {
+            let (url, format) = if let Some(pair) = cached_url {
+                pair
+            } else {
+                let provider = ChkszProvider::new(api_key)?;
+                let mut candidates = vec![preferred_quality.clone()];
+                for q in plugins::bridge::supported_qualities(&song) {
+                    if !candidates.iter().any(|c| c == q.id.as_ref()) {
+                        candidates.push(q.id.into_owned());
+                    }
+                }
+                // Prefer lighter 320k/128k first if unresolved for fast audition startup.
+                candidates.sort_by_key(|q| match q.as_str() {
+                    "320k" | "exhigh" => 0,
+                    "128k" | "standard" => 1,
+                    "192k" => 2,
+                    "flac" | "lossless" => 3,
+                    _ => 4,
+                });
+                let mut resolved = None;
+                let mut last_err = None;
+                for q in candidates {
+                    if cancel.load(Ordering::Relaxed) {
+                        anyhow::bail!("已取消试听");
+                    }
+                    match provider.resolve(&song, &q).await {
+                        Ok(desc) => {
+                            resolved = Some((desc.url, desc.format));
+                            break;
+                        }
+                        Err(err) => last_err = Some(err),
+                    }
+                }
+                match resolved {
+                    Some(pair) => pair,
+                    None => {
+                        return Err(
+                            last_err.unwrap_or_else(|| anyhow::anyhow!("暂无可试听的音频地址"))
+                        );
+                    }
+                }
+            };
+            audition::fetch_stream_to_temp(&url, &format, cancel).await
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.audition_generation != generation {
+                    return;
+                }
+                this.audition_loading_track = None;
+                match result {
+                    Ok(Ok(temp_file)) => {
+                        this.unplayable_songs.remove(&song_key_for_fail);
+                        if let Err(err) = this.audition.play_cached_file(track, temp_file) {
+                            this.audition_error = Some(format!("试听解码失败：{err:#}"));
+                            this.show_toast(&format!("试听失败：{err:#}"), true, cx);
+                        } else {
+                            this.audition_play_started = std::time::Instant::now();
+                            this.start_audition_ticker(cx);
+                        }
+                    }
+                    Ok(Err(err)) => {
+                        let msg = format!("{err:#}");
+                        if !msg.contains("已取消") {
+                            this.unplayable_songs.insert(song_key_for_fail);
+                            this.audition_error = Some(format!("试听失败：{msg}"));
+                            this.show_toast(&format!("试听失败：{msg}"), true, cx);
+                        }
+                    }
+                    Err(_) => {
+                        this.audition_error = Some("试听任务异常退出".into());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn audition_scrub_ratio_from_x(&self, mouse_x: f32) -> f32 {
+        let left = if self.settings.sidebar_open {
+            self.sidebar_actual_width
+        } else {
+            0.
+        };
+        let width = self.workspace_width.max(1.);
+        ((mouse_x - left) / width).clamp(0., 1.)
+    }
+
+    pub(crate) fn commit_audition_scrub(&mut self, cx: &mut Context<Self>) {
+        self.audition_scrub_dragging = false;
+        if let Some(ratio) = self.audition_scrub_ratio.take() {
+            let snap = self.audition.snapshot();
+            let dur_ms = snap
+                .duration_ms
+                .or_else(|| snap.track.as_ref().and_then(|t| t.duration_hint_ms))
+                .unwrap_or(0);
+            if dur_ms > 0 {
+                let target = ((dur_ms as f64) * (ratio.clamp(0., 1.) as f64))
+                    .round()
+                    .min(dur_ms.saturating_sub(250) as f64) as u64;
+                if self.audition.seek_ms(target).is_ok() {
+                    self.update_audition_lyric_line(target);
+                    if self.page == Page::Library
+                        && self.lyric_editor_open
+                        && self.lyric_playback().is_some()
+                    {
+                        self.lyric_last_followed_line = None;
+                        if self.settings.lyric_follow_playback {
+                            self.lyric_timeline
+                                .follow(target, self.lyric_audio_duration);
+                            let line = lyrics::playing_line(&self.lyric_document.lines, target);
+                            self.scrollers.lyric_motion.request_snap(line.unwrap_or(0));
+                            self.lyric_last_followed_line = line;
+                        }
+                    }
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn audition_volume_from_y(&self, mouse_y: f32) -> Option<f32> {
+        let bounds = self.audition_volume_bounds.get()?;
+        let height = f32::from(bounds.size.height).max(1.);
+        let bottom = f32::from(bounds.origin.y) + height;
+        Some(((bottom - mouse_y) / height).clamp(0., 1.))
+    }
+
+    fn nudge_audition_volume(&mut self, event: &gpui::ScrollWheelEvent, cx: &mut Context<Self>) {
+        let dy = f32::from(event.delta.pixel_delta(px(28.)).y);
+        if dy.abs() < f32::EPSILON {
+            return;
+        }
+        let step = if dy > 0. { 0.05 } else { -0.05 };
+        let next = (self.audition.snapshot().volume + step).clamp(0., 1.);
+        self.audition.set_volume(next);
+        cx.notify();
+    }
+
+    pub(crate) fn render_audition_volume_overlay(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        gpui::deferred(
+            gpui::div()
+                .id("audition-volume-overlay")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .cursor(gpui::CursorStyle::ResizeUpDown)
+                .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
+                    if event.pressed_button != Some(gpui::MouseButton::Left) {
+                        this.audition_volume_dragging = false;
+                        cx.notify();
+                        return;
+                    }
+                    if let Some(ratio) = this.audition_volume_from_y(f32::from(event.position.y)) {
+                        this.audition.set_volume(ratio);
+                        cx.notify();
+                    }
+                }))
+                .on_mouse_up(
+                    gpui::MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.audition_volume_dragging = false;
+                        cx.notify();
+                    }),
+                )
+                .on_mouse_up_out(
+                    gpui::MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.audition_volume_dragging = false;
+                        cx.notify();
+                    }),
+                ),
+        )
+        .with_priority(4)
+    }
+
+    pub(crate) fn render_audition_scrub_overlay(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        gpui::deferred(
+            gpui::div()
+                .id("audition-scrub-overlay")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .cursor_pointer()
+                .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
+                    if event.pressed_button != Some(gpui::MouseButton::Left) {
+                        this.commit_audition_scrub(cx);
+                        return;
+                    }
+                    let ratio = this.audition_scrub_ratio_from_x(f32::from(event.position.x));
+                    this.audition_scrub_ratio = Some(ratio);
+                    cx.notify();
+                }))
+                .on_mouse_up(
+                    gpui::MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.commit_audition_scrub(cx);
+                    }),
+                )
+                .on_mouse_up_out(
+                    gpui::MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.commit_audition_scrub(cx);
+                    }),
+                ),
+        )
+        .with_priority(4)
+    }
+
+    fn render_audition_lyrics(
+        &self,
+        pos_ms: u64,
+        is_loading: bool,
+        slot_width: f32,
+    ) -> gpui::AnyElement {
+        if is_loading || self.audition_lyrics_loading {
+            return gpui::div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .justify_center()
+                .items_center()
+                .child(
+                    gpui::div()
+                        .text_size(px(11.5))
+                        .text_color(ui::tokens::text_tertiary())
+                        .truncate()
+                        .child("正在加载歌词…"),
+                )
+                .into_any_element();
+        }
+        let lines = &self.audition_lyrics.lines;
+        if lines.is_empty() {
+            return gpui::div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .flex()
+                .flex_col()
+                .justify_center()
+                .items_center()
+                .child(
+                    gpui::div()
+                        .text_size(px(11.5))
+                        .text_color(ui::tokens::text_tertiary())
+                        .truncate()
+                        .child("暂无同步歌词"),
+                )
+                .into_any_element();
+        }
+        let measured_slot = self.audition_lyrics_slot_width.get();
+        let effective_slot_width = if measured_slot > 24. {
+            (measured_slot - 8.).max(1.)
+        } else {
+            slot_width
+        };
+        let slot_cell = self.audition_lyrics_slot_width.clone();
+        let animations = ui::animations_enabled();
+        let (primary_el, secondary_text, progress) =
+            if let Some((idx, active, next_idx)) = lyrics::display_line_state(lines, pos_ms) {
+                let line = &lines[idx];
+                let next = next_idx.and_then(|index| lines.get(index));
+                let start = line.time_ms.unwrap_or(pos_ms);
+                let next_start = next.and_then(|line| line.time_ms);
+                let end = line
+                    .end_ms
+                    .filter(|end| *end > start)
+                    .or(next_start.filter(|end| *end > start))
+                    .or_else(|| {
+                        line.words
+                            .last()
+                            .map(|word| word.end.max(word.start))
+                            .filter(|end| *end > start)
+                    })
+                    .unwrap_or_else(|| start.saturating_add(3500));
+                let progress = audition_progress(pos_ms, start, end);
+                let primary_color = if active {
+                    ui::tokens::text()
+                } else {
+                    ui::tokens::text_secondary()
+                };
+                let primary = if !line.words.is_empty() {
+                    let mut prefix_width = 0.;
+                    let mut cursor_width = 0.;
+                    let mut words = Vec::with_capacity(line.words.len());
+                    for word in &line.words {
+                        let word_end = if word.end > word.start {
+                            word.end
+                        } else {
+                            line.end_ms
+                                .filter(|end| *end > word.start)
+                                .or(next_start.filter(|end| *end > word.start))
+                                .unwrap_or_else(|| word.start.saturating_add(600))
+                        };
+                        let singing = active && pos_ms >= word.start && pos_ms < word_end;
+                        let sung = active && pos_ms >= word_end;
+                        if animations {
+                            let width = audition_text_width(&word.text, 13.);
+                            if pos_ms >= word.start {
+                                cursor_width = prefix_width
+                                    + width * audition_progress(pos_ms, word.start, word_end);
+                            }
+                            prefix_width += width;
+                        }
+                        words.push(
+                            gpui::div()
+                                .flex_none()
+                                .text_color(if singing || sung {
+                                    ui::tokens::accent()
+                                } else {
+                                    ui::tokens::text_secondary()
+                                })
+                                .font_weight(if singing {
+                                    gpui::FontWeight::BOLD
+                                } else {
+                                    gpui::FontWeight::SEMIBOLD
+                                })
+                                .child(word.text.clone()),
+                        );
+                    }
+                    let overflow = (prefix_width - effective_slot_width).max(0.);
+                    let offset = (cursor_width - effective_slot_width * 0.42).clamp(0., overflow);
+                    gpui::div()
+                        .w_full()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .flex()
+                        .items_center()
+                        .when(overflow == 0., |d| d.justify_center())
+                        .whitespace_nowrap()
+                        .text_size(px(13.))
+                        .line_height(px(18.))
+                        .child(
+                            gpui::div()
+                                .flex()
+                                .flex_none()
+                                .ml(px(-offset))
+                                .children(words),
+                        )
+                        .into_any_element()
+                } else {
+                    audition_marquee(&line.text, 13., effective_slot_width, progress, animations)
+                        .line_height(px(18.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(primary_color)
+                        .into_any_element()
+                };
+                let secondary = if !line.translation.trim().is_empty() {
+                    line.translation.trim().to_owned()
+                } else {
+                    next.map(|line| line.text.clone()).unwrap_or_default()
+                };
+                (primary, secondary, progress)
+            } else {
+                let first = lines
+                    .iter()
+                    .filter_map(|line| Some((line.time_ms?, line.text.as_str())))
+                    .min_by_key(|(time, _)| *time)
+                    .map(|(_, text)| text)
+                    .or_else(|| lines.first().map(|line| line.text.as_str()))
+                    .unwrap_or_default();
+                (
+                    audition_marquee(first, 12.5, effective_slot_width, 0., animations)
+                        .line_height(px(18.))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(ui::tokens::text_secondary())
+                        .into_any_element(),
+                    String::new(),
+                    0.,
+                )
+            };
+        let block = gpui::div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .justify_center()
+            .gap(px(2.))
+            .child(primary_el)
+            .when(!secondary_text.is_empty(), |d| {
+                d.child(
+                    audition_marquee(
+                        &secondary_text,
+                        11.,
+                        effective_slot_width,
+                        progress,
+                        animations,
+                    )
+                    .line_height(px(15.))
+                    .text_color(ui::tokens::text_tertiary()),
+                )
+            });
+        let animated = if animations {
+            use gpui::AnimationExt;
+            let seq = self.audition_lyric_seq as usize;
+            block
+                .with_animation(
+                    ("audition-lyric-alt", seq),
+                    gpui::Animation::new(std::time::Duration::from_millis(240))
+                        .with_easing(gpui::ease_out_quint()),
+                    |el, delta| {
+                        el.relative()
+                            .top(px((1. - delta) * 6.))
+                            .opacity(0.25 + 0.75 * delta)
+                    },
+                )
+                .into_any_element()
+        } else {
+            block.into_any_element()
+        };
+        gpui::div()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .px(px(4.))
+            .relative()
+            .child(
+                gpui::canvas(
+                    move |bounds, _, _| slot_cell.set(f32::from(bounds.size.width)),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .children(ui::layout_probe("audition-lyrics-slot"))
+            .flex()
+            .flex_col()
+            .justify_center()
+            .child(animated)
+            .into_any_element()
+    }
+
+    pub(crate) fn render_audition_bar(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let snap = self.audition.snapshot();
+        let loading = self.audition_loading_track.clone();
+        let error = self.audition_error.clone();
+        let track = loading.as_ref().or(snap.track.as_ref())?;
+        let is_loading = loading.is_some();
+        let is_playing = !is_loading && matches!(snap.status, audition::AuditionStatus::Playing);
+        let dur_ms = snap.duration_ms.or(track.duration_hint_ms).unwrap_or(0);
+        let live_pos_ms = if is_loading { 0 } else { snap.position_ms };
+        let ratio = if let Some(r) = self.audition_scrub_ratio {
+            r.clamp(0., 1.)
+        } else if dur_ms > 0 {
+            (live_pos_ms as f32 / dur_ms as f32).clamp(0., 1.)
+        } else {
+            0.
+        };
+        let display_pos_ms = if let Some(r) = self.audition_scrub_ratio {
+            ((dur_ms as f64) * (r.clamp(0., 1.) as f64)).round() as u64
+        } else {
+            live_pos_ms
+        };
+        let fmt_ms = |ms: u64| {
+            let s = ms / 1000;
+            format!("{:02}:{:02}", s / 60, s % 60)
+        };
+        let vol = snap.volume.clamp(0., 1.);
+        let muted = vol <= 0.005;
+        let vol_dragging = self.audition_volume_dragging;
+        let vol_open = self.audition_volume_menu_open;
+        let vol_icon = if muted {
+            "volume-x"
+        } else if vol < 0.5 {
+            "volume-1"
+        } else {
+            "volume-2"
+        };
+        let vol_percent = (vol * 100.).round() as u32;
+        let can_scrub = !is_loading && dur_ms > 0;
+        let dragging = self.audition_scrub_dragging;
+        let has_queue = self.audition_queue.len() > 1;
+        let single_loop = self.audition_loop == audition::AuditionLoopMode::SingleLoop;
+        let narrow = self.workspace_width < 580.;
+        let compact_controls = self.workspace_width < 650.;
+        let show_time = self.workspace_width >= 760.;
+        let can_open_lyrics = track.local_path.is_some();
+        let in_current_lyric_workbench = self.page == Page::Library
+            && self.lyric_editor_open
+            && track.local_path.is_some()
+            && self.selected_library_path.as_deref() == track.local_path.as_deref();
+        let title_width = if narrow {
+            124.
+        } else if self.compact_layout {
+            172.
+        } else {
+            216.
+        };
+        let (padding, column_gap, control_gap, icon_size) = if compact_controls {
+            (10., 6., 2., 24.)
+        } else {
+            (16., 10., 4., ui::metrics::CONTROL_H_SM)
+        };
+        let icon_buttons = 6. + f32::from(u8::from(can_open_lyrics));
+        let right_width = icon_buttons * icon_size
+            + (icon_buttons - 1.) * control_gap
+            + if show_time { 84. + control_gap } else { 0. };
+        let lyric_width =
+            (self.workspace_width - title_width - right_width - 2. * (padding + column_gap) - 8.)
+                .max(1.);
+        let vol_bounds_cell = self.audition_volume_bounds.clone();
+        let playing_secs = is_playing.then(|| self.audition_play_started.elapsed().as_secs_f32());
+        let has_error = error.is_some();
+        let track_tip = if track.album.is_empty() {
+            format!(
+                "{} · {}（{}）",
+                track.title, track.artist, track.source_label
+            )
+        } else {
+            format!(
+                "{}\n{} · {}（{}）",
+                track.title, track.artist, track.album, track.source_label
+            )
+        };
+        let sub_text = if let Some(err) = error {
+            err
+        } else if is_loading {
+            format!("正在缓冲试听… · {}", track.source_label)
+        } else {
+            format!("{} · {}", track.artist, track.source_label)
+        };
+        let sub_color = if has_error {
+            ui::tokens::danger()
+        } else {
+            ui::tokens::text_secondary()
+        };
+        Some(
+            gpui::div()
+                .id("audition-mini-bar")
+                .relative()
+                .children(ui::layout_probe("audition-bar"))
+                .flex_none()
+                .w_full()
+                .h(px(62.))
+                .bg(ui::tokens::raised())
+                .flex()
+                .flex_col()
+                // Slim top-edge hairline progress bar that thickens smoothly on hover or drag.
+                .child(
+                    gpui::div()
+                        .id("audition-progress-hit")
+                        .group("audition-scrub")
+                        .relative()
+                        .flex_none()
+                        .w_full()
+                        .h(px(10.))
+                        .mt(px(-4.))
+                        .flex()
+                        .items_center()
+                        .when(can_scrub, |d| {
+                            d.cursor_pointer().on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    let ratio = this
+                                        .audition_scrub_ratio_from_x(f32::from(event.position.x));
+                                    this.audition_scrub_dragging = true;
+                                    this.audition_scrub_ratio = Some(ratio);
+                                    cx.notify();
+                                }),
+                            )
+                        })
+                        .child(
+                            gpui::div()
+                                .relative()
+                                .w_full()
+                                .h(px(if dragging { 6. } else { 2.5 }))
+                                .bg(ui::tokens::border())
+                                .when(can_scrub && !dragging, |d| {
+                                    d.group_hover("audition-scrub", |s| s.h(px(6.)))
+                                })
+                                .child(
+                                    gpui::div()
+                                        .h_full()
+                                        .w(gpui::relative(ratio))
+                                        .bg(ui::tokens::accent()),
+                                )
+                                .when(can_scrub, |d| {
+                                    d.child(
+                                        gpui::div()
+                                            .absolute()
+                                            .top(px(-2.))
+                                            .left(gpui::relative(ratio))
+                                            .ml(px(-5.))
+                                            .size(px(10.))
+                                            .rounded_full()
+                                            .bg(ui::tokens::accent())
+                                            .shadow_sm()
+                                            .when(!dragging, |dot| {
+                                                dot.opacity(0.).group_hover("audition-scrub", |s| {
+                                                    s.opacity(1.)
+                                                })
+                                            }),
+                                    )
+                                }),
+                        ),
+                )
+                .child(
+                    gpui::div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .px(px(padding))
+                        .pb(px(4.))
+                        .flex()
+                        .items_center()
+                        .gap(px(column_gap))
+                        .child(
+                            gpui::div()
+                                .id("audition-track-info")
+                                .w(px(title_width))
+                                .min_w_0()
+                                .flex_none()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .tooltip(move |_, cx| {
+                                    let tip = track_tip.clone();
+                                    cx.new(|_| gpui_component::tooltip::Tooltip::new(tip))
+                                        .into()
+                                })
+                                .child(ui::overflow_text(
+                                    ("audition-track-title", self.audition_generation),
+                                    track.title.clone(),
+                                    13.,
+                                    gpui::FontWeight::MEDIUM,
+                                    ui::tokens::text(),
+                                    playing_secs,
+                                    false,
+                                ))
+                                .child(ui::overflow_text(
+                                    ("audition-track-sub", self.audition_generation),
+                                    sub_text,
+                                    11.,
+                                    gpui::FontWeight::NORMAL,
+                                    sub_color,
+                                    playing_secs,
+                                    false,
+                                )),
+                        )
+                        .child(self.render_audition_lyrics(display_pos_ms, is_loading, lyric_width))
+                        .child(
+                            gpui::div()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .gap(px(control_gap))
+                                .when(show_time, |d| {
+                                    d.child(
+                                        gpui::div()
+                                            .w(px(84.))
+                                            .truncate()
+                                            .text_size(px(11.))
+                                            .text_color(if dragging {
+                                                ui::tokens::accent()
+                                            } else {
+                                                ui::tokens::text_tertiary()
+                                            })
+                                            .child(format!(
+                                                "{} / {}",
+                                                fmt_ms(display_pos_ms),
+                                                if dur_ms > 0 {
+                                                    fmt_ms(dur_ms)
+                                                } else {
+                                                    "--:--".into()
+                                                }
+                                            )),
+                                    )
+                                })
+                                .child(
+                                    ui::icon_button("audition-prev", "skip-back", "上一首")
+                                        .size(px(icon_size))
+                                        .when(!has_queue, |d| d.opacity(0.35).cursor_default())
+                                        .when(has_queue, |d| {
+                                            d.on_click(cx.listener(|this, _, _, cx| {
+                                                this.audition_step(-1, cx);
+                                            }))
+                                        }),
+                                )
+                                .child(
+                                    ui::icon_button(
+                                        "audition-toggle",
+                                        if is_playing { "pause" } else { "play" },
+                                        if is_playing {
+                                            "暂停试听"
+                                        } else {
+                                            "继续试听"
+                                        },
+                                    )
+                                    .size(px(icon_size))
+                                    .when(is_loading, |d| d.opacity(0.4).cursor_default())
+                                    .when(!is_loading, |d| {
+                                        d.on_click(cx.listener(|this, _, _, cx| {
+                                            this.audition.toggle_pause();
+                                            if matches!(
+                                                this.audition.snapshot().status,
+                                                audition::AuditionStatus::Playing
+                                            ) {
+                                                this.start_audition_ticker(cx);
+                                            }
+                                            cx.notify();
+                                        }))
+                                    }),
+                                )
+                                .child(
+                                    ui::icon_button("audition-next", "skip-forward", "下一首")
+                                        .size(px(icon_size))
+                                        .when(!has_queue, |d| d.opacity(0.35).cursor_default())
+                                        .when(has_queue, |d| {
+                                            d.on_click(cx.listener(|this, _, _, cx| {
+                                                this.audition_step(1, cx);
+                                            }))
+                                        }),
+                                )
+                                .child(
+                                    ui::icon_button_active(
+                                        "audition-loop-mode",
+                                        if single_loop { "repeat-1" } else { "repeat" },
+                                        if single_loop {
+                                            "单曲循环（点击切换为列表循环）"
+                                        } else {
+                                            "列表循环（点击切换为单曲循环）"
+                                        },
+                                        single_loop,
+                                    )
+                                    .size(px(icon_size))
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.audition_loop = match this.audition_loop {
+                                                audition::AuditionLoopMode::ListLoop => {
+                                                    audition::AuditionLoopMode::SingleLoop
+                                                }
+                                                audition::AuditionLoopMode::SingleLoop => {
+                                                    audition::AuditionLoopMode::ListLoop
+                                                }
+                                            };
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    gpui::div()
+                                        .relative()
+                                        .flex_none()
+                                        .child(
+                                            ui::icon_button_active(
+                                                "audition-volume-toggle",
+                                                vol_icon,
+                                                "音量调节（左键展开滑条，右键静音，滚轮微调）",
+                                                vol_open,
+                                            )
+                                            .size(px(icon_size))
+                                            .on_mouse_down(
+                                                gpui::MouseButton::Left,
+                                                cx.listener(|this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.audition_volume_menu_open =
+                                                        !this.audition_volume_menu_open;
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .on_mouse_down(
+                                                gpui::MouseButton::Right,
+                                                cx.listener(|this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.audition.toggle_mute();
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .on_scroll_wheel(cx.listener(
+                                                |this, event: &gpui::ScrollWheelEvent, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.nudge_audition_volume(event, cx);
+                                                },
+                                            )),
+                                        )
+                                        .when(vol_open, |d| {
+                                            let pop_w = 44.0_f32;
+                                            let track_h = 88.0_f32;
+                                            let vol_accent = if muted {
+                                                ui::tokens::text_tertiary()
+                                            } else {
+                                                ui::tokens::accent()
+                                            };
+                                            d.child(
+                                                gpui::div()
+                                                    .absolute()
+                                                    .size_0()
+                                                    .bottom(gpui::relative(1.))
+                                                    .left(px((icon_size - pop_w) * 0.5))
+                                                    .child(
+                                                        gpui::deferred(
+                                                            gpui::anchored()
+                                                                .anchor(gpui::Corner::BottomLeft)
+                                                                .offset(gpui::point(
+                                                                    px(0.),
+                                                                    px(-2.),
+                                                                ))
+                                                                .snap_to_window_with_margin(px(12.))
+                                                                .child(
+                                                                    gpui::div()
+                                                                        .id(
+                                                                            "audition-volume-popover",
+                                                                        )
+                                                                        .w(px(pop_w))
+                                                                        .flex()
+                                                                        .flex_col()
+                                                                        .items_center()
+                                                                        .on_mouse_down_out(cx.listener(
+                                                                            |this, _, _, cx| {
+                                                                                if !this
+                                                                                    .audition_volume_dragging
+                                                                                {
+                                                                                    this.audition_volume_menu_open = false;
+                                                                                    cx.notify();
+                                                                                }
+                                                                            },
+                                                                        ))
+                                                                        .on_scroll_wheel(cx.listener(
+                                                                            |this,
+                                                                             event: &gpui::ScrollWheelEvent,
+                                                                             _,
+                                                                             cx| {
+                                                                                cx.stop_propagation();
+                                                                                this.nudge_audition_volume(event, cx);
+                                                                            },
+                                                                        ))
+                                                                        .child(
+                                                                            gpui::div()
+                                                                                .w_full()
+                                                                                .rounded(px(10.))
+                                                                                .border_1()
+                                                                                .border_color(ui::tokens::border())
+                                                                                .bg(ui::tokens::raised())
+                                                                                .shadow_lg()
+                                                                                .flex()
+                                                                                .flex_col()
+                                                                                .items_center()
+                                                                                .child(
+                                                                                    gpui::div()
+                                                                                        .w_full()
+                                                                                        .pt(px(12.))
+                                                                                        .pb(px(9.))
+                                                                                        .flex()
+                                                                                        .justify_center()
+                                                                                        .child(
+                                                                                            gpui::div()
+                                                                                                .id("audition-volume-slider")
+                                                                                                .relative()
+                                                                                                .w(px(26.))
+                                                                                                .h(px(track_h))
+                                                                                                .flex()
+                                                                                                .justify_center()
+                                                                                                .cursor(gpui::CursorStyle::ResizeUpDown)
+                                                                                                .child(
+                                                                                                    gpui::canvas(
+                                                                                                        move |bounds, _, _| {
+                                                                                                            vol_bounds_cell.set(Some(bounds))
+                                                                                                        },
+                                                                                                        |_, _, _, _| {},
+                                                                                                    )
+                                                                                                    .absolute()
+                                                                                                    .inset_0(),
+                                                                                                )
+                                                                                                .on_mouse_down(
+                                                                                                    gpui::MouseButton::Left,
+                                                                                                    cx.listener(
+                                                                                                        |this, event: &gpui::MouseDownEvent, _, cx| {
+                                                                                                            cx.stop_propagation();
+                                                                                                            this.audition_volume_dragging = true;
+                                                                                                            if let Some(ratio) = this.audition_volume_from_y(f32::from(event.position.y)) {
+                                                                                                                this.audition.set_volume(ratio);
+                                                                                                            }
+                                                                                                            cx.notify();
+                                                                                                        },
+                                                                                                    ),
+                                                                                                )
+                                                                                                .child(
+                                                                                                    gpui::div()
+                                                                                                        .relative()
+                                                                                                        .w(px(3.5))
+                                                                                                        .h_full()
+                                                                                                        .rounded_full()
+                                                                                                        .bg(ui::tokens::border())
+                                                                                                        .child(
+                                                                                                            gpui::div()
+                                                                                                                .absolute()
+                                                                                                                .bottom_0()
+                                                                                                                .left_0()
+                                                                                                                .w_full()
+                                                                                                                .h(gpui::relative(vol))
+                                                                                                                .rounded_full()
+                                                                                                                .bg(vol_accent),
+                                                                                                        )
+                                                                                                        .child(
+                                                                                                            gpui::div()
+                                                                                                                .absolute()
+                                                                                                                .bottom(gpui::relative(vol))
+                                                                                                                .left(px(if vol_dragging { -6.25 } else { -5.25 }))
+                                                                                                                .mb(px(if vol_dragging { -8. } else { -7. }))
+                                                                                                                .size(px(if vol_dragging { 16. } else { 14. }))
+                                                                                                                .rounded_full()
+                                                                                                                .bg(vol_accent)
+                                                                                                                .shadow_sm()
+                                                                                                                .flex()
+                                                                                                                .items_center()
+                                                                                                                .justify_center()
+                                                                                                                .child(ui::icon(
+                                                                                                                    "plus",
+                                                                                                                    8.,
+                                                                                                                    ui::tokens::accent_fg(),
+                                                                                                                )),
+                                                                                                        ),
+                                                                                                ),
+                                                                                        ),
+                                                                                )
+                                                                                .child(
+                                                                                    gpui::div()
+                                                                                        .pb(px(8.))
+                                                                                        .text_size(px(11.5))
+                                                                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                                                                        .text_color(ui::tokens::text())
+                                                                                        .child(format!("{vol_percent}%")),
+                                                                                ),
+                                                                        )
+                                                                        .child(
+                                                                            gpui::div()
+                                                                                .mt(px(-1.))
+                                                                                .child(ui::popover_down_caret()),
+                                                                        ),
+                                                                ),
+                                                        )
+                                                        .with_priority(3),
+                                                    ),
+                                            )
+                                        }),
+                                )
+                                .when(can_open_lyrics, |d| {
+                                    d.child(
+                                        ui::icon_button_active(
+                                            "audition-open-lyrics",
+                                            "audio-lines",
+                                            if in_current_lyric_workbench {
+                                                "已在歌词工作台打开"
+                                            } else {
+                                                "在歌词工作台打开"
+                                            },
+                                            in_current_lyric_workbench,
+                                        )
+                                        .size(px(icon_size))
+                                        .on_click(
+                                            cx.listener(|this, _, window, cx| {
+                                                this.open_audition_in_lyric_workspace(window, cx)
+                                            }),
+                                        ),
+                                    )
+                                })
+                                .child(
+                                    ui::icon_button("audition-close", "x", "关闭试听")
+                                        .size(px(icon_size))
+                                        .relative()
+                                        .children(ui::layout_probe("audition-close"))
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| this.stop_audition(cx)),
+                                        ),
+                                ),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    pub(crate) fn start_update_scheduler(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(10))
+                .await;
+            loop {
+                let should_check = this
+                    .update(cx, |this, cx| {
+                        if this.settings.auto_update {
+                            this.check_app_update(false, cx);
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !should_check {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(12 * 3600))
+                    .await;
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn check_app_update(&mut self, manual: bool, cx: &mut Context<Self>) {
+        if matches!(
+            self.update_state,
+            update::UpdateState::Checking
+                | update::UpdateState::Downloading { .. }
+                | update::UpdateState::Ready { .. }
+                | update::UpdateState::Installing(_)
+        ) {
+            return;
+        }
+        if manual {
+            self.update_state = update::UpdateState::Checking;
+            cx.notify();
+        }
+        let current = env!("CARGO_PKG_VERSION").to_owned();
+        let task = self
+            .runtime
+            .spawn(async move { update::check_latest(&current).await });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(Ok(Some(info))) => {
+                        if !manual
+                            && this.update_announced_version.as_deref() != Some(&info.version)
+                        {
+                            this.update_announced_version = Some(info.version.clone());
+                            this.show_toast(
+                                &format!(
+                                    "MusicDesk v{} 已发布 · 点击侧栏「更新」或前往「设置 → 关于」安装",
+                                    info.version
+                                ),
+                                false,
+                                cx,
+                            );
+                        }
+                        this.update_state = update::UpdateState::Available(info);
+                    }
+                    Ok(Ok(None)) => {
+                        this.update_state = update::UpdateState::Current;
+                        if manual {
+                            this.show_toast(
+                                &format!("当前已是最新版本（v{}）", env!("CARGO_PKG_VERSION")),
+                                false,
+                                cx,
+                            );
+                        }
+                    }
+                    Ok(Err(err)) => {
+                        if manual {
+                            this.update_state = update::UpdateState::Failed(format!("{err:#}"));
+                        }
+                    }
+                    Err(_) => {
+                        if manual {
+                            this.update_state =
+                                update::UpdateState::Failed("检查更新任务异常退出".into());
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn download_app_update(&mut self, cx: &mut Context<Self>) {
+        let update::UpdateState::Available(info) = self.update_state.clone() else {
+            return;
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.update_cancel = cancel.clone();
+        self.update_state = update::UpdateState::Downloading {
+            info: info.clone(),
+            downloaded: 0,
+            total: info.size,
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(u64, u64)>();
+        let info_bg = info.clone();
+        let task = self.runtime.spawn(async move {
+            update::download_release(&info_bg, cancel, move |got, total| {
+                let _ = tx.send((got, total));
+            })
+            .await
+        });
+        let info_prog = info.clone();
+        cx.spawn(async move |this, cx| {
+            let mut last_notify = std::time::Instant::now();
+            while let Some((got, total)) = rx.recv().await {
+                if last_notify.elapsed() < std::time::Duration::from_millis(120)
+                    && (total == 0 || got < total)
+                {
+                    continue;
+                }
+                last_notify = std::time::Instant::now();
+                let keep = this
+                    .update(cx, |this, cx| {
+                        if matches!(this.update_state, update::UpdateState::Downloading { .. }) {
+                            this.update_state = update::UpdateState::Downloading {
+                                info: info_prog.clone(),
+                                downloaded: got,
+                                total: total.max(info_prog.size),
+                            };
+                            cx.notify();
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(Ok(path)) => {
+                        this.update_state = update::UpdateState::Ready {
+                            info: info.clone(),
+                            path,
+                        };
+                        this.show_toast(
+                            &format!(
+                                "v{} 已下载并校验完成，点击「重启并更新」即可完成升级",
+                                info.version
+                            ),
+                            false,
+                            cx,
+                        );
+                    }
+                    Ok(Err(err)) => {
+                        let msg = format!("{err:#}");
+                        if msg.contains("已取消") {
+                            this.update_state = update::UpdateState::Available(info);
+                        } else {
+                            this.update_state = update::UpdateState::Failed(msg);
+                        }
+                    }
+                    Err(_) => {
+                        this.update_state = update::UpdateState::Failed("下载任务异常退出".into());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_app_update(&mut self, cx: &mut Context<Self>) {
+        self.update_cancel.store(true, Ordering::Relaxed);
+        if let update::UpdateState::Downloading { info, .. } = self.update_state.clone() {
+            self.update_state = update::UpdateState::Available(info);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn install_app_update(&mut self, cx: &mut Context<Self>) {
+        let update::UpdateState::Ready { info, path } = self.update_state.clone() else {
+            return;
+        };
+        self.audition.stop();
+        self.lyric_calibration.stop();
+        self.match_cancel.store(true, Ordering::Relaxed);
+        for item in &self.downloads {
+            item.cancel.store(true, Ordering::Relaxed);
+        }
+        match update::launch_self_replace(&path) {
+            Ok(()) => {
+                self.update_state = update::UpdateState::Installing(info);
+                #[cfg(target_os = "windows")]
+                {
+                    self.tray = None;
+                }
+                cx.notify();
+                cx.quit();
+            }
+            Err(err) => {
+                self.update_state = update::UpdateState::Failed(format!("启动更新失败：{err:#}"));
+                cx.notify();
+            }
         }
     }
 }
 
-fn default_quality(song: &Song) -> &'static str {
-    if song.provider_id == "lx" {
-        return domain::LX_QUALITIES
-            .iter()
-            .find(|q| plugins::bridge::quality_supported(song, q.id))
-            .map(|q| q.id)
-            .unwrap_or("128k");
+fn default_quality(song: &Song) -> String {
+    let supported = plugins::bridge::supported_qualities(song);
+    for preferred in ["lossless", "flac", "320k", "exhigh", "128k", "standard"] {
+        if let Some(found) = supported.iter().find(|q| q.id.as_ref() == preferred) {
+            return found.id.as_ref().to_owned();
+        }
     }
-    if song.platform == "netease" {
-        "lossless"
-    } else {
-        "flac"
-    }
+    supported
+        .first()
+        .map(|q| q.id.as_ref().to_owned())
+        .unwrap_or_else(|| "128k".into())
 }
 
 fn main() {
@@ -651,14 +2769,9 @@ fn main() {
                 |window, cx| {
                     let search_input = cx
                         .new(|cx| InputState::new(window, cx).placeholder("搜索歌曲、歌手或专辑"));
-                    let key_input = cx.new(|cx| {
-                        InputState::new(window, cx)
-                            .placeholder("chksz_…")
-                            .masked(true)
-                    });
-                    let title_input = cx.new(|cx| InputState::new(window, cx).placeholder("标题"));
-                    let artist_input = cx.new(|cx| InputState::new(window, cx).placeholder("歌手"));
-                    let album_input = cx.new(|cx| InputState::new(window, cx).placeholder("专辑"));
+                    let title_input = ui::wrapped_input(window, cx, 1, 3, "标题");
+                    let artist_input = ui::wrapped_input(window, cx, 1, 3, "歌手");
+                    let album_input = ui::wrapped_input(window, cx, 1, 3, "专辑");
                     let lyrics_input =
                         cx.new(|cx| InputState::new(window, cx).multi_line().placeholder("歌词"));
                     let library_index: Option<index::SharedIndex> =
@@ -666,6 +2779,7 @@ fn main() {
                             .map(|index| Arc::new(std::sync::Mutex::new(index)));
                     let view = cx.new(|cx| {
                         let settings = settings::load_settings();
+                        ui::set_animations_enabled(settings.animations_enabled);
                         let dark_mode = settings.appearance.is_dark(matches!(
                             window.appearance(),
                             WindowAppearance::Dark | WindowAppearance::VibrantDark
@@ -682,24 +2796,74 @@ fn main() {
                             overlays: overlays::OverlayStack::default(),
                             focus_handle: cx.focus_handle(),
                             search_input,
-                            key_input,
                             plugin_input: cx.new(|cx| {
                                 InputState::new(window, cx)
                                     .multi_line()
                                     .placeholder("订阅地址（每行一个） / LX 脚本")
                             }),
+                            plugin_rename: ui::wrapped_input(
+                                window,
+                                cx,
+                                1,
+                                2,
+                                "输入自定义插件名称",
+                            ),
+                            plugin_package_rename_input: ui::wrapped_input(
+                                window,
+                                cx,
+                                1,
+                                2,
+                                "输入新的插件/包显示名称",
+                            ),
+                            plugin_editing_package: None,
                             plugin_config: cx.new(|cx| {
                                 InputState::new(window, cx).multi_line().placeholder("{}")
                             }),
+                            plugin_config_baseline: serde_json::Value::Null,
+                            plugin_field_inputs: HashMap::new(),
+                            plugin_secret_visible: Default::default(),
+                            plugin_show_raw_json: false,
                             plugin_interval: cx
                                 .new(|cx| InputState::new(window, cx).default_value("24")),
-                            plugin_subscription: cx
-                                .new(|cx| InputState::new(window, cx).placeholder("https://…")),
+                            plugin_subscription: ui::wrapped_input(window, cx, 1, 3, "https://…"),
+                            pref_download_concurrency_input: cx.new(|cx| {
+                                InputState::new(window, cx)
+                                    .default_value(settings.download_concurrency.to_string())
+                            }),
+                            pref_download_connections_input: cx.new(|cx| {
+                                InputState::new(window, cx)
+                                    .default_value(settings.download_connections.to_string())
+                            }),
+                            pref_filename_template_input: {
+                                let entity =
+                                    ui::wrapped_input(window, cx, 1, 3, "{title} - {artist}");
+                                entity.update(cx, |s, cx| {
+                                    s.set_value(
+                                        settings.download_filename_template.clone(),
+                                        window,
+                                        cx,
+                                    )
+                                });
+                                entity
+                            },
+                            pref_match_concurrency_input: cx.new(|cx| {
+                                InputState::new(window, cx)
+                                    .default_value(settings.match_concurrency.to_string())
+                            }),
+                            pref_workbench_threads_input: cx.new(|cx| {
+                                InputState::new(window, cx).default_value(
+                                    settings.workbench_default_parallelism.to_string(),
+                                )
+                            }),
                             plugin_busy: false,
                             plugin_downgrade_pending: Vec::new(),
                             plugin_downgrade_message: String::new(),
                             plugin_selected_group: None,
                             plugin_selected: None,
+                            source_order_selected: HashMap::new(),
+                            source_order_anchor: HashMap::new(),
+                            source_context_menu: None,
+                            ai_key_visible: false,
                             lrcshare_input: cx.new(|cx| {
                                 InputState::new(window, cx)
                                     .placeholder("LrcShare API Key")
@@ -711,7 +2875,11 @@ fn main() {
                             lyrics_input,
                             runtime,
                             api_key: settings::load_api_key(),
-                            page: Page::Search,
+                            page: if plugins::has_music_search_plugin() {
+                                Page::Search
+                            } else {
+                                Page::Library
+                            },
                             results: Vec::new(),
 
                             quality_by_song: HashMap::new(),
@@ -723,6 +2891,13 @@ fn main() {
                             library_view_generation: 0,
                             library_view_signature: None,
                             workbench_state: workbench::load_state(),
+                            workbench_draft: None,
+                            workbench_page: Default::default(),
+                            workbench_chat_open: false,
+                            workbench_flow_show_inputs: false,
+                            workbench_action_filter: cx
+                                .new(|cx| InputState::new(window, cx).placeholder("搜索动作")),
+                            workbench_ai: workbench::assistant::AssistantState::new(window, cx),
                             workbench_selected: None,
                             workbench_selected_step: None,
                             workbench_selected_assets: Default::default(),
@@ -738,41 +2913,49 @@ fn main() {
                             workbench_pending_flow_import: None,
                             workbench_run_dialog: None,
                             workbench_action_selected_id: None,
+                            workbench_action_tab: None,
                             workbench_action_target: workbench::ActionTarget::AudioFile,
                             workbench_action_kind: workbench::ImplementationKind::Rename,
-                            workbench_action_name_input: cx
-                                .new(|cx| InputState::new(window, cx).placeholder("动作名称")),
-                            workbench_action_template_input: cx.new(|cx| {
-                                InputState::new(window, cx)
-                                    .placeholder("例如 {artist} - {title}.{ext}")
-                            }),
+                            workbench_action_capabilities: vec!["rename".into()],
+                            workbench_action_name_input: ui::wrapped_input(
+                                window,
+                                cx,
+                                1,
+                                2,
+                                "动作名称",
+                            ),
+                            workbench_action_template_input: ui::wrapped_input(
+                                window,
+                                cx,
+                                1,
+                                3,
+                                "例如 {artist} - {title}.{ext}",
+                            ),
                             workbench_action_script_input: cx.new(|cx| {
                                 InputState::new(window, cx)
-                                    .code_editor("javascript")
+                                    .multi_line()
                                     .placeholder("function run(ctx, item, input) { ... }")
                             }),
                             workbench_action_input_rows: Vec::new(),
                             workbench_flow_input_rows: Vec::new(),
-                            workbench_name_input: cx
-                                .new(|cx| InputState::new(window, cx).placeholder("流程名称")),
+                            workbench_name_input: ui::wrapped_input(window, cx, 1, 2, "流程名称"),
                             workbench_parallelism_input: cx
                                 .new(|cx| InputState::new(window, cx).placeholder("并行度")),
                             workbench_parameter_input: cx.new(|cx| {
                                 InputState::new(window, cx)
-                                    .code_editor("json")
+                                    .multi_line()
                                     .placeholder("步骤参数 JSON")
                             }),
                             workbench_parameter_inputs: HashMap::new(),
                             workbench_action_manifest_input: cx.new(|cx| {
                                 InputState::new(window, cx)
-                                    .code_editor("json")
+                                    .multi_line()
                                     .placeholder("动作定义 JSON")
                             }),
                             workbench_action_test_result: String::new(),
-                            workbench_preview: Vec::new(),
                             workbench_busy: false,
                             workbench_running_actions: Default::default(),
-                            workbench_pending_run: None,
+                            workbench_ui: workbench::WorkbenchUiState::new(window, cx),
                             selected_library_path: None,
                             library_fields: [false; 22],
                             extra_tag_inputs: [
@@ -794,11 +2977,22 @@ fn main() {
                                 "ISRC",
                                 "发行日期",
                             ]
-                            .map(|name| cx.new(|cx| InputState::new(window, cx).placeholder(name))),
+                            .map(|name| ui::wrapped_input(window, cx, 1, 3, name)),
                             downloads: Vec::new(),
-                            download_manager: Arc::new(
-                                download::DownloadManager::new(3).expect("download client"),
-                            ),
+                            download_manager: {
+                                let manager =
+                                    download::DownloadManager::new(settings.download_concurrency)
+                                        .expect("download client");
+                                manager.configure(
+                                    settings.download_concurrency,
+                                    settings.download_connections,
+                                );
+                                manager.set_naming(
+                                    settings.download_filename_template.clone(),
+                                    settings.download_folder_mode,
+                                );
+                                Arc::new(manager)
+                            },
                             selected_search: None,
                             scrollers: Default::default(),
                             previews: HashMap::new(),
@@ -822,13 +3016,9 @@ fn main() {
                             library_busy: false,
                             folder_dialog_open: false,
                             directory_watch: Default::default(),
-                            library_scanner: {
-                                let shared = index::LibraryIndex::open_default()
-                                    .map(|index| Arc::new(std::sync::Mutex::new(index)));
-                                Arc::new(std::sync::Mutex::new(watcher::Scanner::new(
-                                    shared.clone(),
-                                )))
-                            },
+                            library_scanner: Arc::new(std::sync::Mutex::new(
+                                watcher::Scanner::new(library_index.clone()),
+                            )),
                             library_index: library_index.clone(),
                             matching_busy: false,
                             match_done: 0,
@@ -858,6 +3048,8 @@ fn main() {
                             library_batch: false,
                             library_collapsed_folders: Default::default(),
                             library_menu: None,
+                            library_drag_origin: None,
+                            library_drag_active: false,
                             workspace_width: 800.,
                             workspace_height: 712.,
                             sidebar_drag: false,
@@ -865,9 +3057,7 @@ fn main() {
                             compact_layout: false,
                             show_candidates: true,
                             lyric_structure_inputs: std::array::from_fn(|i| {
-                                cx.new(|cx| {
-                                    InputState::new(window, cx).placeholder(ttml_editor::LABELS[i])
-                                })
+                                ui::wrapped_input(window, cx, 1, 2, ttml_editor::LABELS[i])
                             }),
                             lyric_structure_node: 0,
                             lyric_calibration: Default::default(),
@@ -878,16 +3068,19 @@ fn main() {
                             lyric_line_id: None,
                             lyric_word_line: None,
                             lyric_line: 0,
-                            lyric_text: cx
-                                .new(|cx| InputState::new(window, cx).placeholder("当前句歌词")),
+                            lyric_text: ui::wrapped_input(window, cx, 1, 3, "当前句歌词"),
                             lyric_time: cx
                                 .new(|cx| InputState::new(window, cx).placeholder("00:00.000")),
                             lyric_end: cx
                                 .new(|cx| InputState::new(window, cx).placeholder("句末时间")),
-                            lyric_translation: cx
-                                .new(|cx| InputState::new(window, cx).placeholder("翻译")),
-                            lyric_romanization: cx
-                                .new(|cx| InputState::new(window, cx).placeholder("音译 / 罗马音")),
+                            lyric_translation: ui::wrapped_input(window, cx, 1, 3, "翻译"),
+                            lyric_romanization: ui::wrapped_input(
+                                window,
+                                cx,
+                                1,
+                                3,
+                                "音译 / 罗马音",
+                            ),
                             lyric_voice: cx.new(|cx| {
                                 InputState::new(window, cx).placeholder("声部，例如 v1 / v2")
                             }),
@@ -919,7 +3112,33 @@ fn main() {
                             lyric_audio_duration: 0,
                             lyric_converted: false,
                             lyric_journal: edit_journal::Journal::default(),
-                            playback: None,
+                            lyric_last_followed_line: None,
+                            audition: audition::AuditionPlayer::new(),
+                            audition_cancel: Arc::new(AtomicBool::new(false)),
+                            audition_generation: 0,
+                            audition_ticker_id: 0,
+                            audition_loading_track: None,
+                            audition_error: None,
+                            audition_queue: Vec::new(),
+                            audition_queue_index: None,
+                            audition_loop: audition::AuditionLoopMode::default(),
+                            audition_scrub_dragging: false,
+                            audition_scrub_ratio: None,
+                            audition_volume_dragging: false,
+                            audition_volume_menu_open: false,
+                            audition_volume_bounds: std::rc::Rc::new(std::cell::Cell::new(None)),
+                            audition_play_started: std::time::Instant::now(),
+                            audition_lyrics_slot_width: std::rc::Rc::new(std::cell::Cell::new(0.)),
+                            audition_lyrics: Default::default(),
+                            audition_lyrics_loading: false,
+                            audition_lyric_line_idx: None,
+                            audition_lyric_seq: 0,
+                            hide_unplayable_search: true,
+                            unplayable_songs: Default::default(),
+                            dismissed_plugin_warnings: Default::default(),
+                            update_state: update::UpdateState::default(),
+                            update_cancel: Arc::new(AtomicBool::new(false)),
+                            update_announced_version: None,
                             watch_attempts: HashMap::new(),
                             watch_report: String::new(),
                             background_mode: false,
@@ -932,8 +3151,13 @@ fn main() {
                             settings,
                             dark_mode,
                             settings_page: preferences::SettingsPage::General,
-                            page_before_settings: Page::Search,
+                            page_before_settings: if plugins::has_music_search_plugin() {
+                                Page::Search
+                            } else {
+                                Page::Library
+                            },
                             show_licenses: false,
+                            anim: Default::default(),
                             _appearance_subscription: appearance_subscription,
                         }
                     });
@@ -959,11 +3183,26 @@ fn main() {
                             },
                         );
                         this._input_subscriptions = vec![query_subscription, filter_subscription];
+                        this._input_subscriptions.push(cx.subscribe_in(
+                            &this.pref_filename_template_input,
+                            window,
+                            |this, entity, event, window, cx| match event {
+                                gpui_component::input::InputEvent::PressEnter { .. } => {
+                                    this.save_download_filename_template(cx);
+                                }
+                                gpui_component::input::InputEvent::Change => {
+                                    if ui::normalize_wrapped_single_line(entity, window, cx) {
+                                        this.save_download_filename_template(cx);
+                                    }
+                                    cx.notify();
+                                }
+                                _ => {}
+                            },
+                        ));
                         for input in [
                             this.title_input.clone(),
                             this.artist_input.clone(),
                             this.album_input.clone(),
-                            this.lyrics_input.clone(),
                             this.lyric_text.clone(),
                             this.lyric_time.clone(),
                             this.lyric_end.clone(),
@@ -973,15 +3212,52 @@ fn main() {
                             this.lyric_translation.clone(),
                             this.lyric_romanization.clone(),
                             this.lyric_voice.clone(),
+                            this.workbench_name_input.clone(),
+                            this.workbench_parallelism_input.clone(),
+                            this.plugin_package_rename_input.clone(),
+                            this.plugin_rename.clone(),
+                            this.plugin_subscription.clone(),
                         ]
                         .into_iter()
                         .chain(this.extra_tag_inputs.clone())
                         {
-                            this._input_subscriptions.push(cx.subscribe(
+                            this._input_subscriptions.push(cx.subscribe_in(
                                 &input,
-                                |_, _, _: &gpui_component::input::InputEvent, cx| cx.notify(),
+                                window,
+                                |_,
+                                 entity,
+                                 event: &gpui_component::input::InputEvent,
+                                 window,
+                                 cx| {
+                                    if matches!(event, gpui_component::input::InputEvent::Change) {
+                                        ui::normalize_wrapped_single_line(entity, window, cx);
+                                    }
+                                    cx.notify();
+                                },
                             ));
                         }
+                        this._input_subscriptions.push(cx.subscribe(
+                            &this.lyrics_input,
+                            |this, input, event, cx| {
+                                if matches!(event, gpui_component::input::InputEvent::Change)
+                                    && this.page == Page::Library
+                                    && this.lyric_editor_open
+                                    && this.lyric_mode == lyrics::Mode::Raw
+                                {
+                                    let source = input.read(cx).value();
+                                    let trimmed = source.trim_start();
+                                    if !trimmed.starts_with('<')
+                                        || roxmltree::Document::parse(trimmed).is_ok()
+                                    {
+                                        let mut document = lyrics::Document::parse(&source);
+                                        document.carry_ids_from(&this.lyric_document);
+                                        this.lyric_document = document;
+                                        this.sync_audition_lyric_document();
+                                    }
+                                }
+                                cx.notify();
+                            },
+                        ));
                         this._input_subscriptions.push(cx.subscribe(
                             &this.match_query,
                             |this, _, event, cx| {
@@ -1020,6 +3296,7 @@ fn main() {
                                                         cx.notify();
                                                     }
                                                     tray::Event::Quit => {
+                                                        this.audition.stop();
                                                         this.match_cancel
                                                             .store(true, Ordering::Relaxed);
                                                         for item in &this.downloads {
@@ -1048,12 +3325,18 @@ fn main() {
                                     .update(cx, |this, _| {
                                         if this.settings.close_to_tray && this.tray.is_some() {
                                             this.background_mode = true;
-                                            if let Some(playback) = &this.playback {
-                                                playback.sink.pause();
-                                            }
+                                            this.audition.pause();
+                                            this.lyric_calibration.stop();
                                             tray::set_visible(hwnd, false);
                                             true
                                         } else {
+                                            this.audition.stop();
+                                            this.lyric_calibration.stop();
+                                            this.match_cancel.store(true, Ordering::Relaxed);
+                                            for item in &this.downloads {
+                                                item.cancel.store(true, Ordering::Relaxed);
+                                            }
+                                            this.tray = None;
                                             false
                                         }
                                     })
@@ -1079,7 +3362,10 @@ fn main() {
                         })
                         .detach();
                     }
-                    view.update(cx, |this, cx| this.start_library_watch(cx));
+                    view.update(cx, |this, cx| {
+                        this.start_library_watch(cx);
+                        this.start_update_scheduler(cx);
+                    });
                     cx.new(|cx| gpui_component::Root::new(view.into(), window, cx))
                 },
             )

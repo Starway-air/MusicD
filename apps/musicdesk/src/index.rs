@@ -117,6 +117,44 @@ impl LibraryIndex {
         Self::open(&path).ok()
     }
 
+    pub(crate) fn search_summary(query: &str, limit: usize) -> Result<Vec<IndexedTrack>> {
+        let path = crate::settings::settings_path().with_file_name("library-index.sqlite");
+        Self::search_summary_at(&path, query, limit)
+    }
+
+    pub(crate) fn search_summary_at(
+        path: &Path,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<IndexedTrack>> {
+        if !path.try_exists()? {
+            return Ok(Vec::new());
+        }
+        let connection =
+            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let mut statement = connection.prepare(
+            "SELECT path, title, artist, album, duration FROM tracks
+             WHERE ?1 = '' OR instr(title_key, ?1) > 0 OR instr(artist_lc, ?1) > 0
+               OR instr(album_lc, ?1) > 0 OR instr(name_lc, ?1) > 0
+             ORDER BY title_key, path LIMIT ?2",
+        )?;
+        let rows = statement.query_map(
+            params![filter_param(Some(query)), limit.min(50) as i64],
+            |row| {
+                Ok(IndexedTrack {
+                    path: PathBuf::from(row.get::<_, String>(0)?),
+                    title: row.get(1)?,
+                    artist: row.get(2)?,
+                    album: row.get(3)?,
+                    duration_seconds: row.get::<_, i64>(4)?.max(0) as u64,
+                    writable: false,
+                    has_cover: false,
+                })
+            },
+        )?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     fn migrate(&self) -> Result<()> {
         let version: i64 = self
             .connection
@@ -400,8 +438,8 @@ impl LibraryIndex {
                 artist: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
                 album: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
                 duration_seconds: row.get::<_, i64>(4).unwrap_or(0).max(0) as u64,
-                writable: false,
-                has_cover: false,
+                writable: row.get::<_, i64>(5).unwrap_or(0) != 0,
+                has_cover: row.get::<_, i64>(6).unwrap_or(0) != 0,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -505,8 +543,8 @@ impl LibraryIndex {
                 artist: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
                 album: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
                 duration_seconds: row.get::<_, i64>(4).unwrap_or(0).max(0) as u64,
-                writable: false,
-                has_cover: false,
+                writable: row.get::<_, i64>(5).unwrap_or(0) != 0,
+                has_cover: row.get::<_, i64>(6).unwrap_or(0) != 0,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -696,6 +734,47 @@ mod tests {
             modified_time: 7,
             created_time: 9,
         }
+    }
+
+    #[test]
+    fn read_only_summary_searches_titles_artists_albums_and_filenames() {
+        let directory = std::env::temp_dir().join(format!(
+            "musicdesk-index-summary-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&directory).unwrap();
+        let database = directory.join("library.sqlite");
+        assert!(
+            LibraryIndex::search_summary_at(&database, "", 1)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(!database.exists());
+        let index = LibraryIndex::open(&database).unwrap();
+        let path = directory.join("晚安.flac");
+        let mut indexed = track(&path, "Titre");
+        indexed.metadata.artist = "Elodie".into();
+        indexed.metadata.album = "Album".into();
+        index.store(&path, 0, 0, &indexed).unwrap();
+        for query in ["TITRE", "elodie", "ALBUM", "晚安"] {
+            let matches = LibraryIndex::search_summary_at(&database, query, 1).unwrap();
+            assert_eq!(matches[0].path, path);
+        }
+        assert!(
+            LibraryIndex::search_summary_at(&database, "missing", 50)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            LibraryIndex::search_summary_at(&database, "", 0)
+                .unwrap()
+                .is_empty()
+        );
+        drop(index);
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
@@ -1162,6 +1241,21 @@ mod tests {
         std::fs::remove_file(&db).ok();
         let index = LibraryIndex::open(&db).unwrap();
         assert_eq!(index.row_count(), 0, "a deleted index rebuilds empty");
+        std::fs::remove_file(db).ok();
+    }
+
+    #[test]
+    fn page_reads_persisted_writable_and_cover_flags() {
+        let db = temp_db().with_extension("sqlite");
+        let index = LibraryIndex::open(&db).unwrap();
+        let mut t = track(Path::new("cover.flac"), "With Cover");
+        t.writable = true;
+        t.metadata.cover = Some(std::sync::Arc::new(vec![1, 2, 3]));
+        index.store(Path::new("cover.flac"), 12, 34, &t).unwrap();
+        let page = index.page(0, 10).unwrap();
+        assert_eq!(page.len(), 1);
+        assert!(page[0].writable);
+        assert!(page[0].has_cover);
         std::fs::remove_file(db).ok();
     }
 }

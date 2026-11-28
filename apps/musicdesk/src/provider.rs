@@ -4,13 +4,15 @@ use reqwest::{Client, StatusCode, Url, header::RETRY_AFTER};
 use serde_json::Value;
 use tokio::time::{Duration, sleep};
 
-use crate::domain::{DownloadDescriptor, LyricCandidate, Song, qualities_for};
+use crate::domain::{
+    DownloadDescriptor, DownloadErrorCode, LyricCandidate, QualityStatus, SizeSource, Song,
+    TrackQualityOption, is_effect_quality, native_quality, qualities_for, quality_rank,
+};
 
 static CLIENT: std::sync::OnceLock<Client> = std::sync::OnceLock::new();
-static API_REQUESTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+static API_REQUESTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
 
 const API_ROOT: &str = "https://api.chksz.com";
-const PLATFORMS: [&str; 3] = ["netease", "qq", "kugou"];
 
 #[derive(Clone)]
 pub struct ChkszProvider {
@@ -27,54 +29,156 @@ impl std::fmt::Display for QualityUnavailable {
 }
 impl std::error::Error for QualityUnavailable {}
 
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct ResolvedQualityInfo {
+    pub requested_quality: String,
+    pub actual_quality: String,
+    pub downgraded: bool,
+    pub bitrate: Option<u64>,
+    pub sample_rate: Option<u64>,
+    pub bit_depth: Option<u64>,
+    pub codec: Option<String>,
+}
+
+#[derive(Debug)]
+struct SourceError {
+    status: Option<StatusCode>,
+    message: String,
+}
+
+impl std::fmt::Display for SourceError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for SourceError {}
+
+fn classify_quality_failure(error: &anyhow::Error) -> (QualityStatus, DownloadErrorCode) {
+    use DownloadErrorCode as Code;
+    use QualityStatus as Status;
+    if error.downcast_ref::<QualityUnavailable>().is_some() {
+        return (Status::Unavailable, Code::QualityUnavailable);
+    }
+    let status = error
+        .downcast_ref::<SourceError>()
+        .and_then(|source| source.status);
+    let message = error.to_string().to_ascii_lowercase();
+    let contains = |terms: &[&str]| terms.iter().any(|term| message.contains(term));
+    if status == Some(StatusCode::UNAUTHORIZED)
+        || contains(&[
+            "请登录",
+            "先登录",
+            "未登录",
+            "登录失效",
+            "登录过期",
+            "需要登录",
+            "login required",
+        ])
+    {
+        (Status::LoginRequired, Code::AuthOrVipRequired)
+    } else if contains(&["会员", "vip required", "vip only", "requires vip"])
+        && !contains(&["非会员", "无需会员", "不需要会员"])
+    {
+        (Status::VipRequired, Code::AuthOrVipRequired)
+    } else if contains(&[
+        "未发行",
+        "未发布",
+        "尚未上线",
+        "unreleased",
+        "not yet released",
+    ]) {
+        (Status::Unreleased, Code::QualityUnavailable)
+    } else if contains(&[
+        "不提供所选音质",
+        "不支持所选音质",
+        "音质不可用",
+        "音质不存在",
+        "无该音质",
+        "版权限制",
+        "已下架",
+        "歌曲不存在",
+        "quality unavailable",
+        "quality not available",
+    ]) {
+        (Status::Unavailable, Code::QualityUnavailable)
+    } else if status
+        .is_some_and(|status| status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS)
+        || error.downcast_ref::<reqwest::Error>().is_some_and(|error| {
+            error.is_timeout() || error.is_connect() || error.is_body() || error.is_request()
+        })
+    {
+        (Status::Unknown, Code::NetworkError)
+    } else {
+        (Status::Unknown, Code::Unknown)
+    }
+}
+
+fn response_quality(json: &Value) -> ResolvedQualityInfo {
+    ResolvedQualityInfo {
+        bitrate: find_number(json, &["bitrate", "br"])
+            .filter(|value| *value > 0)
+            .map(|value| if value < 10000 { value * 1000 } else { value }),
+        sample_rate: find_number(json, &["sampleRate", "sample_rate", "samplerate", "sr"])
+            .filter(|value| *value > 0),
+        bit_depth: find_number(json, &["bitDepth", "bit_depth", "bitsPerSample"])
+            .filter(|value| *value > 0),
+        codec: find_string(json, &["codec", "audioCodec", "audio_codec"]),
+        ..Default::default()
+    }
+}
+
+fn fallback_tiers(song: &Song, native: &str, allow_downgrade: bool) -> Vec<String> {
+    let mut tiers = vec![native.to_owned()];
+    if allow_downgrade {
+        let ceiling = quality_rank(native).unwrap_or(5);
+        let mut lower: Vec<_> = song
+            .qualities()
+            .into_iter()
+            .filter_map(|option| Some((quality_rank(&option.id)?, option.id.into_owned())))
+            .filter(|(rank, _)| *rank < ceiling)
+            .collect();
+        lower.sort_unstable_by_key(|entry| std::cmp::Reverse(entry.0));
+        tiers.extend(lower.into_iter().map(|(_, id)| id));
+    }
+    tiers
+}
+
 /// Compare source-reported quality with the requested tier; file size is never evidence.
 fn validate_quality(json: &Value, requested: &str, format: &str) -> Result<()> {
     let reported = find_string(json, &["level", "quality", "qualityId", "quality_id"])
         .map(|value| value.to_ascii_lowercase());
-    let aliases = |tier: &str| {
-        match tier {
-            "standard" => "128k",
-            "exhigh" => "320k",
-            "lossless" => "flac",
-            "jymaster" => "master",
-            _ => tier,
-        }
-        .to_owned()
+    let same_tier = |tier: &str| {
+        tier == requested
+            || quality_rank(tier).is_some_and(|rank| Some(rank) == quality_rank(requested))
     };
     if let Some(reported) = &reported
-        && qualities_for("netease")
-            .iter()
-            .chain(qualities_for("qq"))
-            .any(|q| q.id == reported)
-        && aliases(reported) != aliases(requested)
+        && (quality_rank(reported).is_some() || is_effect_quality(reported))
+        && !same_tier(reported)
     {
         return Err(QualityUnavailable(format!("所选音质不可用，来源实际返回 {reported}")).into());
     }
     let format = format.to_ascii_lowercase();
     let lossless = ["flac", "alac", "wav", "aiff"].contains(&format.as_str());
-    if ["lossless", "flac", "hires", "master", "jymaster"].contains(&requested) && !lossless {
+    if quality_rank(requested).is_some_and(|rank| rank >= 3) && !lossless {
         return Err(QualityUnavailable(format!(
             "所选音质不可用，来源实际返回 {}",
             format.to_uppercase()
         ))
         .into());
     }
-    let bitrate =
-        find_number(json, &["bitrate", "br"]).map(|n| if n < 10000 { n * 1000 } else { n });
+    let info = response_quality(json);
+    let bitrate = info.bitrate;
     if ["exhigh", "320k"].contains(&requested) && !lossless && bitrate.is_some_and(|n| n < 300000) {
         return Err(QualityUnavailable("来源实际返回低于 320 kbps 的音频".into()).into());
     }
-    let explicitly_verified = reported
-        .as_deref()
-        .is_some_and(|r| aliases(r) == aliases(requested));
-    if ["hires", "master", "jymaster", "jyeffect", "sky"].contains(&requested)
+    let explicitly_verified = reported.as_deref().is_some_and(same_tier);
+    if (is_effect_quality(requested) || quality_rank(requested).is_some_and(|rank| rank >= 4))
         && !explicitly_verified
     {
-        let high_resolution = find_number(json, &["sampleRate", "sample_rate", "samplerate"])
-            .is_some_and(|n| n > 48000)
-            || find_number(json, &["bitDepth", "bit_depth", "bitsPerSample"])
-                .is_some_and(|n| n >= 24);
-        if requested != "hires" || !high_resolution {
+        let high_resolution = info.sample_rate.is_some_and(|rate| rate > 48000)
+            || info.bit_depth.is_some_and(|depth| depth >= 24);
+        if quality_rank(requested) != Some(4) || !high_resolution {
             bail!("来源未提供可验证的音质信息，暂不能确认该档音质");
         }
     }
@@ -121,37 +225,17 @@ impl ChkszProvider {
             bail!("请输入 1 至 100 个字符的歌名或歌手");
         }
 
-        let (plugin_result, results) = tokio::join!(
-            crate::plugins::search_downloads(keyword, enabled),
-            join_all(
-                PLATFORMS
-                    .into_iter()
-                    .enumerate()
-                    .filter(|(i, _)| enabled[*i] && self.has_key())
-                    .map(|(_, platform)| async move {
-                        self.search(platform, keyword)
-                            .await
-                            .map_err(|error| format!("{}: {error}", source_name(platform)))
-                    }),
-            )
-        );
-        let mut plugin_songs = plugin_result.unwrap_or_default();
-
-        let mut songs = Vec::new();
-        let mut failures = Vec::new();
-        for result in results {
-            match result {
-                Ok(items) => songs.extend(items),
-                Err(error) => failures.push(error),
-            }
-        }
-        songs.append(&mut plugin_songs);
+        let (mut songs, mut failures) =
+            match crate::plugins::search_downloads(keyword, enabled).await {
+                Ok(songs) => (songs, Vec::new()),
+                Err(error) => (Vec::new(), vec![error.to_string()]),
+            };
         failures.extend(
-            crate::plugins::catalog()
+            crate::plugins::summaries()
                 .plugins
                 .iter()
                 .filter(|p| p.supports("musicUrl") && p.last_error.is_some())
-                .map(|p| format!("{}：来源初始化暂不可用", p.name)),
+                .map(|p| format!("{}：来源初始化暂不可用", p.display_name())),
         );
         songs.sort_by(|left, right| {
             left.platform
@@ -166,36 +250,144 @@ impl ChkszProvider {
         Ok((songs, failures))
     }
 
+    #[allow(dead_code)]
     pub async fn search(&self, platform: &'static str, keyword: &str) -> Result<Vec<Song>> {
-        let (path, params) = match platform {
-            "netease" => (
-                "/api/163_search",
-                vec![
-                    ("keyword", keyword.to_owned()),
-                    ("limit", "30".into()),
-                    ("offset", "0".into()),
-                ],
-            ),
-            "qq" => (
-                "/api/qq_music",
-                vec![("msg", keyword.to_owned()), ("num", "30".into())],
-            ),
-            "kugou" => ("/api/kugou_music", vec![("msg", keyword.to_owned())]),
-            _ => bail!("不支持的音乐平台"),
-        };
-        let json = self.get_json(path, params).await?;
-        let rows = find_array(&json, &["list", "songs", "result", "data"])
-            .context("接口没有返回歌曲列表")?;
-        let songs = rows
-            .iter()
-            .filter_map(|item| map_song(platform, item))
-            .collect::<Vec<_>>();
-        Ok(songs)
+        let keyword = keyword.trim();
+        if keyword.is_empty() || keyword.chars().count() > 100 {
+            bail!("请输入 1 至 100 个字符的歌名或歌手");
+        }
+        crate::plugins::search_downloads_for_platform(keyword, Some(platform)).await
     }
 
     pub async fn resolve(&self, song: &Song, quality_id: &str) -> Result<DownloadDescriptor> {
+        let native = native_quality(song, quality_id).context("该平台不支持所选音质")?;
+        self.resolve_native(song, &native)
+            .await
+            .map(|(descriptor, _)| descriptor)
+    }
+
+    pub async fn resolve_with_fallback(
+        &self,
+        song: &Song,
+        requested_quality: &str,
+        allow_downgrade: bool,
+    ) -> std::result::Result<(DownloadDescriptor, ResolvedQualityInfo), (DownloadErrorCode, String)>
+    {
+        let native = native_quality(song, requested_quality).ok_or_else(|| {
+            (
+                DownloadErrorCode::QualityUnsupported,
+                "该平台不支持所选音质".into(),
+            )
+        })?;
+        let tiers = fallback_tiers(song, &native, allow_downgrade);
+        let mut first_error = None;
+        for tier in tiers {
+            match self.resolve_native(song, &tier).await {
+                Ok((descriptor, mut info)) => {
+                    info.requested_quality = requested_quality.to_owned();
+                    info.downgraded = tier != native;
+                    return Ok((descriptor, info));
+                }
+                Err(error) => {
+                    let (status, code) = classify_quality_failure(&error);
+                    if !matches!(
+                        status,
+                        QualityStatus::Unavailable | QualityStatus::VipRequired
+                    ) {
+                        return Err((code, error.to_string()));
+                    }
+                    first_error.get_or_insert_with(|| (code, error.to_string()));
+                }
+            }
+        }
+        Err(first_error.unwrap_or_else(|| (DownloadErrorCode::Unknown, "未能解析下载地址".into())))
+    }
+
+    pub async fn inspect_qualities(
+        &self,
+        song: &Song,
+        probe_sizes: bool,
+    ) -> Vec<TrackQualityOption> {
+        self.inspect_quality_versions(song, probe_sizes)
+            .await
+            .into_iter()
+            .map(|(option, _, _)| option)
+            .collect()
+    }
+
+    pub(crate) async fn inspect_quality_versions(
+        &self,
+        song: &Song,
+        probe_sizes: bool,
+    ) -> Vec<(
+        TrackQualityOption,
+        Option<DownloadDescriptor>,
+        Option<DownloadErrorCode>,
+    )> {
+        join_all(song.qualities().into_iter().map(|quality| async move {
+            let mut option = TrackQualityOption {
+                is_effect: is_effect_quality(&quality.id),
+                id: quality.id.into_owned(),
+                label: quality.label.into_owned(),
+                detail: quality.detail.into_owned(),
+                status: QualityStatus::Available,
+                status_reason: None,
+                format: None,
+                codec: None,
+                bitrate: None,
+                sample_rate: None,
+                bit_depth: None,
+                estimated_bytes: None,
+                size_source: SizeSource::Unknown,
+            };
+            match self.resolve_native(song, &option.id).await {
+                Ok((descriptor, info)) => {
+                    option.format = Some(descriptor.format.clone());
+                    option.codec = info.codec;
+                    option.bitrate = info.bitrate;
+                    option.sample_rate = info.sample_rate;
+                    option.bit_depth = info.bit_depth;
+                    if let Some(bytes) = descriptor.size_bytes {
+                        option.estimated_bytes = Some(bytes);
+                        option.size_source = SizeSource::Api;
+                    } else if probe_sizes && let Ok(Some(bytes)) = self.file_size(&descriptor).await
+                    {
+                        option.estimated_bytes = Some(bytes);
+                        option.size_source = SizeSource::HttpRange;
+                    }
+                    (option, Some(descriptor), None)
+                }
+                Err(error) => {
+                    let (status, code) = classify_quality_failure(&error);
+                    option.status = status;
+                    option.status_reason = Some(error.to_string());
+                    (option, None, Some(code))
+                }
+            }
+        }))
+        .await
+    }
+
+    async fn resolve_native(
+        &self,
+        song: &Song,
+        quality_id: &str,
+    ) -> Result<(DownloadDescriptor, ResolvedQualityInfo)> {
+        let mut info = ResolvedQualityInfo {
+            actual_quality: quality_id.to_owned(),
+            ..Default::default()
+        };
         if song.provider_id == "lx" {
-            return crate::plugins::resolve(song, quality_id).await;
+            let (descriptor, metadata) =
+                crate::plugins::bridge::resolve_with_metadata(song, quality_id).await?;
+            if metadata.is_object() {
+                info = response_quality(&metadata);
+                info.actual_quality = quality_id.to_owned();
+                if metadata.get("quality").is_some() || metadata.get("level").is_some() {
+                    validate_quality(&metadata, quality_id, &descriptor.format)?;
+                }
+            }
+            return Ok((descriptor, info));
         }
         if !qualities_for(song.platform)
             .iter()
@@ -222,9 +414,23 @@ impl ChkszProvider {
             ),
             _ => bail!("不支持的音乐平台"),
         };
+        if !self.has_key() {
+            return Err(SourceError {
+                status: Some(StatusCode::UNAUTHORIZED),
+                message: "请在设置中配置 ChKSz API Key".into(),
+            }
+            .into());
+        }
         let json = self.get_json(path, params).await?;
-        let url = find_string(&json, &["url", "play_url", "download_url"])
-            .ok_or_else(|| QualityUnavailable("该歌曲暂不提供所选音质".into()))?;
+        let url = find_string(&json, &["url", "play_url", "download_url"]).ok_or_else(|| {
+            let message = find_string(&json, &["msg", "message", "reason", "error"])
+                .map(|message| message.replace(&self.api_key, "[已隐藏]"))
+                .unwrap_or_else(|| "来源未返回下载地址，暂不能确认该档音质".into());
+            let status = find_number(&json, &["code", "status"])
+                .and_then(|code| u16::try_from(code).ok())
+                .and_then(|code| StatusCode::from_u16(code).ok());
+            SourceError { status, message }
+        })?;
         let parsed = Url::parse(&url).context("音乐源返回了无效下载地址")?;
         if !matches!(parsed.scheme(), "http" | "https") {
             bail!("下载地址必须使用 HTTP 或 HTTPS");
@@ -249,19 +455,25 @@ impl ChkszProvider {
             &json,
             &["yrc", "yrcContent", "wordLyric", "lrc", "lyric", "lyrics"],
         );
-        Ok(DownloadDescriptor {
-            url,
-            format,
-            song: enriched,
-            size_bytes: find_size(&json),
-            embedded_lyrics,
-        })
+        info = response_quality(&json);
+        info.actual_quality = quality_id.to_owned();
+        Ok((
+            DownloadDescriptor {
+                url,
+                format,
+                song: enriched,
+                size_bytes: find_size(&json),
+                embedded_lyrics,
+            },
+            info,
+        ))
     }
 
     pub async fn file_size(&self, descriptor: &DownloadDescriptor) -> Result<Option<u64>> {
         if descriptor.size_bytes.is_some() {
             return Ok(descriptor.size_bytes);
         }
+        let _permit = API_REQUESTS.acquire().await?;
         // A single bounded range request avoids waiting through both a slow HEAD and fallback.
         let response = self
             .client
@@ -276,14 +488,16 @@ impl ChkszProvider {
                 .headers()
                 .get(reqwest::header::CONTENT_RANGE)
                 .and_then(|h| h.to_str().ok())
-                .and_then(|h| h.rsplit_once('/'))
-                .and_then(|(_, total)| total.parse().ok()));
+                .and_then(|header| header.strip_prefix("bytes 0-0/"))
+                .and_then(|total| total.parse::<u64>().ok())
+                .filter(|total| *total > 0));
         }
         Ok(response
             .status()
             .is_success()
             .then(|| response.content_length())
-            .flatten())
+            .flatten()
+            .filter(|total| *total > 0))
     }
 
     pub async fn lyrics(&self, song: &Song) -> Result<Vec<LyricCandidate>> {
@@ -334,7 +548,11 @@ impl ChkszProvider {
                 .get(&url)
                 .query(&params)
                 .query(&[("apikey", &self.api_key)]);
-            let response = request.send().await.context("无法连接 ChKSz 音乐服务")?;
+            let response = request
+                .send()
+                .await
+                .map_err(reqwest::Error::without_url)
+                .context("无法连接 ChKSz 音乐服务")?;
             if response.status() == StatusCode::TOO_MANY_REQUESTS && attempt == 0 {
                 let delay = response
                     .headers()
@@ -349,7 +567,11 @@ impl ChkszProvider {
                 continue;
             }
             let status = response.status();
-            let body = response.text().await.context("读取音乐服务响应失败")?;
+            let body = response
+                .text()
+                .await
+                .map_err(reqwest::Error::without_url)
+                .context("读取音乐服务响应失败")?;
             if !status.is_success() {
                 let message = serde_json::from_str::<Value>(&body)
                     .ok()
@@ -363,7 +585,11 @@ impl ChkszProvider {
                     503 => "音乐服务暂不可用".to_owned(),
                     _ => format!("{message}（HTTP {}）", status.as_u16()),
                 };
-                bail!("{message}");
+                return Err(SourceError {
+                    status: Some(status),
+                    message,
+                }
+                .into());
             }
             return serde_json::from_str(&body).context("音乐服务返回了无法识别的响应");
         }
@@ -371,6 +597,7 @@ impl ChkszProvider {
     }
 }
 
+#[cfg(test)]
 fn source_name(platform: &str) -> &'static str {
     match platform {
         "netease" => "网易云音乐",
@@ -379,6 +606,7 @@ fn source_name(platform: &str) -> &'static str {
     }
 }
 
+#[cfg(test)]
 fn map_song(platform: &'static str, row: &Value) -> Option<Song> {
     let id = find_string(row, &["id", "mid", "songid", "songmid"])?;
     let title = find_string(row, &["name", "songname", "title"])?;
@@ -405,6 +633,7 @@ fn map_song(platform: &'static str, row: &Value) -> Option<Song> {
     })
 }
 
+#[cfg(test)]
 fn find_array<'a>(node: &'a Value, names: &[&str]) -> Option<&'a Vec<Value>> {
     match node {
         Value::Array(array) => Some(array),
@@ -430,6 +659,7 @@ fn find_value<'a>(node: &'a Value, names: &[&str]) -> Option<&'a Value> {
             }
             object.values().find_map(|child| find_value(child, names))
         }
+        Value::Array(items) => items.iter().find_map(|child| find_value(child, names)),
         _ => None,
     }
 }
@@ -471,6 +701,62 @@ fn find_number(node: &Value, names: &[&str]) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn distinguishes_explicit_quality_failures_from_unknown_and_network_errors() {
+        use DownloadErrorCode as Code;
+        use QualityStatus as Status;
+        let classify = |status, message: &str| {
+            classify_quality_failure(
+                &SourceError {
+                    status,
+                    message: message.into(),
+                }
+                .into(),
+            )
+        };
+        assert_eq!(
+            classify(Some(StatusCode::UNAUTHORIZED), "API Key 无效"),
+            (Status::LoginRequired, Code::AuthOrVipRequired)
+        );
+        assert_eq!(
+            classify(None, "该版本仅限会员"),
+            (Status::VipRequired, Code::AuthOrVipRequired)
+        );
+        assert_eq!(
+            classify(None, "该歌曲未发行"),
+            (Status::Unreleased, Code::QualityUnavailable)
+        );
+        assert_eq!(
+            classify(None, "没有可验证的音质信息"),
+            (Status::Unknown, Code::Unknown)
+        );
+        assert_eq!(
+            classify(Some(StatusCode::SERVICE_UNAVAILABLE), "来源暂不可用"),
+            (Status::Unknown, Code::NetworkError)
+        );
+    }
+
+    #[test]
+    fn downgrade_order_uses_native_tiers_and_excludes_effects() {
+        let song = map_song("netease", &serde_json::json!({"id": 42, "name": "fixture"})).unwrap();
+        assert_eq!(
+            fallback_tiers(&song, "jymaster", true),
+            ["jymaster", "hires", "lossless", "exhigh", "standard"]
+        );
+        assert_eq!(fallback_tiers(&song, "exhigh", false), ["exhigh"]);
+        let info = response_quality(
+            &serde_json::json!({"data":[{"br":320,"sr":96000,"bitDepth":24,"codec":"FLAC"}]}),
+        );
+        assert_eq!(
+            (
+                info.bitrate,
+                info.sample_rate,
+                info.bit_depth,
+                info.codec.as_deref()
+            ),
+            (Some(320000), Some(96000), Some(24), Some("FLAC"))
+        );
+    }
 
     #[test]
     fn maps_nested_netease_search_response() {
@@ -524,7 +810,7 @@ mod tests {
         assert_eq!(
             qualities_for("qq")
                 .iter()
-                .map(|item| item.id)
+                .map(|item| item.id.as_ref())
                 .collect::<Vec<_>>(),
             ["128k", "320k", "flac", "hires", "master"]
         );
@@ -533,6 +819,9 @@ mod tests {
 }
 
 fn find_size(value: &Value) -> Option<u64> {
+    if let Some(items) = value.as_array() {
+        return items.iter().find_map(find_size);
+    }
     if let Some(obj) = value.as_object() {
         for key in ["size", "fileSize", "filesize", "file_size", "contentLength"] {
             if let Some(value) = obj.get(key)

@@ -21,20 +21,24 @@ pub(crate) struct Policy {
 /// A built-in download source: display label plus the platform key used by songs.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct DownloadSource {
+    #[cfg(test)]
     pub label: &'static str,
     pub platform: &'static str,
 }
 
 pub(crate) const DOWNLOAD_SOURCES: [DownloadSource; 3] = [
     DownloadSource {
+        #[cfg(test)]
         label: "网易云音乐",
         platform: "netease",
     },
     DownloadSource {
+        #[cfg(test)]
         label: "QQ 音乐",
         platform: "qq",
     },
     DownloadSource {
+        #[cfg(test)]
         label: "酷狗音乐",
         platform: "kugou",
     },
@@ -49,6 +53,7 @@ pub(crate) fn download_index(platform: &str) -> Option<usize> {
         .position(|source| source.platform == platform)
 }
 
+#[cfg(test)]
 pub(crate) fn download_label(index: usize) -> &'static str {
     DOWNLOAD_SOURCES
         .get(index)
@@ -121,10 +126,6 @@ impl<const N: usize> SourceSet<N> {
         if let Some(policy) = self.policies.get_mut(index) {
             policy.enabled = !policy.enabled;
         }
-    }
-
-    pub(crate) fn any_enabled(&self) -> bool {
-        self.policies.iter().any(|policy| policy.enabled)
     }
 
     /// Swaps the priority of two source indices; used by the source reorder UI.

@@ -1,0 +1,623 @@
+{
+  "format_version": 1,
+  "workflows": [
+    {
+      "id": "flow.playlist_batch_pipeline",
+      "name": "歌单链接批量下载、匹配与归档",
+      "parallelism": 8,
+      "enabled": true,
+      "steps": [
+        {
+          "id": "extract",
+          "action_id": "user.playlist_extract_pro",
+          "action_version": "1.0.0",
+          "enabled": true,
+          "parameters": {
+            "url": {
+              "$input": "playlist_url"
+            },
+            "limit": {
+              "$input": "playlist_limit"
+            },
+            "dedupe": true
+          },
+          "on_error": "stop",
+          "parallelism": null,
+          "x": 40,
+          "y": 80
+        },
+        {
+          "id": "select",
+          "action_id": "user.playlist_select_tracks",
+          "action_version": "1.0.0",
+          "enabled": true,
+          "parameters": {
+            "tracks": {
+              "$from": {
+                "step": "extract",
+                "output": "tracks"
+              }
+            },
+            "select_all": {
+              "$input": "select_all"
+            },
+            "include_indices": {
+              "$input": "include_indices"
+            },
+            "exclude_indices": {
+              "$input": "exclude_indices"
+            },
+            "exclude_keywords": {
+              "$input": "exclude_keywords"
+            }
+          },
+          "on_error": "stop",
+          "parallelism": null,
+          "x": 350,
+          "y": 80
+        },
+        {
+          "id": "download",
+          "action_id": "musicdesk.download_tracks",
+          "action_version": "1.0.0",
+          "enabled": true,
+          "parameters": {
+            "tracks": {
+              "$from": {
+                "step": "select",
+                "output": "tracks"
+              }
+            },
+            "output_dir": "{input:target_dir}/_musicdesk_staging",
+            "quality": {
+              "$input": "quality"
+            },
+            "platform": {
+              "$input": "platform"
+            },
+            "allow_downgrade": true,
+            "skip_existing": true,
+            "target_size_mb": 0,
+            "size_tolerance_mb": 10,
+            "skip_if_out_of_range": false,
+            "max_probe_downloads": 2
+          },
+          "on_error": "continue",
+          "parallelism": 8,
+          "x": 660,
+          "y": 80
+        },
+        {
+          "id": "match",
+          "action_id": "musicdesk.auto_match",
+          "action_version": "1.0.0",
+          "enabled": true,
+          "parameters": {
+            "scope": "all",
+            "overwrite": {
+              "$input": "tag_overwrite"
+            },
+            "embed_lyrics": true,
+            "save_lrc": {
+              "$input": "save_sidecar_lrc"
+            }
+          },
+          "on_error": "continue",
+          "parallelism": 8,
+          "x": 180,
+          "y": 350
+        },
+        {
+          "id": "organize",
+          "action_id": "user.rename_and_move_track",
+          "action_version": "1.0.0",
+          "enabled": true,
+          "parameters": {
+            "target_dir": {
+              "$input": "target_dir"
+            },
+            "filename_template": {
+              "$input": "filename_template"
+            },
+            "folder_layout": {
+              "$input": "folder_layout"
+            },
+            "move_sidecar_lyrics": {
+              "$input": "save_sidecar_lrc"
+            },
+            "conflict_policy": "auto_suffix"
+          },
+          "on_error": "stop",
+          "parallelism": 8,
+          "x": 520,
+          "y": 350
+        }
+      ],
+      "edges": [
+        {
+          "id": "edge-extract-select",
+          "from_step_id": "extract",
+          "from_output": "tracks",
+          "to_step_id": "select",
+          "to_input": "tracks"
+        },
+        {
+          "id": "edge-select-download",
+          "from_step_id": "select",
+          "from_output": "tracks",
+          "to_step_id": "download",
+          "to_input": "tracks"
+        }
+      ],
+      "requires_files": false,
+      "work_files": "none",
+      "runtime_inputs": [
+        {
+          "id": "playlist_url",
+          "label": "歌单网页链接 / 分享文案 / 本地路径",
+          "kind": "text",
+          "required": true,
+          "default_value": null,
+          "placeholder": "粘贴网易云/QQ歌单链接、分享文案，或本地 .txt/.m3u 路径",
+          "choices": []
+        },
+        {
+          "id": "target_dir",
+          "label": "最终保存文件夹",
+          "kind": "folder",
+          "required": true,
+          "default_value": null,
+          "placeholder": "选择整理完成后的目标文件夹（下载暂存在其下的 _musicdesk_staging）",
+          "choices": []
+        },
+        {
+          "id": "filename_template",
+          "label": "自定义下载文件名模板",
+          "kind": "text",
+          "required": false,
+          "default_value": "{artist} - {title}",
+          "placeholder": "可用 {title} {artist} {album} {year} {track_pad} {quality} {ext}",
+          "choices": []
+        },
+        {
+          "id": "folder_layout",
+          "label": "目标目录结构",
+          "kind": "choice",
+          "required": false,
+          "default_value": "flat",
+          "placeholder": null,
+          "choices": [
+            "flat",
+            "by_artist",
+            "by_artist_album"
+          ]
+        },
+        {
+          "id": "quality",
+          "label": "期望下载音质",
+          "kind": "choice",
+          "required": true,
+          "default_value": "lossless",
+          "placeholder": null,
+          "choices": [
+            "jymaster",
+            "hires",
+            "lossless",
+            "320k",
+            "128k"
+          ]
+        },
+        {
+          "id": "platform",
+          "label": "优先搜索平台",
+          "kind": "choice",
+          "required": false,
+          "default_value": "auto",
+          "placeholder": null,
+          "choices": [
+            "auto",
+            "netease",
+            "qq",
+            "kugou"
+          ]
+        },
+        {
+          "id": "select_all",
+          "label": "默认全选歌单曲目",
+          "kind": "boolean",
+          "required": false,
+          "default_value": "true",
+          "placeholder": null,
+          "choices": []
+        },
+        {
+          "id": "include_indices",
+          "label": "仅保留序号（留空按默认全选）",
+          "kind": "text",
+          "required": false,
+          "default_value": "",
+          "placeholder": "如 1-10, 15, 20-25",
+          "choices": []
+        },
+        {
+          "id": "exclude_indices",
+          "label": "排除序号（可选）",
+          "kind": "text",
+          "required": false,
+          "default_value": "",
+          "placeholder": "如 3, 7-9（默认全选后剔除几首）",
+          "choices": []
+        },
+        {
+          "id": "exclude_keywords",
+          "label": "排除关键词（可选）",
+          "kind": "text",
+          "required": false,
+          "default_value": "",
+          "placeholder": "逗号分隔，如 伴奏, Instrumental, Live",
+          "choices": []
+        },
+        {
+          "id": "playlist_limit",
+          "label": "最多提取曲目数",
+          "kind": "number",
+          "required": false,
+          "default_value": "100",
+          "placeholder": "1–500",
+          "choices": [],
+          "validation": {
+            "min": 1,
+            "max": 500,
+            "integer_only": true
+          }
+        },
+        {
+          "id": "tag_overwrite",
+          "label": "标签写入策略",
+          "kind": "choice",
+          "required": true,
+          "default_value": "blank_only",
+          "placeholder": null,
+          "choices": [
+            "blank_only",
+            "overwrite_all"
+          ]
+        },
+        {
+          "id": "save_sidecar_lrc",
+          "label": "同时生成并同步同名 .lrc 歌词",
+          "kind": "boolean",
+          "required": false,
+          "default_value": "true",
+          "placeholder": null,
+          "choices": []
+        }
+      ]
+    }
+  ],
+  "custom_actions": [
+    {
+      "id": "user.playlist_extract_pro",
+      "name": "歌单链接智能解析",
+      "version": "1.0.0",
+      "description": "支持网易云 / QQ 音乐歌单网页链接、分享文案短链及本地 TXT / M3U 歌单，清洗并去重输出带序号的曲目列表。",
+      "group": "歌单采集",
+      "target": "playlist",
+      "license": "MIT",
+      "category": "global_action",
+      "inputs": [
+        {
+          "id": "url",
+          "label": "歌单链接或本地路径",
+          "kind": "text",
+          "required": true,
+          "default_value": null,
+          "placeholder": "粘贴网易云/QQ歌单链接、App 分享文案，或本地 .txt / .m3u 路径",
+          "choices": []
+        },
+        {
+          "id": "limit",
+          "label": "最多提取曲目数",
+          "kind": "number",
+          "required": false,
+          "default_value": "100",
+          "placeholder": "1–500",
+          "choices": [],
+          "validation": {
+            "min": 1,
+            "max": 500,
+            "integer_only": true
+          }
+        },
+        {
+          "id": "dedupe",
+          "label": "自动去除重复曲目",
+          "kind": "boolean",
+          "required": false,
+          "default_value": "true",
+          "placeholder": null,
+          "choices": []
+        }
+      ],
+      "outputs": [
+        {
+          "id": "tracks",
+          "kind": "json"
+        },
+        {
+          "id": "total",
+          "kind": "number"
+        },
+        {
+          "id": "playlist_title",
+          "kind": "text"
+        },
+        {
+          "id": "summary",
+          "kind": "text"
+        }
+      ],
+      "output_labels": {
+        "playlist_title": "歌单名称",
+        "summary": "解析摘要",
+        "total": "曲目总数",
+        "tracks": "提取的曲目列表"
+      },
+      "resource_scope": "global",
+      "concurrency_policy": "parallel_safe",
+      "idempotent": true,
+      "error_policy": "stop",
+      "permissions": [
+        "network",
+        "file_read"
+      ],
+      "implementation_hash": "",
+      "required_capabilities": [
+        "parse_playlist",
+        "http",
+        "fs_read",
+        "path"
+      ],
+      "code": "async function run(ctx, item, input) {\n  const rawInput = String(input.url || \"\").trim();\n  if (!rawInput) {\n    throw new Error(\"请输入歌单网页链接、分享文案或本地歌单文件路径\");\n  }\n\n  const limit = Math.min(500, Math.max(1, Math.floor(Number(input.limit || 100))));\n  const shouldDedupe = input.dedupe !== false;\n\n  // 从 App 分享文案中提取首条 HTTP(S) 链接；若不是链接则按本地路径处理\n  let target = rawInput;\n  const urlMatch = rawInput.match(/https?:\\/\\/[^\\s\"'<>]+/i);\n  if (urlMatch) {\n    target = urlMatch[0].replace(/[)\\]）】。，,.;；!！?？]+$/g, \"\");\n  }\n\n  let resolvedTarget = target;\n  let playlistTitle = \"\";\n\n  const isHttp = /^https?:\\/\\//i.test(target);\n  if (isHttp) {\n    // 兼容网易云 #/playlist?id=... 锚点写法\n    resolvedTarget = target.replace(/music\\.163\\.com\\/#\\/+/i, \"music.163.com/\");\n\n    const neteaseIdMatch = resolvedTarget.match(/163\\.com\\/(?:.*\\/)?playlist\\?(?:[^#]*&)?id=(\\d+)/i)\n      || resolvedTarget.match(/163\\.com\\/playlist\\/(\\d+)/i);\n    const qqIdMatch = resolvedTarget.match(/y\\.qq\\.com\\/n\\/ryqq\\/playlist\\/(\\d+)/i)\n      || resolvedTarget.match(/y\\.qq\\.com\\/.*(?:id|disstid)=(\\d+)/i);\n\n    if (neteaseIdMatch) {\n      playlistTitle = \"网易云歌单 #\" + neteaseIdMatch[1];\n    } else if (qqIdMatch) {\n      playlistTitle = \"QQ音乐歌单 #\" + qqIdMatch[1];\n    } else {\n      // 处理 163cn.tv / c6.y.qq.com 等短链或重定向分享页\n      ctx.reportProgress(\"正在追踪歌单短链重定向…\");\n      try {\n        const html = ctx.http.getText(resolvedTarget);\n        const titleMatch = html.match(/<title[^>]*>([\\s\\S]*?)<\\/title>/i);\n        if (titleMatch && titleMatch[1]) {\n          playlistTitle = ctx.utils.normalizeText(\n            titleMatch[1].replace(/\\s*[-–—|_]\\s*(网易云音乐|QQ音乐).*$/i, \"\"),\n            \"trim_collapse\"\n          );\n        }\n        const redirectedNetease = html.match(/(?:music\\.163\\.com\\/(?:#\\/)?playlist\\?(?:[^\"'\\s<>]*&)?id=|playlistId[\"']?\\s*[:=]\\s*[\"']?)(\\d{5,})/i);\n        const redirectedQq = html.match(/(?:y\\.qq\\.com\\/n\\/ryqq\\/playlist\\/|disstid[\"']?\\s*[:=]\\s*[\"']?)(\\d{5,})/i);\n        if (redirectedNetease) {\n          resolvedTarget = \"https://music.163.com/playlist?id=\" + redirectedNetease[1];\n          if (!playlistTitle) playlistTitle = \"网易云歌单 #\" + redirectedNetease[1];\n        } else if (redirectedQq) {\n          resolvedTarget = \"https://y.qq.com/n/ryqq/playlist/\" + redirectedQq[1];\n          if (!playlistTitle) playlistTitle = \"QQ音乐歌单 #\" + redirectedQq[1];\n        }\n      } catch (err) {\n        ctx.log(\"warn\", \"短链追踪失败，尝试直接解析原始链接：\" + String(err && err.message ? err.message : err));\n      }\n    }\n  } else {\n    if (!ctx.fs.exists(resolvedTarget)) {\n      throw new Error(\"未找到本地歌单文件：\" + resolvedTarget);\n    }\n    playlistTitle = ctx.path.stem(resolvedTarget) || \"本地歌单\";\n  }\n\n  ctx.reportProgress(\"正在提取歌单曲目（上限 \" + limit + \" 首）…\");\n  const rawTracks = ctx.playlist.parse(resolvedTarget, limit);\n  if (!Array.isArray(rawTracks) || rawTracks.length === 0) {\n    throw new Error(\"未能从该链接或文件中提取到任何曲目，请确认歌单为公开状态或链接有效\");\n  }\n\n  const normalized = [];\n  for (let i = 0; i < rawTracks.length; i++) {\n    const t = rawTracks[i] || {};\n    const title = ctx.utils.normalizeText(String(t.title || \"\"), \"trim_collapse\");\n    const artist = ctx.utils.normalizeText(String(t.artist || \"\"), \"trim_collapse\");\n    const album = ctx.utils.normalizeText(String(t.album || \"\"), \"trim_collapse\");\n    if (!title) continue;\n    normalized.push({ title, artist, album });\n  }\n\n  const finalList = shouldDedupe\n    ? ctx.utils.uniqueBy(normalized, (t) => (t.title + \"::\" + t.artist).toLowerCase())\n    : normalized;\n\n  if (finalList.length === 0) {\n    throw new Error(\"歌单解析结果为空\");\n  }\n\n  const tracks = finalList.map((t, idx) => ({\n    index: idx + 1,\n    title: t.title,\n    artist: t.artist,\n    album: t.album\n  }));\n\n  if (!playlistTitle) {\n    playlistTitle = \"在线歌单\";\n  }\n\n  const previewLines = tracks.slice(0, 8).map((t) =>\n    t.index + \". \" + t.title + (t.artist ? \" - \" + t.artist : \"\")\n  );\n  if (tracks.length > 8) {\n    previewLines.push(\"… 其余 \" + (tracks.length - 8) + \" 首\");\n  }\n\n  const summary = \"「\" + playlistTitle + \"」共提取 \" + tracks.length + \" 首曲目\"\n    + (normalized.length > tracks.length ? \"（已去重 \" + (normalized.length - tracks.length) + \" 首）\" : \"\");\n\n  ctx.log(\"info\", summary + \"\\n\" + previewLines.join(\"\\n\"));\n\n  return {\n    tracks,\n    total: tracks.length,\n    playlist_title: playlistTitle,\n    summary\n  };\n}",
+      "implementation": {
+        "kind": "script",
+        "source": "async function run(ctx, item, input) {\n  const rawInput = String(input.url || \"\").trim();\n  if (!rawInput) {\n    throw new Error(\"请输入歌单网页链接、分享文案或本地歌单文件路径\");\n  }\n\n  const limit = Math.min(500, Math.max(1, Math.floor(Number(input.limit || 100))));\n  const shouldDedupe = input.dedupe !== false;\n\n  // 从 App 分享文案中提取首条 HTTP(S) 链接；若不是链接则按本地路径处理\n  let target = rawInput;\n  const urlMatch = rawInput.match(/https?:\\/\\/[^\\s\"'<>]+/i);\n  if (urlMatch) {\n    target = urlMatch[0].replace(/[)\\]）】。，,.;；!！?？]+$/g, \"\");\n  }\n\n  let resolvedTarget = target;\n  let playlistTitle = \"\";\n\n  const isHttp = /^https?:\\/\\//i.test(target);\n  if (isHttp) {\n    // 兼容网易云 #/playlist?id=... 锚点写法\n    resolvedTarget = target.replace(/music\\.163\\.com\\/#\\/+/i, \"music.163.com/\");\n\n    const neteaseIdMatch = resolvedTarget.match(/163\\.com\\/(?:.*\\/)?playlist\\?(?:[^#]*&)?id=(\\d+)/i)\n      || resolvedTarget.match(/163\\.com\\/playlist\\/(\\d+)/i);\n    const qqIdMatch = resolvedTarget.match(/y\\.qq\\.com\\/n\\/ryqq\\/playlist\\/(\\d+)/i)\n      || resolvedTarget.match(/y\\.qq\\.com\\/.*(?:id|disstid)=(\\d+)/i);\n\n    if (neteaseIdMatch) {\n      playlistTitle = \"网易云歌单 #\" + neteaseIdMatch[1];\n    } else if (qqIdMatch) {\n      playlistTitle = \"QQ音乐歌单 #\" + qqIdMatch[1];\n    } else {\n      // 处理 163cn.tv / c6.y.qq.com 等短链或重定向分享页\n      ctx.reportProgress(\"正在追踪歌单短链重定向…\");\n      try {\n        const html = ctx.http.getText(resolvedTarget);\n        const titleMatch = html.match(/<title[^>]*>([\\s\\S]*?)<\\/title>/i);\n        if (titleMatch && titleMatch[1]) {\n          playlistTitle = ctx.utils.normalizeText(\n            titleMatch[1].replace(/\\s*[-–—|_]\\s*(网易云音乐|QQ音乐).*$/i, \"\"),\n            \"trim_collapse\"\n          );\n        }\n        const redirectedNetease = html.match(/(?:music\\.163\\.com\\/(?:#\\/)?playlist\\?(?:[^\"'\\s<>]*&)?id=|playlistId[\"']?\\s*[:=]\\s*[\"']?)(\\d{5,})/i);\n        const redirectedQq = html.match(/(?:y\\.qq\\.com\\/n\\/ryqq\\/playlist\\/|disstid[\"']?\\s*[:=]\\s*[\"']?)(\\d{5,})/i);\n        if (redirectedNetease) {\n          resolvedTarget = \"https://music.163.com/playlist?id=\" + redirectedNetease[1];\n          if (!playlistTitle) playlistTitle = \"网易云歌单 #\" + redirectedNetease[1];\n        } else if (redirectedQq) {\n          resolvedTarget = \"https://y.qq.com/n/ryqq/playlist/\" + redirectedQq[1];\n          if (!playlistTitle) playlistTitle = \"QQ音乐歌单 #\" + redirectedQq[1];\n        }\n      } catch (err) {\n        ctx.log(\"warn\", \"短链追踪失败，尝试直接解析原始链接：\" + String(err && err.message ? err.message : err));\n      }\n    }\n  } else {\n    if (!ctx.fs.exists(resolvedTarget)) {\n      throw new Error(\"未找到本地歌单文件：\" + resolvedTarget);\n    }\n    playlistTitle = ctx.path.stem(resolvedTarget) || \"本地歌单\";\n  }\n\n  ctx.reportProgress(\"正在提取歌单曲目（上限 \" + limit + \" 首）…\");\n  const rawTracks = ctx.playlist.parse(resolvedTarget, limit);\n  if (!Array.isArray(rawTracks) || rawTracks.length === 0) {\n    throw new Error(\"未能从该链接或文件中提取到任何曲目，请确认歌单为公开状态或链接有效\");\n  }\n\n  const normalized = [];\n  for (let i = 0; i < rawTracks.length; i++) {\n    const t = rawTracks[i] || {};\n    const title = ctx.utils.normalizeText(String(t.title || \"\"), \"trim_collapse\");\n    const artist = ctx.utils.normalizeText(String(t.artist || \"\"), \"trim_collapse\");\n    const album = ctx.utils.normalizeText(String(t.album || \"\"), \"trim_collapse\");\n    if (!title) continue;\n    normalized.push({ title, artist, album });\n  }\n\n  const finalList = shouldDedupe\n    ? ctx.utils.uniqueBy(normalized, (t) => (t.title + \"::\" + t.artist).toLowerCase())\n    : normalized;\n\n  if (finalList.length === 0) {\n    throw new Error(\"歌单解析结果为空\");\n  }\n\n  const tracks = finalList.map((t, idx) => ({\n    index: idx + 1,\n    title: t.title,\n    artist: t.artist,\n    album: t.album\n  }));\n\n  if (!playlistTitle) {\n    playlistTitle = \"在线歌单\";\n  }\n\n  const previewLines = tracks.slice(0, 8).map((t) =>\n    t.index + \". \" + t.title + (t.artist ? \" - \" + t.artist : \"\")\n  );\n  if (tracks.length > 8) {\n    previewLines.push(\"… 其余 \" + (tracks.length - 8) + \" 首\");\n  }\n\n  const summary = \"「\" + playlistTitle + \"」共提取 \" + tracks.length + \" 首曲目\"\n    + (normalized.length > tracks.length ? \"（已去重 \" + (normalized.length - tracks.length) + \" 首）\" : \"\");\n\n  ctx.log(\"info\", summary + \"\\n\" + previewLines.join(\"\\n\"));\n\n  return {\n    tracks,\n    total: tracks.length,\n    playlist_title: playlistTitle,\n    summary\n  };\n}"
+      }
+    },
+    {
+      "id": "user.playlist_select_tracks",
+      "name": "歌单曲目筛选与勾选",
+      "version": "1.0.0",
+      "description": "支持默认全选后按序号范围、关键词或外置 [x] 勾选清单筛选歌单部分曲目，并可选导出可编辑的勾选清单。",
+      "group": "歌单采集",
+      "target": "playlist",
+      "license": "MIT",
+      "category": "global_action",
+      "inputs": [
+        {
+          "id": "tracks",
+          "label": "上游曲目列表",
+          "kind": "json",
+          "required": true,
+          "default_value": null,
+          "placeholder": "连接「歌单链接智能解析」输出的 tracks",
+          "choices": []
+        },
+        {
+          "id": "select_all",
+          "label": "默认全选全部曲目",
+          "kind": "boolean",
+          "required": false,
+          "default_value": "true",
+          "placeholder": "开启后默认选中全部曲目，再按排除条件剔除",
+          "choices": []
+        },
+        {
+          "id": "include_indices",
+          "label": "仅保留序号（可选）",
+          "kind": "text",
+          "required": false,
+          "default_value": "",
+          "placeholder": "如 1-10, 15, 20-25；留空表示按默认全选",
+          "choices": []
+        },
+        {
+          "id": "exclude_indices",
+          "label": "排除序号（可选）",
+          "kind": "text",
+          "required": false,
+          "default_value": "",
+          "placeholder": "如 3, 7-9；适合默认全选后剔除几首",
+          "choices": []
+        },
+        {
+          "id": "include_keywords",
+          "label": "仅保留关键词（可选）",
+          "kind": "text",
+          "required": false,
+          "default_value": "",
+          "placeholder": "多个关键词用逗号分隔，匹配歌名/歌手/专辑",
+          "choices": []
+        },
+        {
+          "id": "exclude_keywords",
+          "label": "排除关键词（可选）",
+          "kind": "text",
+          "required": false,
+          "default_value": "",
+          "placeholder": "如 伴奏, Instrumental, Live, DJ版",
+          "choices": []
+        },
+        {
+          "id": "checklist_file",
+          "label": "读取勾选清单文件（可选）",
+          "kind": "file",
+          "required": false,
+          "default_value": "",
+          "placeholder": "可选 .txt 清单文件（仅下载 [x] 勾选行）",
+          "choices": [
+            "txt"
+          ]
+        },
+        {
+          "id": "export_checklist_path",
+          "label": "导出勾选清单路径（可选）",
+          "kind": "text",
+          "required": false,
+          "default_value": "",
+          "placeholder": "填入 .txt 绝对路径可导出带 [x]/[ ] 的勾选清单",
+          "choices": []
+        }
+      ],
+      "outputs": [
+        {
+          "id": "tracks",
+          "kind": "json"
+        },
+        {
+          "id": "selected_count",
+          "kind": "number"
+        },
+        {
+          "id": "excluded_count",
+          "kind": "number"
+        },
+        {
+          "id": "summary",
+          "kind": "text"
+        }
+      ],
+      "output_labels": {
+        "excluded_count": "排除数量",
+        "selected_count": "已选数量",
+        "summary": "选择摘要",
+        "tracks": "已选曲目列表"
+      },
+      "resource_scope": "global",
+      "concurrency_policy": "parallel_safe",
+      "idempotent": true,
+      "error_policy": "stop",
+      "permissions": [
+        "file_read",
+        "file_write"
+      ],
+      "implementation_hash": "",
+      "required_capabilities": [
+        "fs_read",
+        "fs_write",
+        "path"
+      ],
+      "code": "async function run(ctx, item, input) {\n  const sourceTracks = Array.isArray(input.tracks)\n    ? input.tracks\n    : (item && item.upstream && item.upstream.extract && Array.isArray(item.upstream.extract.tracks)\n      ? item.upstream.extract.tracks\n      : []);\n\n  if (!Array.isArray(sourceTracks) || sourceTracks.length === 0) {\n    throw new Error(\"上游未提供任何歌单曲目\");\n  }\n\n  const normalized = sourceTracks.map((t, i) => ({\n    index: Number(t && t.index) > 0 ? Number(t.index) : i + 1,\n    title: String((t && t.title) || \"\").trim(),\n    artist: String((t && t.artist) || \"\").trim(),\n    album: String((t && t.album) || \"\").trim()\n  })).filter((t) => t.title.length > 0);\n\n  const parseIndexExpr = (expr) => {\n    const set = new Set();\n    const text = String(expr || \"\").trim();\n    if (!text) return set;\n    const parts = text.split(/[,，;\\s]+/).filter(Boolean);\n    for (let i = 0; i < parts.length; i++) {\n      const part = parts[i].trim();\n      const range = part.match(/^(\\d+)\\s*(?:-|\\.\\.)\\s*(\\d+)$/);\n      if (range) {\n        let lo = Number(range[1]);\n        let hi = Number(range[2]);\n        if (lo > hi) {\n          const tmp = lo;\n          lo = hi;\n          hi = tmp;\n        }\n        for (let n = lo; n <= Math.min(hi, normalized.length + 1000); n++) {\n          set.add(n);\n        }\n      } else if (/^\\d+$/.test(part)) {\n        set.add(Number(part));\n      } else {\n        throw new Error(\"序号表达式格式无效：\" + part + \"（示例：1-10, 15, 20-25）\");\n      }\n    }\n    return set;\n  };\n\n  const parseKeywords = (raw) =>\n    String(raw || \"\")\n      .split(/[,，|;；\\n]+/)\n      .map((s) => ctx.utils.normalizeText(s, \"lower\").trim())\n      .filter(Boolean);\n\n  const checklistPath = String(input.checklist_file || \"\").trim();\n  const exportPath = String(input.export_checklist_path || \"\").trim();\n  const selectAll = input.select_all !== false;\n  const includeIdxText = String(input.include_indices || \"\").trim();\n  const excludeIdxText = String(input.exclude_indices || \"\").trim();\n  const includeKws = parseKeywords(input.include_keywords);\n  const excludeKws = parseKeywords(input.exclude_keywords);\n\n  let selected = [];\n\n  if (checklistPath) {\n    if (!ctx.fs.exists(checklistPath)) {\n      throw new Error(\"勾选清单文件不存在：\" + checklistPath);\n    }\n    const lines = ctx.fs.readLines(checklistPath, { skipEmpty: true, limit: 5000 });\n    const checkedIndices = new Set();\n    const checkedKeys = new Set();\n\n    for (let i = 0; i < lines.length; i++) {\n      const line = lines[i].trim();\n      if (!line || line.startsWith(\"#\")) continue;\n      const m = line.match(/^\\[(x|X|√|✔|\\s)\\]\\s*(.+)$/);\n      if (!m) continue;\n      const mark = m[1].trim();\n      if (!mark) continue; // 未勾选 [ ]\n      const rest = m[2].trim();\n      const idxMatch = rest.match(/^(\\d+)\\s*[.、)\\]]\\s*(.+)$/);\n      if (idxMatch) {\n        checkedIndices.add(Number(idxMatch[1]));\n      } else {\n        checkedKeys.add(ctx.utils.normalizeText(rest, \"lower\"));\n      }\n    }\n\n    selected = normalized.filter((t) => {\n      if (checkedIndices.has(t.index)) return true;\n      const key = ctx.utils.normalizeText(t.title + (t.artist ? \" - \" + t.artist : \"\"), \"lower\");\n      return checkedKeys.has(key);\n    });\n  } else {\n    const includeSet = parseIndexExpr(includeIdxText);\n    const excludeSet = parseIndexExpr(excludeIdxText);\n\n    if (!selectAll && includeSet.size === 0 && includeKws.length === 0) {\n      throw new Error(\"已关闭默认全选且未指定保留序号或保留关键词，请在运行参数中启用默认全选或填入筛选条件\");\n    }\n\n    selected = normalized.filter((t) => {\n      if (includeSet.size > 0 && !includeSet.has(t.index)) {\n        return false;\n      }\n      if (excludeSet.has(t.index)) {\n        return false;\n      }\n      const haystack = ctx.utils.normalizeText(\n        t.title + \" \" + t.artist + \" \" + t.album,\n        \"lower\"\n      );\n      if (includeKws.length > 0 && !includeKws.some((kw) => haystack.includes(kw))) {\n        return false;\n      }\n      if (excludeKws.length > 0 && excludeKws.some((kw) => haystack.includes(kw))) {\n        return false;\n      }\n      return true;\n    });\n  }\n\n  if (exportPath) {\n    const selectedIndices = new Set(selected.map((t) => t.index));\n    const header = [\n      \"# MusicDesk 歌单勾选清单（将 [x] 改为 [ ] 即可取消下载该曲目）\",\n      \"# 生成时间: \" + ctx.utils.now().iso8601,\n      \"\"\n    ];\n    const body = normalized.map((t) => {\n      const box = selectedIndices.has(t.index) ? \"[x]\" : \"[ ]\";\n      const pad = String(t.index).padStart(3, \"0\");\n      const meta = t.title + (t.artist ? \" - \" + t.artist : \"\") + (t.album ? \" (\" + t.album + \")\" : \"\");\n      return box + \" \" + pad + \". \" + meta;\n    });\n    ctx.fs.writeText(exportPath, header.concat(body).join(\"\\n\") + \"\\n\", true);\n  }\n\n  if (selected.length === 0) {\n    throw new Error(\"筛选后没有剩余曲目（原歌单共 \" + normalized.length + \" 首），请放宽条件或检查勾选清单\");\n  }\n\n  const excludedCount = normalized.length - selected.length;\n  const tracks = selected.map((t) => ({\n    title: t.title,\n    artist: t.artist,\n    album: t.album\n  }));\n\n  const preview = selected.slice(0, 10).map((t) =>\n    \"[x] \" + t.index + \". \" + t.title + (t.artist ? \" - \" + t.artist : \"\")\n  );\n  if (selected.length > 10) {\n    preview.push(\"… 其余 \" + (selected.length - 10) + \" 首已选中\");\n  }\n\n  const summary = \"已选中 \" + tracks.length + \" / \" + normalized.length + \" 首曲目\"\n    + (excludedCount > 0 ? \"（已排除 \" + excludedCount + \" 首）\" : \"（全选）\");\n\n  ctx.log(\"info\", summary + \"\\n\" + preview.join(\"\\n\"));\n\n  return {\n    tracks,\n    selected_count: tracks.length,\n    excluded_count: excludedCount,\n    summary\n  };\n}",
+      "implementation": {
+        "kind": "script",
+        "source": "async function run(ctx, item, input) {\n  const sourceTracks = Array.isArray(input.tracks)\n    ? input.tracks\n    : (item && item.upstream && item.upstream.extract && Array.isArray(item.upstream.extract.tracks)\n      ? item.upstream.extract.tracks\n      : []);\n\n  if (!Array.isArray(sourceTracks) || sourceTracks.length === 0) {\n    throw new Error(\"上游未提供任何歌单曲目\");\n  }\n\n  const normalized = sourceTracks.map((t, i) => ({\n    index: Number(t && t.index) > 0 ? Number(t.index) : i + 1,\n    title: String((t && t.title) || \"\").trim(),\n    artist: String((t && t.artist) || \"\").trim(),\n    album: String((t && t.album) || \"\").trim()\n  })).filter((t) => t.title.length > 0);\n\n  const parseIndexExpr = (expr) => {\n    const set = new Set();\n    const text = String(expr || \"\").trim();\n    if (!text) return set;\n    const parts = text.split(/[,，;\\s]+/).filter(Boolean);\n    for (let i = 0; i < parts.length; i++) {\n      const part = parts[i].trim();\n      const range = part.match(/^(\\d+)\\s*(?:-|\\.\\.)\\s*(\\d+)$/);\n      if (range) {\n        let lo = Number(range[1]);\n        let hi = Number(range[2]);\n        if (lo > hi) {\n          const tmp = lo;\n          lo = hi;\n          hi = tmp;\n        }\n        for (let n = lo; n <= Math.min(hi, normalized.length + 1000); n++) {\n          set.add(n);\n        }\n      } else if (/^\\d+$/.test(part)) {\n        set.add(Number(part));\n      } else {\n        throw new Error(\"序号表达式格式无效：\" + part + \"（示例：1-10, 15, 20-25）\");\n      }\n    }\n    return set;\n  };\n\n  const parseKeywords = (raw) =>\n    String(raw || \"\")\n      .split(/[,，|;；\\n]+/)\n      .map((s) => ctx.utils.normalizeText(s, \"lower\").trim())\n      .filter(Boolean);\n\n  const checklistPath = String(input.checklist_file || \"\").trim();\n  const exportPath = String(input.export_checklist_path || \"\").trim();\n  const selectAll = input.select_all !== false;\n  const includeIdxText = String(input.include_indices || \"\").trim();\n  const excludeIdxText = String(input.exclude_indices || \"\").trim();\n  const includeKws = parseKeywords(input.include_keywords);\n  const excludeKws = parseKeywords(input.exclude_keywords);\n\n  let selected = [];\n\n  if (checklistPath) {\n    if (!ctx.fs.exists(checklistPath)) {\n      throw new Error(\"勾选清单文件不存在：\" + checklistPath);\n    }\n    const lines = ctx.fs.readLines(checklistPath, { skipEmpty: true, limit: 5000 });\n    const checkedIndices = new Set();\n    const checkedKeys = new Set();\n\n    for (let i = 0; i < lines.length; i++) {\n      const line = lines[i].trim();\n      if (!line || line.startsWith(\"#\")) continue;\n      const m = line.match(/^\\[(x|X|√|✔|\\s)\\]\\s*(.+)$/);\n      if (!m) continue;\n      const mark = m[1].trim();\n      if (!mark) continue; // 未勾选 [ ]\n      const rest = m[2].trim();\n      const idxMatch = rest.match(/^(\\d+)\\s*[.、)\\]]\\s*(.+)$/);\n      if (idxMatch) {\n        checkedIndices.add(Number(idxMatch[1]));\n      } else {\n        checkedKeys.add(ctx.utils.normalizeText(rest, \"lower\"));\n      }\n    }\n\n    selected = normalized.filter((t) => {\n      if (checkedIndices.has(t.index)) return true;\n      const key = ctx.utils.normalizeText(t.title + (t.artist ? \" - \" + t.artist : \"\"), \"lower\");\n      return checkedKeys.has(key);\n    });\n  } else {\n    const includeSet = parseIndexExpr(includeIdxText);\n    const excludeSet = parseIndexExpr(excludeIdxText);\n\n    if (!selectAll && includeSet.size === 0 && includeKws.length === 0) {\n      throw new Error(\"已关闭默认全选且未指定保留序号或保留关键词，请在运行参数中启用默认全选或填入筛选条件\");\n    }\n\n    selected = normalized.filter((t) => {\n      if (includeSet.size > 0 && !includeSet.has(t.index)) {\n        return false;\n      }\n      if (excludeSet.has(t.index)) {\n        return false;\n      }\n      const haystack = ctx.utils.normalizeText(\n        t.title + \" \" + t.artist + \" \" + t.album,\n        \"lower\"\n      );\n      if (includeKws.length > 0 && !includeKws.some((kw) => haystack.includes(kw))) {\n        return false;\n      }\n      if (excludeKws.length > 0 && excludeKws.some((kw) => haystack.includes(kw))) {\n        return false;\n      }\n      return true;\n    });\n  }\n\n  if (exportPath) {\n    const selectedIndices = new Set(selected.map((t) => t.index));\n    const header = [\n      \"# MusicDesk 歌单勾选清单（将 [x] 改为 [ ] 即可取消下载该曲目）\",\n      \"# 生成时间: \" + ctx.utils.now().iso8601,\n      \"\"\n    ];\n    const body = normalized.map((t) => {\n      const box = selectedIndices.has(t.index) ? \"[x]\" : \"[ ]\";\n      const pad = String(t.index).padStart(3, \"0\");\n      const meta = t.title + (t.artist ? \" - \" + t.artist : \"\") + (t.album ? \" (\" + t.album + \")\" : \"\");\n      return box + \" \" + pad + \". \" + meta;\n    });\n    ctx.fs.writeText(exportPath, header.concat(body).join(\"\\n\") + \"\\n\", true);\n  }\n\n  if (selected.length === 0) {\n    throw new Error(\"筛选后没有剩余曲目（原歌单共 \" + normalized.length + \" 首），请放宽条件或检查勾选清单\");\n  }\n\n  const excludedCount = normalized.length - selected.length;\n  const tracks = selected.map((t) => ({\n    title: t.title,\n    artist: t.artist,\n    album: t.album\n  }));\n\n  const preview = selected.slice(0, 10).map((t) =>\n    \"[x] \" + t.index + \". \" + t.title + (t.artist ? \" - \" + t.artist : \"\")\n  );\n  if (selected.length > 10) {\n    preview.push(\"… 其余 \" + (selected.length - 10) + \" 首已选中\");\n  }\n\n  const summary = \"已选中 \" + tracks.length + \" / \" + normalized.length + \" 首曲目\"\n    + (excludedCount > 0 ? \"（已排除 \" + excludedCount + \" 首）\" : \"（全选）\");\n\n  ctx.log(\"info\", summary + \"\\n\" + preview.join(\"\\n\"));\n\n  return {\n    tracks,\n    selected_count: tracks.length,\n    excluded_count: excludedCount,\n    summary\n  };\n}"
+      }
+    },
+    {
+      "id": "user.rename_and_move_track",
+      "name": "自定义命名与归档移动",
+      "version": "1.0.0",
+      "description": "读取匹配后的最新音频标签与音质，按自定义命名模板重命名并移动到目标文件夹，可选按歌手/专辑建目录及同步移动同名 .lrc/.ttml 外挂歌词。",
+      "group": "整理归档",
+      "target": "audio_file",
+      "license": "MIT",
+      "category": "object_action",
+      "inputs": [
+        {
+          "id": "target_dir",
+          "label": "目标保存文件夹",
+          "kind": "folder",
+          "required": true,
+          "default_value": null,
+          "placeholder": "选择最终整理保存的文件夹",
+          "choices": []
+        },
+        {
+          "id": "filename_template",
+          "label": "自定义文件名模板",
+          "kind": "text",
+          "required": false,
+          "default_value": "{artist} - {title}",
+          "placeholder": "可用 {title} {artist} {album} {year} {track_pad} {quality} {ext}",
+          "choices": []
+        },
+        {
+          "id": "folder_layout",
+          "label": "目标目录结构",
+          "kind": "choice",
+          "required": false,
+          "default_value": "flat",
+          "placeholder": null,
+          "choices": [
+            "flat",
+            "by_artist",
+            "by_artist_album"
+          ]
+        },
+        {
+          "id": "move_sidecar_lyrics",
+          "label": "同步移动同名外挂歌词",
+          "kind": "boolean",
+          "required": false,
+          "default_value": "true",
+          "placeholder": "移动音频时一并重命名并移动同目录 .lrc / .ttml",
+          "choices": []
+        },
+        {
+          "id": "conflict_policy",
+          "label": "重名冲突处理",
+          "kind": "choice",
+          "required": false,
+          "default_value": "auto_suffix",
+          "placeholder": null,
+          "choices": [
+            "auto_suffix",
+            "skip",
+            "overwrite"
+          ]
+        }
+      ],
+      "outputs": [
+        {
+          "id": "destination",
+          "kind": "file"
+        },
+        {
+          "id": "sidecar_destination",
+          "kind": "text"
+        },
+        {
+          "id": "moved",
+          "kind": "boolean"
+        }
+      ],
+      "output_labels": {
+        "destination": "最终音频路径",
+        "moved": "是否执行移动",
+        "sidecar_destination": "同步歌词路径"
+      },
+      "resource_scope": "per_file",
+      "concurrency_policy": "serialize_by_resource",
+      "idempotent": false,
+      "error_policy": "stop",
+      "permissions": [
+        "metadata_read",
+        "file_read",
+        "file_write"
+      ],
+      "implementation_hash": "",
+      "required_capabilities": [
+        "tags_read",
+        "fs_read",
+        "fs_write",
+        "move",
+        "path"
+      ],
+      "code": "async function run(ctx, item, input) {\n  if (!item || !item.path) {\n    return { destination: \"\", sidecar_destination: \"\", moved: false };\n  }\n\n  const targetRoot = String(input.target_dir || \"\").trim();\n  if (!targetRoot) {\n    throw new Error(\"请指定目标保存文件夹\");\n  }\n  if (/(^|[\\\\/])\\.\\.([\\\\/]|$)/.test(targetRoot)) {\n    throw new Error(\"目标路径不能包含上级跳转 ..：\" + targetRoot);\n  }\n\n  const sanitizeSegment = (raw, fallback) => {\n    let cleaned = String(raw || \"\")\n      .replace(/[<>:\"/\\\\|?*\\x00-\\x1f]/g, \"_\")\n      .replace(/\\s+/g, \" \")\n      .trim()\n      .replace(/[. ]+$/g, \"\");\n    if (!cleaned) cleaned = fallback || \"\";\n    if (!cleaned) return \"\";\n    const head = cleaned.split(\".\")[0].trim().toUpperCase();\n    if (/^(CON|PRN|AUX|NUL|CONIN\\$|CONOUT\\$|COM[1-9]|LPT[1-9])$/.test(head)) {\n      cleaned = \"_\" + cleaned;\n    }\n    return cleaned;\n  };\n\n  const normPath = (p) => String(p || \"\").replace(/\\\\/g, \"/\").replace(/\\/+$/g, \"\");\n  const normKey = (p) => normPath(p).toLowerCase();\n\n  const tags = ctx.library.readTags(item.path);\n  let audioInfo = null;\n  try {\n    audioInfo = ctx.library.readAudioInfo(item.path);\n  } catch (_) {\n    audioInfo = null;\n  }\n\n  const ext = String((audioInfo && audioInfo.extension) || item.extension || ctx.path.extname(item.path) || \"mp3\")\n    .trim()\n    .replace(/^\\./, \"\")\n    .toLowerCase();\n\n  const srcStem = ctx.path.stem(item.path) || item.stem || \"audio\";\n  const srcDir = ctx.path.dirname(item.path);\n\n  const title = String(tags.title || item.title || srcStem).trim();\n  const artist = String(tags.artist || item.artist || \"未知歌手\").trim();\n  const album = String(tags.album || item.album || \"\").trim();\n  const albumArtist = String(tags.album_artist || artist || \"未知歌手\").trim();\n  const year = String(tags.year || \"\").trim();\n  const genre = String(tags.genre || \"\").trim();\n  const rawTrack = String(tags.track_number || \"\").trim();\n  const trackNumMatch = rawTrack.match(/\\d+/);\n  const track = trackNumMatch ? String(Number(trackNumMatch[0])) : \"\";\n  const trackPad = track ? track.padStart(2, \"0\") : \"\";\n  const disc = tags.extra && tags.extra.disc_number ? String(tags.extra.disc_number).trim() : \"\";\n\n  let quality = ext.toUpperCase();\n  if (audioInfo) {\n    if (audioInfo.lossless) {\n      quality = (Number(audioInfo.sampleRateHz || 0) >= 96000 || Number(audioInfo.bitDepth || 0) >= 24)\n        ? \"Hi-Res\"\n        : \"Lossless\";\n    } else if (Number(audioInfo.audioBitrateKbps || 0) >= 300) {\n      quality = \"320k\";\n    } else if (Number(audioInfo.audioBitrateKbps || 0) >= 180) {\n      quality = \"192k\";\n    } else if (Number(audioInfo.audioBitrateKbps || 0) > 0) {\n      quality = String(audioInfo.audioBitrateKbps) + \"k\";\n    }\n  }\n\n  const vars = {\n    title,\n    artist,\n    album,\n    album_artist: albumArtist,\n    year,\n    genre,\n    track,\n    track_pad: trackPad,\n    disc,\n    ext,\n    format: ext,\n    quality,\n    stem: srcStem\n  };\n\n  let tpl = String(input.filename_template || \"{artist} - {title}\").trim();\n  if (!tpl) tpl = \"{artist} - {title}\";\n\n  let rendered = tpl.replace(/\\{([a-zA-Z0-9_]+)\\}/g, (_, key) => {\n    const val = Object.prototype.hasOwnProperty.call(vars, key) ? vars[key] : \"\";\n    return sanitizeSegment(val, \"\");\n  });\n\n  // 清理因可选占位符为空而残留的空括号与多余连接符\n  rendered = rendered\n    .replace(/\\[\\s*\\]/g, \"\")\n    .replace(/\\(\\s*\\)/g, \"\")\n    .replace(/【\\s*】/g, \"\")\n    .replace(/\\s{2,}/g, \" \")\n    .replace(/^[\\s.\\-_—]+|[\\s.\\-_—]+$/g, \"\")\n    .trim();\n\n  const extSuffix = \".\" + ext;\n  let finalStem = rendered;\n  if (finalStem.toLowerCase().endsWith(extSuffix)) {\n    finalStem = finalStem.slice(0, -extSuffix.length);\n  }\n  finalStem = sanitizeSegment(finalStem, sanitizeSegment(srcStem, \"track\"));\n  const finalName = finalStem + extSuffix;\n\n  const layout = String(input.folder_layout || \"flat\").trim();\n  let dstDir = normPath(targetRoot);\n  if (layout === \"by_artist\") {\n    dstDir = ctx.path.join(dstDir, sanitizeSegment(artist, \"未知歌手\"));\n  } else if (layout === \"by_artist_album\") {\n    dstDir = ctx.path.join(\n      dstDir,\n      sanitizeSegment(artist, \"未知歌手\"),\n      sanitizeSegment(album || \"未知专辑\", \"未知专辑\")\n    );\n  }\n\n  const conflictPolicy = String(input.conflict_policy || \"auto_suffix\").trim();\n  let chosenStem = finalStem;\n  let dst = ctx.path.join(dstDir, chosenStem + extSuffix);\n\n  if (normKey(item.path) === normKey(dst)) {\n    ctx.log(\"info\", \"已在目标位置，跳过移动：\" + dst);\n    return { destination: dst, sidecar_destination: \"\", moved: false };\n  }\n\n  let overwrite = false;\n  if (ctx.fs.exists(dst)) {\n    if (conflictPolicy === \"skip\") {\n      ctx.log(\"warn\", \"目标已存在，按策略跳过：\" + dst);\n      return { destination: dst, sidecar_destination: \"\", moved: false };\n    }\n    if (conflictPolicy === \"overwrite\") {\n      overwrite = true;\n    } else {\n      let suffix = 2;\n      while (suffix < 1000) {\n        const candidateStem = finalStem + \" (\" + suffix + \")\";\n        const candidatePath = ctx.path.join(dstDir, candidateStem + extSuffix);\n        if (!ctx.fs.exists(candidatePath)) {\n          chosenStem = candidateStem;\n          dst = candidatePath;\n          break;\n        }\n        suffix++;\n      }\n      if (ctx.fs.exists(dst)) {\n        throw new Error(\"目标目录同名文件过多，无法分配新文件名：\" + dst);\n      }\n    }\n  }\n\n  let sidecarDst = \"\";\n  const moveSidecar = input.move_sidecar_lyrics !== false;\n  const sidecarCandidates = [\"lrc\", \"ttml\"];\n  const foundSidecars = [];\n  if (moveSidecar && srcDir) {\n    for (let i = 0; i < sidecarCandidates.length; i++) {\n      const candidateExt = sidecarCandidates[i];\n      const candidatePath = ctx.path.join(srcDir, srcStem + \".\" + candidateExt);\n      if (ctx.fs.exists(candidatePath)) {\n        const targetPath = ctx.path.join(dstDir, chosenStem + \".\" + candidateExt);\n        foundSidecars.push({ src: candidatePath, dst: targetPath, ext: candidateExt });\n      }\n    }\n    if (foundSidecars.length > 0) {\n      sidecarDst = foundSidecars[0].dst;\n    }\n  }\n\n  if (ctx.dryRun) {\n    const sidecarSummary = foundSidecars.length > 0\n      ? \"（含歌词 \" + foundSidecars.map((s) => s.ext).join(\"/\") + \"）\"\n      : \"\";\n    ctx.log(\"info\", \"[预览] \" + item.file_name + \" -> \" + dst + sidecarSummary);\n    return {\n      destination: dst,\n      sidecar_destination: sidecarDst,\n      moved: true\n    };\n  }\n\n  ctx.fs.ensureDir(dstDir);\n  ctx.fs.moveFile(item.path, dst, overwrite);\n\n  const movedSidecars = [];\n  for (let i = 0; i < foundSidecars.length; i++) {\n    const sc = foundSidecars[i];\n    if (normKey(sc.src) === normKey(sc.dst)) {\n      movedSidecars.push(sc.dst);\n      continue;\n    }\n    try {\n      const sidecarAllowOverwrite = overwrite || !ctx.fs.exists(sc.dst);\n      if (sidecarAllowOverwrite) {\n        ctx.fs.moveFile(sc.src, sc.dst, overwrite);\n        movedSidecars.push(sc.dst);\n      } else {\n        ctx.log(\"warn\", \"外挂歌词目标已存在，保留原文件：\" + sc.dst);\n      }\n    } catch (err) {\n      ctx.log(\"warn\", \"移动外挂歌词失败（音频已完成移动）：\" + String(err && err.message ? err.message : err));\n    }\n  }\n  sidecarDst = movedSidecars.length > 0 ? movedSidecars[0] : \"\";\n\n  ctx.log(\"info\", \"已归档：\" + dst);\n  return {\n    destination: dst,\n    sidecar_destination: sidecarDst,\n    moved: true\n  };\n}",
+      "implementation": {
+        "kind": "script",
+        "source": "async function run(ctx, item, input) {\n  if (!item || !item.path) {\n    return { destination: \"\", sidecar_destination: \"\", moved: false };\n  }\n\n  const targetRoot = String(input.target_dir || \"\").trim();\n  if (!targetRoot) {\n    throw new Error(\"请指定目标保存文件夹\");\n  }\n  if (/(^|[\\\\/])\\.\\.([\\\\/]|$)/.test(targetRoot)) {\n    throw new Error(\"目标路径不能包含上级跳转 ..：\" + targetRoot);\n  }\n\n  const sanitizeSegment = (raw, fallback) => {\n    let cleaned = String(raw || \"\")\n      .replace(/[<>:\"/\\\\|?*\\x00-\\x1f]/g, \"_\")\n      .replace(/\\s+/g, \" \")\n      .trim()\n      .replace(/[. ]+$/g, \"\");\n    if (!cleaned) cleaned = fallback || \"\";\n    if (!cleaned) return \"\";\n    const head = cleaned.split(\".\")[0].trim().toUpperCase();\n    if (/^(CON|PRN|AUX|NUL|CONIN\\$|CONOUT\\$|COM[1-9]|LPT[1-9])$/.test(head)) {\n      cleaned = \"_\" + cleaned;\n    }\n    return cleaned;\n  };\n\n  const normPath = (p) => String(p || \"\").replace(/\\\\/g, \"/\").replace(/\\/+$/g, \"\");\n  const normKey = (p) => normPath(p).toLowerCase();\n\n  const tags = ctx.library.readTags(item.path);\n  let audioInfo = null;\n  try {\n    audioInfo = ctx.library.readAudioInfo(item.path);\n  } catch (_) {\n    audioInfo = null;\n  }\n\n  const ext = String((audioInfo && audioInfo.extension) || item.extension || ctx.path.extname(item.path) || \"mp3\")\n    .trim()\n    .replace(/^\\./, \"\")\n    .toLowerCase();\n\n  const srcStem = ctx.path.stem(item.path) || item.stem || \"audio\";\n  const srcDir = ctx.path.dirname(item.path);\n\n  const title = String(tags.title || item.title || srcStem).trim();\n  const artist = String(tags.artist || item.artist || \"未知歌手\").trim();\n  const album = String(tags.album || item.album || \"\").trim();\n  const albumArtist = String(tags.album_artist || artist || \"未知歌手\").trim();\n  const year = String(tags.year || \"\").trim();\n  const genre = String(tags.genre || \"\").trim();\n  const rawTrack = String(tags.track_number || \"\").trim();\n  const trackNumMatch = rawTrack.match(/\\d+/);\n  const track = trackNumMatch ? String(Number(trackNumMatch[0])) : \"\";\n  const trackPad = track ? track.padStart(2, \"0\") : \"\";\n  const disc = tags.extra && tags.extra.disc_number ? String(tags.extra.disc_number).trim() : \"\";\n\n  let quality = ext.toUpperCase();\n  if (audioInfo) {\n    if (audioInfo.lossless) {\n      quality = (Number(audioInfo.sampleRateHz || 0) >= 96000 || Number(audioInfo.bitDepth || 0) >= 24)\n        ? \"Hi-Res\"\n        : \"Lossless\";\n    } else if (Number(audioInfo.audioBitrateKbps || 0) >= 300) {\n      quality = \"320k\";\n    } else if (Number(audioInfo.audioBitrateKbps || 0) >= 180) {\n      quality = \"192k\";\n    } else if (Number(audioInfo.audioBitrateKbps || 0) > 0) {\n      quality = String(audioInfo.audioBitrateKbps) + \"k\";\n    }\n  }\n\n  const vars = {\n    title,\n    artist,\n    album,\n    album_artist: albumArtist,\n    year,\n    genre,\n    track,\n    track_pad: trackPad,\n    disc,\n    ext,\n    format: ext,\n    quality,\n    stem: srcStem\n  };\n\n  let tpl = String(input.filename_template || \"{artist} - {title}\").trim();\n  if (!tpl) tpl = \"{artist} - {title}\";\n\n  let rendered = tpl.replace(/\\{([a-zA-Z0-9_]+)\\}/g, (_, key) => {\n    const val = Object.prototype.hasOwnProperty.call(vars, key) ? vars[key] : \"\";\n    return sanitizeSegment(val, \"\");\n  });\n\n  // 清理因可选占位符为空而残留的空括号与多余连接符\n  rendered = rendered\n    .replace(/\\[\\s*\\]/g, \"\")\n    .replace(/\\(\\s*\\)/g, \"\")\n    .replace(/【\\s*】/g, \"\")\n    .replace(/\\s{2,}/g, \" \")\n    .replace(/^[\\s.\\-_—]+|[\\s.\\-_—]+$/g, \"\")\n    .trim();\n\n  const extSuffix = \".\" + ext;\n  let finalStem = rendered;\n  if (finalStem.toLowerCase().endsWith(extSuffix)) {\n    finalStem = finalStem.slice(0, -extSuffix.length);\n  }\n  finalStem = sanitizeSegment(finalStem, sanitizeSegment(srcStem, \"track\"));\n  const finalName = finalStem + extSuffix;\n\n  const layout = String(input.folder_layout || \"flat\").trim();\n  let dstDir = normPath(targetRoot);\n  if (layout === \"by_artist\") {\n    dstDir = ctx.path.join(dstDir, sanitizeSegment(artist, \"未知歌手\"));\n  } else if (layout === \"by_artist_album\") {\n    dstDir = ctx.path.join(\n      dstDir,\n      sanitizeSegment(artist, \"未知歌手\"),\n      sanitizeSegment(album || \"未知专辑\", \"未知专辑\")\n    );\n  }\n\n  const conflictPolicy = String(input.conflict_policy || \"auto_suffix\").trim();\n  let chosenStem = finalStem;\n  let dst = ctx.path.join(dstDir, chosenStem + extSuffix);\n\n  if (normKey(item.path) === normKey(dst)) {\n    ctx.log(\"info\", \"已在目标位置，跳过移动：\" + dst);\n    return { destination: dst, sidecar_destination: \"\", moved: false };\n  }\n\n  let overwrite = false;\n  if (ctx.fs.exists(dst)) {\n    if (conflictPolicy === \"skip\") {\n      ctx.log(\"warn\", \"目标已存在，按策略跳过：\" + dst);\n      return { destination: dst, sidecar_destination: \"\", moved: false };\n    }\n    if (conflictPolicy === \"overwrite\") {\n      overwrite = true;\n    } else {\n      let suffix = 2;\n      while (suffix < 1000) {\n        const candidateStem = finalStem + \" (\" + suffix + \")\";\n        const candidatePath = ctx.path.join(dstDir, candidateStem + extSuffix);\n        if (!ctx.fs.exists(candidatePath)) {\n          chosenStem = candidateStem;\n          dst = candidatePath;\n          break;\n        }\n        suffix++;\n      }\n      if (ctx.fs.exists(dst)) {\n        throw new Error(\"目标目录同名文件过多，无法分配新文件名：\" + dst);\n      }\n    }\n  }\n\n  let sidecarDst = \"\";\n  const moveSidecar = input.move_sidecar_lyrics !== false;\n  const sidecarCandidates = [\"lrc\", \"ttml\"];\n  const foundSidecars = [];\n  if (moveSidecar && srcDir) {\n    for (let i = 0; i < sidecarCandidates.length; i++) {\n      const candidateExt = sidecarCandidates[i];\n      const candidatePath = ctx.path.join(srcDir, srcStem + \".\" + candidateExt);\n      if (ctx.fs.exists(candidatePath)) {\n        const targetPath = ctx.path.join(dstDir, chosenStem + \".\" + candidateExt);\n        foundSidecars.push({ src: candidatePath, dst: targetPath, ext: candidateExt });\n      }\n    }\n    if (foundSidecars.length > 0) {\n      sidecarDst = foundSidecars[0].dst;\n    }\n  }\n\n  if (ctx.dryRun) {\n    const sidecarSummary = foundSidecars.length > 0\n      ? \"（含歌词 \" + foundSidecars.map((s) => s.ext).join(\"/\") + \"）\"\n      : \"\";\n    ctx.log(\"info\", \"[预览] \" + item.file_name + \" -> \" + dst + sidecarSummary);\n    return {\n      destination: dst,\n      sidecar_destination: sidecarDst,\n      moved: true\n    };\n  }\n\n  ctx.fs.ensureDir(dstDir);\n  ctx.fs.moveFile(item.path, dst, overwrite);\n\n  const movedSidecars = [];\n  for (let i = 0; i < foundSidecars.length; i++) {\n    const sc = foundSidecars[i];\n    if (normKey(sc.src) === normKey(sc.dst)) {\n      movedSidecars.push(sc.dst);\n      continue;\n    }\n    try {\n      const sidecarAllowOverwrite = overwrite || !ctx.fs.exists(sc.dst);\n      if (sidecarAllowOverwrite) {\n        ctx.fs.moveFile(sc.src, sc.dst, overwrite);\n        movedSidecars.push(sc.dst);\n      } else {\n        ctx.log(\"warn\", \"外挂歌词目标已存在，保留原文件：\" + sc.dst);\n      }\n    } catch (err) {\n      ctx.log(\"warn\", \"移动外挂歌词失败（音频已完成移动）：\" + String(err && err.message ? err.message : err));\n    }\n  }\n  sidecarDst = movedSidecars.length > 0 ? movedSidecars[0] : \"\";\n\n  ctx.log(\"info\", \"已归档：\" + dst);\n  return {\n    destination: dst,\n    sidecar_destination: sidecarDst,\n    moved: true\n  };\n}"
+      }
+    }
+  ]
+}

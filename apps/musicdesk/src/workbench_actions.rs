@@ -126,8 +126,19 @@ pub(crate) fn run(
         ActionImplementation::Rename { .. } => &RenameFile,
         ActionImplementation::Move { .. } => &MoveFile,
         ActionImplementation::Copy { .. } => &CopyFile,
+        ActionImplementation::DirectorySnapshot => {
+            bail!("目录快照必须在生成工作对象时运行")
+        }
         ActionImplementation::Script { .. } => {
             bail!("脚本动作必须在动作宿主中执行：{}", context.step.action_id)
+        }
+        ActionImplementation::ParsePlaylist
+        | ActionImplementation::DownloadTracks
+        | ActionImplementation::AutoMatch
+        | ActionImplementation::FilterAudio
+        | ActionImplementation::RunProgram
+        | ActionImplementation::PowerOperation => {
+            bail!("该动作由流水线执行器直接运行：{}", context.step.action_id)
         }
         ActionImplementation::Unsupported => {
             bail!("动作没有可执行实现：{}", context.step.action_id)

@@ -1,6 +1,6 @@
 # MusicD 项目协作与交接规则
 
-适用范围：本仓库。最后核对：2026-11-15。
+适用范围：本仓库。最后核对：2026-11-28。
 
 ## 先读什么
 
@@ -25,10 +25,28 @@
 
 - 仓库名 MusicD，程序/包名 MusicDesk / musicdesk。
 - 当前唯一有效实现为 Rust + GPUI，Windows 优先，后续考虑 macOS；重视安装体积、批量处理能力和后台占用。
-- 主体是音乐搜索、下载、曲库和标签管理；音频播放仅服务歌词预览/打轴，目前不扩展成完整播放器。
-- UI 以 quiet.md 为主要参考：全高玻璃侧栏、顶部集成窗控、收起/展开/拖宽、底部设置入口、系统深浅色、简洁图标和统一组件。
+- 主体是音乐搜索、下载、曲库和标签管理；音频播放服务于歌词预览/打轴以及搜索结果/本地曲库的轻量试听（单流联动、顶部细线拖动进度条、两行逐字动画歌词与循环切歌），目前不扩展成完整本地音乐播放器。
+- UI 以 quiet.md 为主要参考：全高玻璃侧栏、顶部集成窗控、收起/展开/拖宽、底部设置入口、系统深浅色、简洁图标和统一组件；应用内更新同样参考 quiet.md（GitHub Releases + SHA-256 校验 + 便携 EXE 安全自替换）。
 - 旧网页和 C#/.NET/Avalonia 方案已经被替代。Git 中可能仍有它们的删除记录，不恢复，也不重新引入这些运行时。
-- 自定义来源通过代码插件扩展。当前有 QuickJS 独立 worker，兼容 LX 下载脚本与 Lyrico 标签/歌词/封面插件；正式 Rust 动态 SDK 与内置来源全面迁移仍未实现。兼容范围见 architecture.md，不用配置表单冒充任意 API 适配。
+- **零内置音乐搜索源**：软件本体不内置任何第三方音乐搜索源（原 ChKSz 搜索源已转为独立外部插件 `plugins/chksz-music-source.js`）；未导入启用任何 `musicUrl` 插件时自动隐藏侧栏「音乐搜索」「下载队列（空时）」及设置中「音乐来源」「下载」，默认进入「本地曲库」。
+- 自定义来源通过代码插件扩展。当前有 QuickJS 独立 worker，兼容 LX 下载脚本（适配 `pdone/lx-music-source` 等社区音源）与 Lyrico 标签/歌词/封面插件；正式 Rust 动态 SDK 与全部内置标签/歌词源迁移仍未实现。兼容范围见 architecture.md，不用配置表单冒充任意 API 适配。
+
+## Antigravity × 本机 `codex exec` 协作工作流
+
+本仓库已定型采用 **Antigravity 主导规划/UI/审查验证 + 本机 `codex exec` 并行执行后端模块** 的轻量协作模式（不再依赖 CCCC 守护进程或 ConPTY 频道）：
+
+1. **职责边界**：
+   - **Antigravity（架构 / GPUI UI 与动画 / 集成 / 审查 / 验证 / 打包）**：拆解任务、锁定公共 API 契约、实现 GPUI 视觉/布局/交互/动效，独立审查 Codex diff 并完成最终编译、测试、Release 打包与文档同步。
+   - **本机 `codex exec`（后端 / 引擎 / 数据模型 / 插件运行时 / 单元测试）**：按明确授权的文件白名单实现独立后端逻辑与回归测试，禁止越界改动清单外文件与 `Cargo.lock`。
+2. **零冲突派发规范**：
+   - 派发前将需求、严格文件白名单、向后兼容 API 契约与测试要求写入 UTF-8 临时指令文件（位于对话 `scratch/`），避免多行转义或编码损坏。
+   - 在 PowerShell 中设置 UTF-8 输入输出编码后以非交互工作区写沙箱调用：
+     `Get-Content -Raw -Encoding UTF8 '<prompt.txt>' | codex exec -C 'd:\Code\Agent\MusicD' -s workspace-write --ephemeral -o '<report.md>' -`
+   - 明确指示 Codex 在并行编辑阶段不要抢占 `target/` 跑全量编译，由 Antigravity 审查后统一执行全量验证。
+3. **强制审查与独立验证门禁**：
+   - Codex 完成后，Antigravity 须核查 `git diff --stat` 与关键源码，确认无越界改动、无依赖变更、向后兼容无破坏，再接入前端调用点。
+   - 由 Antigravity 统一运行 `cargo fmt --all -- --check`、`cargo clippy -p musicdesk --all-targets --locked -j 2 -- -D warnings`、`cargo test -p musicdesk --locked -j 2`、`cargo build -p musicdesk --locked -j 2` 与 `cargo build -p musicdesk --release --locked -j 2`（要求零告警），并输出新文件名 Release 产物。
+4. **文档同步**：交付前按「维护与交接要求」同步更新 `AGENTS.md` 与 `docs/`。
 
 ## 代码修改约定
 
@@ -65,7 +83,11 @@
 - 波形/频谱与简繁转换按需在 blocking worker 执行；AMLL 索引在独立后台任务加载，失败不能阻塞其他源。
 - 列表/宫格复用选中集、Ctrl/Command+A、Ctrl/Command 增减与 Shift 连选；输入框拥有焦点时全选文本，不能全选曲库。多选时隐藏单曲专属操作。
 - 设置行的开关/选择项靠右，字段开关多列换行；来源管理放二级页，避免来源增加后挤满一级设置。
-- 最小窗口 820×560 逻辑像素；检查侧栏最大展开时的 500px 主区域。保存/下载底栏固定，内容区域独立滚动，不允许按钮被长内容挤出窗口。
+- 最小窗口 820×560 逻辑像素；检查侧栏最大展开时的 500px 主区域。保存/下载底栏固定，内容区域独立滚动，不允许按钮被长内容挤出窗口；含动态芯片的工具栏须允许换行，小窗口下试听栏长歌词启用平滑水平自动滚动而非硬截断。
+- **试听栏与歌词工作台规范**：试听进度条置于试听栏顶部边缘（常态极细线，悬停/拖动平滑变粗并浮现圆点，支持任意点击与窗口级拖拽实时预览）；循环按钮与音量按钮使用纯图标（`repeat`/`repeat-1` 与 `volume-2`/`volume-1`/`volume-x`），试听栏平时仅保留纯音量图标（右键可快速静音/取消静音），左键点击在按钮上方居中弹出小巧竖向悬浮音量卡（底部向上填充的竖向滑条 + `+` 拖块 + 百分比 + 下指小三角，无重复底部喇叭图标，支持窗口级 `ResizeUpDown` 拖拽遮罩与滚轮 ±5% 微调，静音恢复记忆上次非零音量）；曲目信息与受限列表标题接入 `ui::overflow_text`（播放/悬停以从容可读速率平滑横向往返滚动并附带完整信息提示）；中央展示两行动画歌词（主行大/副行小，有翻译示「正文+翻译」、无翻译示「当前句+下一句」，支持逐字高亮、切句交替动画与窄窗自动滚动，实测槽宽且不得把第二行压成省略号）；默认循环播放（列表循环/单曲循环）+ 上一首/下一首；本地试听与歌词工作台共用单一 `AuditionPlayer` 音频流，进入歌词工作台播放后试听栏保持常驻显示并双向实时同步进度/播放/倍速/音量/歌词编辑改动。
+- **下载命名、并发与多连接**：下载设置提供命名预设、自定义模板、占位符点击插入、`Flat`/`ByArtist`/`ByArtistAlbum` 目录归档与实时路径预览（自动清洗 Windows 非法字符、保留设备名与路径穿越）；支持自定义每曲 1–16 连接分段下载（2 MB 阈值、ETag 可选）、1–32 同时下载/匹配并发及 1–64 工作台全局/单步并行线程数。命名与连接配置须跨下载队列、工作台脚本宿主与内置流程一致生效。
+- **插件命名、表单配置、多子音源独立开关与音源健康过滤**：导入 `latest.js`/`index.js`/`source.js`/`main.js`/`plugin.js` 等通用名脚本时自动以 `@name` 或上级目录作为包名，并在插件主列表页直接提供原地重命名；声明 `configFields` 的插件必须渲染原生表单输入（敏感字段默认遮罩并支持显隐切换，保留可折叠高级 JSON），保存须执行系统凭据库写入+读回校验并展示脱敏具体错误；LX 多平台插件（如 ChKSz 及社区 `pdone/lx-music-source` 与任意自定义 `sources` 声明）按 `plugin_id:code` 粒度提供独立子音源开关、优先级排序、搜索筛选与容错解析（持久化于 `disabled_sub_sources`，跨重导/更新自动保留，旧裸 `plugin_id` 排序自动原地展开）。解析音频链接时前置 `Range: bytes=0-15`（回退 `HEAD`）轻探测拒绝 4xx/5xx 与 HTML/JSON 假页面；搜索后按子音源抽检并自动隐藏已确认不可用曲目（可切换查看），连续失效 ≥ 3 次的子音源/音源在搜索页与插件页弹出提醒横幅并提供一键仅禁用该失效子音源。
+- **工作台交互与 AI 自测闭环**：点击运行以居中模态弹窗打开运行向导（不切换整页）；动作库多选右键须完整保留多选集合并展示批量菜单；内置 AI 助手支持 120 轮工具调用并配备真实隔离沙箱工具（`verify_action_sandbox` / `verify_workflow_sandbox`），编写动作/流程后先通过编译与沙箱自测再交付。
 - 长列表使用虚拟化，封面按需加载并限额缓存；不把整库原始封面长期放入内存。创建时间是文件系统时间，不能标成首次导入时间。
 - 工作台与曲库扫描配置分离；未接入目录监视时导入文件夹只能称为快照。工作流执行前重建计划，任何重复或已存在目标都必须阻止覆盖；跨文件并行、单文件内步骤顺序执行。未实现的自定义动作必须显示为未支持，不能空跑或假报成功。
 - quiet.md 的 MIT 代码可复用并保留声明；Lucide 图标保留 ISC 声明。LDDC、Music Tag Web、Picard 等用于协议/行为参考，不能把未审核的 GPL 实现复制到当前 MIT 项目。
@@ -81,6 +103,32 @@
 5. 异步搜索/候选/封面回传前检查当前歌曲、查询代次或路径，避免旧响应覆盖用户新的选择。
 6. GPUI 测试模块避免 `use super::*` 间接引入 GPUI 的 `test` 宏；发生测试宏递归时改为显式导入。
 7. `request_animation_frame` 需要绘制上下文，不能直接在滚轮或其它输入回调调用；共享滚动使用 `refresh + on_next_frame`。滚动条置于视口右侧绝对定位容器。后台/隐藏窗口的 `on_next_frame` 不保证触发。验收动作沿用 `smoke.rs` 中的异步事件循环调度并等待完成标记。
+8. **浮层触发按钮竞态与溢出**：带 `on_mouse_down_out` 的悬浮面板（来源筛选、右键/筛选浮层等），其触发按钮必须用 `on_mouse_down(MouseButton::Left, ...)` + `cx.stop_propagation()` 切换开关，不可用 `on_click`（否则点击已展开按钮会在 mousedown 关闭、mouseup 重开）；选项浮层须限高并允许纵向滚动（如 `max_h(px(320.)).overflow_y_scroll()`），右键菜单须加 `.snap_to_window_with_margin(...)`。
+9. **动态控件与 Markdown `ElementId` 作用域**：会话、步骤或循环内动态生成的 `TextView::markdown`、代码块、表格、多选按钮与工具芯片，其 `ElementId` 必须包含外层唯一作用域（如会话/步骤/参数 ID），禁止仅用局部下标，防止切换会话渲染陈旧或同帧冲突。
+10. **拖拽覆盖层、事件冒泡与全局快捷键**：分栏/流程图拖拽覆盖层必须使用 `deferred(...).with_priority(4)` + `.occlude()`，并在 `on_mouse_move` 中遇到 `pressed_button != Some(MouseButton::Left)` 自动复位；子节点端口与按钮须 `cx.stop_propagation()` 防触发父节点拖拽。`SelectLibraryAll`（`Ctrl+A`）与 `CloseSettings`（`Escape`）必须先让位给顶层弹窗、浮层菜单、编辑态及聚焦输入框（含 `CodeEditorState` 与查找框）。
+11. **UTF-8 切片与区间补丁安全**：编辑器词法高亮、查找和 XML/TTML 补丁禁止假设单字节字符或把 `to_lowercase()` 字节偏移直接切原串；转义推进按 `char` 边界计算，大小写折叠查找须映射回原文 UTF-8 偏移，区间补丁按起点降序应用时须跳过重叠或嵌套范围（如嵌套 `<p>`）。
+12. **语法高亮与离线 `--locked` 约束**：锁定的 `gpui-component 0.3.1` 未启用 `tree-sitter-languages`（默认仅内置 JSON），JS/JSDoc 与代码块高亮走零外部依赖的纯 Rust `code_editor::CodeEditorState`，不要随意改动 `Cargo.lock` 引入需联网拉取的语法包。
+13. **曲库 SQLite 共享句柄与 `library_fallback` 边界**：UI 与 `watcher::Scanner` 必须共享同一个 `LibraryIndex` 句柄；外部拖入、手动改标签、批量自动匹配和清空全部文件夹须同步更新/清理索引。`library_fallback` 仅用于索引不可用时的兜底——**索引可用时严禁向 `library_fallback` 写入单条记录**（`refresh_library_view` 见其非空即切换为 fallback 视图，会掩盖整座曲库）；`LibraryIndex::page` 必须读取真实 `writable` 和 `has_cover` 列。
+14. **Windows OLE 外部拖出与 Win32 内存/句柄**：`SHDoDragDrop` 模态循环会消耗 mouseup，GPUI 不会收到 `on_mouse_up`；拖出标志 `library_drag_active` 须在 `on_drop` 抑制自拖放并复位，且在 `on_mouse_move` 发现 `pressed_button != Left` 时清除，防止吞掉下一次点击。Win32 COM 实现中 `GlobalLock` 返回 null 须先 `GlobalFree`，`SetWindowLongPtrW` 返回 0 不入 `ORIG_PROCS`，`IEnumFORMATETC::Skip` 用饱和加法防溢出。
+15. **去内置搜索源、11 源身份映射与纯插件排序**：下载搜索已不再内置音乐搜索源（全部来自 `musicUrl` 插件），搜索详情与音质列表必须按歌曲所属插件启用态及 `bridge::supported_qualities` 判定，严禁被旧内置 3 源开关 `source_enabled(song.platform)` 误拦截；标签/歌词/封面内置 11 源统一用 `plugins::song_source_key`（不与旧 3 源 `source_filter::song_key` 混用，否则会把 8 个标签源折叠到酷狗），封面筛选看 `plugins::builtin_cover_enabled`；搜索结果统一按 `catalog.source_orders["musicUrl"]` 排序。
+16. **歌词时间边界、标签清洗与插件细节**：`parse_time` 须设上限（`<= 86_400_000ms`），平移与词轴均分用 `u128`/`i128` 防溢出；空歌词渲染为 `""`；歌词模式切换遇到时间顺序提示不阻断切页（保存/导出/转换仍严格校验），预览模式忽略 `Delete`/`Backspace`。年份和音轨校验及写入前统一 `trim`，插件年份提取前 4 位数字并把完整日期存 `release_date`；非订阅插件保存参数不得强校验 `plugin_interval`，插件重导保留 `package_id`/`package_name`（旧通用名 `latest.js` 允许被智能包名升级），插件宿主 `http` 回调须用 `.get()` 安全取参。
+17. **工作台脚本 worker、真实执行与 AI 工具**：工作台 QuickJS worker 为 `--musicdesk-workbench-action-host`（与来源插件 `--musicdesk-plugin-host` 区分），须前置校验请求体积、启用 28 秒执行中断并用 `ChildGuard` 析构查杀防孤儿进程；真实运行（`dry_run = false`）须同时执行逐文件与整流程自定义脚本步骤，歌单下载/自动匹配读取凭据库 API Key 并透传 `flow_inputs`；AI 工具在 `spawn_blocking` 中运行、设 120 轮上限并将畸形 JSON 参数回传模型，保存动作即跑 QuickJS 语法编译检查，交付前须经 `verify_action_sandbox`/`verify_workflow_sandbox` 试跑校验，草稿拼装失败回滚自定义动作变更；`new_id()` 须结合原子递增序列防紧循环碰撞；`workbench-runs.jsonl` 同时兼容标准与历史字段名。
+18. **封面瞬时失败、多目录策略与退出清理**：远程封面瞬时加载失败不得写入 `thumbnail_cache = None`；单目录切换 `auto_match` 后全局 `auto_tag_new_files` 应取全部目录的 `any`；切歌时取消旧 `candidate_scope` 并清空旧候选；最小化到托盘停止校准音频，正常退出须停止播放/校准、取消进行中的下载与匹配并释放托盘。
+19. **Release 零警告检查**：仅供 debug 夹具或测试使用的内部函数须标注 `#[cfg(debug_assertions)]` 或 `#[cfg(test)]`，避免 `--all-targets` 无告警而 `cargo build --release` 报 `dead_code`。
+20. **混合歌词跳转与间奏防回跳**：`lyrics::playing_line` 不得让无 `end_ms` 的逐行歌词（如片头作曲/作词介绍）在后续有 `end_ms` 的逐字句结束后重新胜出导致闪跳；试听栏必须使用 `lyrics::display_line_state` 区分片头与句间空隙/尾奏，禁止在 `playing_line == None` 时直接回落 `lines[0]`；ELRC/SPL 末词缺结束标记须按句末/下句时间补全，同时保持 TTML 并行声部与主/背景声部优先级。
+21. **单音频流统一管理与试听栏常驻同步**：本地试听与歌词工作台共用 `AuditionPlayer` 内的单一 `rodio` 音频流（`playback_for_local` 严格限定仅绑定本地无缓存轨，严禁把在线试听临时缓存文件暴露给工作台）；进入工作台套用 `lyric_speed`、离开复位 `1.0×`，进入歌词工作台播放后试听栏保持常驻显示并与工作台进度/播放/音量/歌词编辑双向实时同步。
+22. **插件凭据读写校验、旧空配置与报错脱敏**：插件参数保存统一经 `plugins::save_plugin_config` 执行「写入系统凭据库 + 立即读回校验」，将 `keyring::Error`（含 Windows Credential Blob 2,560 字节限制等）映射为脱敏具体原因展示给用户，禁止吞错成笼统「保存失败」；`config_for` 在旧 `plugin.config` 非 JSON Object（如 `null`）时必须先归一为 `{}` 再合并凭据库字段。
+23. **多 `DownloadManager` 命名与连接配置一致性**：UI 队列 `MusicDesk.download_manager`、工作台脚本宿主 `host_api.rs` 与内置流程 `workbench/run_plan.rs` 各自持有下载管理器；新增下载连接数、命名模板或目录归档等设置时必须同步注入所有入口与预检路径预测，避免队列与工作台结果不一致。
+24. **Windows 日志打开与社区插件宿主兼容**：Windows 上 `.jsonl`/`.log` 无默认关联会导致 `ShellExecuteW` 返回 `31 (SE_ERR_NOASSOC)`，`file_actions` 对无关联或文本日志须自动回退 `notepad.exe`；`plugins/host.js` 内部变量须包进 IIFE 防与插件顶层 `const cache` 等重声明冲突，导入与执行均剥离 UTF-8 BOM 并仅暴露只读安全空壳 `process`；向 `windows_subsystem = "windows"` 产物验证 `--musicdesk-plugin-host` 时须使用显式关闭 stdin 的子进程调用。
+25. **窄窗防挤压与隐藏窗口探针边界**：含动态芯片/按钮的工具栏（如搜索栏出现「已过滤 N 首不可用」、插件包重命名行、下载命名设置）须加 `flex_wrap()` 或自适应宽度夹紧；后台隐藏窗口的 `layout_probe` 不会持续推进 `fade_panel` 过渡帧，验证静态几何时须在隔离配置关闭动效并种入真实插件/歌曲夹具（避免搜索页无插件回退曲库产生假绿结果）。
+26. **GPUI `ListState::scroll_to` 禁止负 `offset_in_item` 与回顶抖动防护**：GPUI `List` 仅从 `item_ix` 向下绘制，传入负 `offset_in_item` 会导致当前播放行上方整片空白直到下一行触发重算；远距定位/从试听栏跳转/切换模式须用 `smooth_scroll::safe_anchor_offset` 向上预留若干行且 `offset_in_item = 0`（随后首帧微调居中）；重播回顶或跨越多屏跳转走 `request_snap` 防止逐行测量漂移导致鬼畜抖动，且 `ListState::reset` 恢复 `logical_scroll_top` 前须夹紧非负偏移并停止在途平滑动画。
+27. **试听栏副行歌词防省略号坍塌**：试听栏歌词槽外层使用 `flex_col` 拉伸整宽并用 `canvas` 实测可用槽宽；`audition_marquee` 在开启动效或文本未溢出时采用 `flex().justify_center()` + `whitespace_nowrap()`，避免 `.truncate()` 在居中 flex 容器中把第二行歌词压成省略号。
+28. **LX 多子音源独立策略与容错**：LX 插件 `sources` 须兼容标准 5 平台与任意自定义键名、混合大小写键名及非对象/无 `musicUrl` 畸形条目；子音源开关存于 `Plugin::disabled_sub_sources` 并在重导与订阅更新时保留；`source_order("musicUrl", &[])` 自动展开子音源并原地迁移旧裸 `plugin_id` 顺序；健康度按 `plugin_id:code` 隔离追踪，禁用失效子音源不得误杀同插件其他正常子音源。
+29. **下载后自动匹配禁用误短路插件 JSON ID**：`tag_sources::best` 仅允许真实 `public-tags` 原生非空/非 JSON ID（且非酷狗）跳过搜索，LX 下载曲目（`provider_id == "lx"`，`id` 为 JSON 载荷）、本地曲目（`provider_id == "local"`）及酷狗必须走 `song_search_query` 检索并经 `rank_lyric_candidates` + 最多前 3 条候选用 `has_synchronized_text` 重试，ChKSz 路径仅在提取出真实网易云原生 ID 时直接直查；`matching::candidate_cover` 须过滤空/空白图链、支持 LX 原生 ID 精确匹配与无专辑情况下的 `song_match_score` 评分兜底，并在首张图链返回坏图/HTML 时依次重试候选图片。
+30. **竖向音量弹卡拖拽锁、统一选择控件、纯图标按钮与暗色前景色**：竖向音量弹出卡的 `on_mouse_down_out` 在 `audition_volume_dragging == true` 时不得提前关闭卡片；空间受限单行文本优先复用 `ui::overflow_text`（`marquee_offset` 平滑往返滚动），来源筛选弹窗经 `ui::grouped_source_filter_panel` 分组呈现；全应用不再使用外库 `gpui_component::checkbox::Checkbox` 或裸 `ui::segment`——单选使用 `ui::choice_chip`（圆点胶囊）或成对 `ui::control_track` + `ui::track_segment`，多选使用 `ui::filter_chip`（方框复选胶囊），布尔勾选开关使用 `ui::check_toggle` 与 `ui::switch`，下拉触发使用 `ui::SelectButton`；非必要按钮（工具栏、行内动作、展开/收起、密码显隐、复制/打开、定位、搜索、停止、清空、添加等）统一使用 `ui::{icon_button, icon_button_active, icon_button_primary, icon_button_danger}` 配中文 Tooltip（不带冗余文本），仅在关键提交、二次确认或语义易混淆处保留简明文字；强调色底（`ui::tokens::accent()`）上的图标与文字统一使用 `ui::tokens::accent_fg()`（暗色下深字衬浅蓝），禁止硬编码 `rgb(0xffffff)`。
+31. **下载补全与手动/工作台自动匹配来源一致性**：`matching::tag_download` 阶段 2 在请求扩展字段或存在空缺基础标签时须走与 `best_candidate` / `auto_match_detailed` 相同的 `searchSongs` 检索（覆盖全部启用内置来源与外部插件，且 `best_candidate` 保持 `EARLY_EXIT_SCORE >= 0.95` 流式早停），`matching::rank` 与 `best_candidate` 共用 `known_artist` / `search_query` / `title_similarity` / `artist_similarity` 归一化逻辑。
+32. **长文本表单防截断、换行清洗与 `SingleLine` 输入坑**：`gpui-component 0.3.1` 的 `InputMode::SingleLine` 恒将 `scroll_size.width` 置 0 并把 `offset.x` 夹紧回 `0`，导致长文本超出输入框后无法滚到末尾继续输入（且 `.pattern()`/`.validate()` 仅限 `SingleLine` 带 `debug_assert`）。表单文本输入（动作简介/ID/分组、参数输入、AI 模型配置、插件订阅地址/名称、文件名模板、标签及歌词文本）须统一通过 `ui::wrapped_input`（`AutoGrow` 换行+垂直滚动）并避免外层强行 `.h(32./34.)`（改用 `.min_h`），逻辑单行字段在 `InputEvent::Change` 或读取前经 `ui::normalize_wrapped_single_line` 清洗 `\r`/`\n`；回车触发提交的搜索框保持 `SingleLine`（或监听 `\n` 清洗并触发提交）。
+33. **通用排序体系、`SCROLLBAR_GUTTER` 留白与历史清理**：需要排序的列表统一复用 `ordering`（`move_selected_to_top` / `move_selected_step` / `reorder_by_key` / `reorder_to_end` / `apply_list_click`）与 `ui::{OrderDragItem, reorder_tail_drop_zone}`；来源管理页移除顶部批量工具栏、全选按钮与行内左侧复选框，支持整行拖拽及 `Ctrl` / `Shift` / `Ctrl+A` 多选（输入框聚焦时让位文本全选）后的**右键菜单**置顶/批量置顶、上下移与批量启用/关闭（行内控件 `on_mouse_down` `cx.stop_propagation()` 防干扰选择与拖拽）；凡使用 `.scrollable(ScrollbarAxis::Vertical)` 或 `smooth_scroll::vertical_bar` 的滚动容器与列表行必须预留 `ui::metrics::SCROLLBAR_GUTTER`（`18px`+）右侧内边距防止遮挡尾部开关与按钮；工作台 `Proposal`/`ProposedStep` 须识别 `workflow_id` 与 `steps[].enabled` 以完整承接 AI `patch_workflow_step` 工具输出。
 
 ## 构建和相称验证
 

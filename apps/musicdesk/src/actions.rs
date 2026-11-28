@@ -147,10 +147,8 @@ impl MusicDesk {
     }
     pub(crate) fn inspect_qualities(&mut self, song: Song, cx: &mut Context<Self>) {
         let key = self.api_key.clone().unwrap_or_default();
-        let mut pending: Vec<_> = song
-            .qualities()
-            .iter()
-            .filter(|q| plugins::bridge::quality_supported(&song, q.id))
+        let mut pending: Vec<_> = plugins::bridge::supported_qualities(&song)
+            .into_iter()
             .filter(|q| {
                 !matches!(
                     self.previews.get(&format!("{}:{}", song.key(), q.id)),
@@ -161,13 +159,13 @@ impl MusicDesk {
                     )
                 )
             })
-            .map(|q| q.id.to_owned())
+            .map(|q| q.id.into_owned())
             .collect();
         let preferred = self
             .quality_by_song
             .get(&song.key())
             .cloned()
-            .unwrap_or_else(|| default_quality(&song).into());
+            .unwrap_or_else(|| default_quality(&song));
         pending.sort_by_key(|q| usize::from(q != &preferred));
         for quality in &pending {
             self.previews
@@ -177,7 +175,7 @@ impl MusicDesk {
             .quality_by_song
             .get(&song.key())
             .cloned()
-            .unwrap_or_else(|| default_quality(&song).into());
+            .unwrap_or_else(|| default_quality(&song));
         if let Some(QualityPreview::Ready {
             descriptor,
             size: None,
@@ -244,12 +242,31 @@ impl MusicDesk {
                         }
                         let cache_key = format!("{}:{quality}", song.key());
                         this.previews.insert(cache_key.clone(), state);
+                        let supported = plugins::bridge::supported_qualities(&song);
+                        let any_ready = supported.iter().any(|q| {
+                            matches!(
+                                this.previews.get(&format!("{}:{}", song.key(), q.id)),
+                                Some(QualityPreview::Ready { .. })
+                            )
+                        });
+                        if any_ready {
+                            this.unplayable_songs.remove(&song.key());
+                        } else if !supported.is_empty()
+                            && supported.iter().all(|q| {
+                                matches!(
+                                    this.previews.get(&format!("{}:{}", song.key(), q.id)),
+                                    Some(QualityPreview::Unavailable(_) | QualityPreview::Error(_))
+                                )
+                            })
+                        {
+                            this.unplayable_songs.insert(song.key());
+                        }
                         let current = this
                             .quality_by_song
                             .get(&song.key())
-                            .map(String::as_str)
+                            .cloned()
                             .unwrap_or_else(|| default_quality(&song));
-                        let previous_quality = current.to_owned();
+                        let previous_quality = current.clone();
                         // Keep the requested tier until its check finishes, then select a verified fallback.
                         if matches!(
                             this.previews.get(&format!("{}:{current}", song.key())),
@@ -260,13 +277,14 @@ impl MusicDesk {
                                 Some(QualityPreview::Ready { .. })
                             )
                         }) {
-                            this.quality_by_song.insert(song.key(), q.id.into());
+                            this.quality_by_song
+                                .insert(song.key(), q.id.as_ref().to_owned());
                         }
                         let current = this
                             .quality_by_song
                             .get(&song.key())
                             .cloned()
-                            .unwrap_or_else(|| default_quality(&song).into());
+                            .unwrap_or_else(|| default_quality(&song));
                         let current_key = format!("{}:{current}", song.key());
                         if (current == quality || current != previous_quality)
                             && this
@@ -337,9 +355,10 @@ impl MusicDesk {
                 }
                 let _ = tx.send(DownloadEvent::Phase("下载中".into()));
                 let path = manager
-                    .transfer(
+                    .transfer_with_quality(
                         &descriptor,
                         &settings.download_directory,
+                        &quality,
                         &cancel,
                         |received, total| {
                             let _ = tx.send(DownloadEvent::Progress(received, total));
@@ -578,6 +597,22 @@ impl MusicDesk {
             .map(|folder| folder.path.clone())
             .collect::<Vec<_>>();
         if directories.is_empty() {
+            self.library_fallback.clear();
+            self.library_paths.clear();
+            self.library_cache.clear();
+            self.library_cache_order.clear();
+            self.library_loading.clear();
+            self.selected_paths.clear();
+            self.selected_library_path = None;
+            self.editor_open = false;
+            self.lyric_editor_open = false;
+            self.stop_lyric_playback();
+            self.library_view_signature = None;
+            let index = self.library_index.clone();
+            self.runtime.spawn_blocking(move || {
+                crate::index::prune_missing(index.as_ref(), &std::collections::HashSet::new());
+            });
+            cx.notify();
             return;
         }
         self.library_busy = true;
@@ -604,7 +639,7 @@ impl MusicDesk {
                         {
                             this.selected_library_path = None;
                             this.editor_open = false;
-                            this.playback = None;
+                            this.stop_lyric_playback();
                         }
                         let ledger = watcher::Ledger::load();
                         let pending: Vec<_> = if !this.editor_open {
@@ -675,38 +710,6 @@ impl MusicDesk {
             loop {
                 cx.background_executor().timer(delay).await;
                 match this.update(cx, |this, cx| {
-                    if let Some(p) = &this.playback
-                        && p.sink.empty()
-                        && !p.sink.is_paused()
-                    {
-                        p.sink.pause();
-                        cx.notify();
-                    }
-                    let playing = this.lyric_editor_open
-                        && this
-                            .playback
-                            .as_ref()
-                            .is_some_and(|p| !p.sink.is_paused() && !p.sink.empty());
-                    if playing {
-                        if this.settings.lyric_follow_playback
-                            && let Some(p) = &this.playback
-                        {
-                            let pos = p.sink.get_pos().as_millis() as u64;
-                            if matches!(
-                                this.lyric_mode,
-                                lyrics::Mode::Preview
-                                    | lyrics::Mode::Lines
-                                    | lyrics::Mode::Words
-                                    | lyrics::Mode::Timing
-                            ) && let Some(i) =
-                                lyrics::playing_line(&this.lyric_document.lines, pos)
-                            {
-                                this.scrollers.lyric_motion.request_reveal(i);
-                            }
-                            this.lyric_timeline.follow(pos, this.lyric_audio_duration);
-                        }
-                        cx.notify();
-                    }
                     if !fixture
                         && !this.folder_dialog_open
                         && !this.library_busy
@@ -731,11 +734,7 @@ impl MusicDesk {
                     {
                         this.scan_library(cx);
                     }
-                    if playing {
-                        Duration::from_millis(33)
-                    } else {
-                        Duration::from_secs(2)
-                    }
+                    Duration::from_secs(2)
                 }) {
                     Ok(next) => delay = next,
                     Err(_) => break,
@@ -816,7 +815,7 @@ impl MusicDesk {
         let key = self.api_key.clone().unwrap_or_default();
         self.editor_open = false;
         self.lyric_editor_open = false;
-        self.playback = None;
+        self.stop_lyric_playback();
         self.matching_busy = true;
         if watch {
             for track in &tracks {
@@ -911,10 +910,31 @@ impl MusicDesk {
                         this.open_overlay(crate::overlays::Overlay::MatchReport, cx);
                         // Reload edited metadata; avoid launching the same failed watch job immediately.
                         let paths = refresh_paths.clone();
+                        let index = this.library_index.clone();
                         let task = this.runtime.spawn_blocking(move || {
                             paths
                                 .iter()
-                                .filter_map(|p| library::read_track(p).ok())
+                                .filter_map(|p| {
+                                    let track = library::read_track(p).ok()?;
+                                    if let Ok(meta) = std::fs::metadata(p) {
+                                        let modified = meta
+                                            .modified()
+                                            .ok()
+                                            .and_then(|t| {
+                                                t.duration_since(std::time::UNIX_EPOCH).ok()
+                                            })
+                                            .map(|d| d.as_nanos())
+                                            .unwrap_or(0);
+                                        crate::index::store_track(
+                                            index.as_ref(),
+                                            p,
+                                            meta.len(),
+                                            modified,
+                                            &track,
+                                        );
+                                    }
+                                    Some(track)
+                                })
                                 .collect::<Vec<_>>()
                         });
                         cx.spawn(async move |this, cx| {
@@ -1065,7 +1085,7 @@ impl MusicDesk {
         self.match_candidates = self
             .match_candidates_all
             .iter()
-            .filter(|candidate| filter.visible(&crate::source_filter::song_key(&candidate.song)))
+            .filter(|candidate| filter.visible(&crate::plugins::song_source_key(&candidate.song)))
             .cloned()
             .collect();
     }
@@ -1188,6 +1208,7 @@ impl MusicDesk {
                         }
                         this.chosen_candidate = Some(index);
                         this.show_candidates = false;
+                        this.match_source_menu_open = false;
                         this.close_overlay(crate::overlays::Overlay::MatchPicker, cx);
                         this.status = if staged.is_empty() {
                             "按设置保留已有标签，或此候选没有可用字段；可以直接手动编辑。".into()
@@ -1258,6 +1279,7 @@ impl MusicDesk {
             }
         }
         let submitted = metadata.clone();
+        let index = self.library_index.clone();
         self.matching_busy = true;
         let task = self.runtime.spawn_blocking(move || {
             let mut updated = Vec::new();
@@ -1279,6 +1301,21 @@ impl MusicDesk {
                     Ok(_) => {
                         ledger.record(&path);
                         if let Ok(track) = library::read_track(&path) {
+                            if let Ok(meta) = std::fs::metadata(&path) {
+                                let modified = meta
+                                    .modified()
+                                    .ok()
+                                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                                    .map(|d| d.as_nanos())
+                                    .unwrap_or(0);
+                                crate::index::store_track(
+                                    index.as_ref(),
+                                    &path,
+                                    meta.len(),
+                                    modified,
+                                    &track,
+                                );
+                            }
                             let saved_cover =
                                 mask[8].then(|| library::read_cover(&path).ok()).flatten();
                             updated.push((track, saved_cover));
@@ -1362,6 +1399,7 @@ impl MusicDesk {
         cx.notify();
     }
     pub(crate) fn save_lyric_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_audition_lyric_document();
         if self.matching_busy {
             return;
         }
@@ -1379,6 +1417,23 @@ impl MusicDesk {
     pub(crate) fn lyric_select_line(
         &mut self,
         index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.lyric_select_line_inner(index, true, window, cx);
+    }
+    pub(crate) fn lyric_select_line_without_scroll(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.lyric_select_line_inner(index, false, window, cx);
+    }
+    fn lyric_select_line_inner(
+        &mut self,
+        index: usize,
+        reveal: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1405,7 +1460,9 @@ impl MusicDesk {
         ] {
             input.update(cx, |state, cx| state.set_value(value, window, cx));
         }
-        self.scrollers.lyrics.scroll_to_reveal_item(index);
+        if reveal {
+            self.scrollers.lyrics.scroll_to_reveal_item(index);
+        }
         self.lyric_time.update(cx, |state, cx| {
             state.set_value(
                 line.time_ms.map(lyrics::format_time).unwrap_or_default(),
@@ -1430,6 +1487,7 @@ impl MusicDesk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.sync_audition_lyric_document();
         let previous = self.lyrics_input.read(cx).value().to_string();
         if previous == text {
             return;
@@ -1470,6 +1528,7 @@ impl MusicDesk {
         let mut document = lyrics::Document::parse(&text);
         document.carry_ids_from(&self.lyric_document);
         self.lyric_document = document;
+        self.sync_audition_lyric_document();
         self.lyric_line = self
             .lyric_line_id
             .and_then(|id| self.lyric_document.line_index(id))
@@ -1504,6 +1563,7 @@ impl MusicDesk {
         let previous_document = std::mem::take(&mut self.lyric_document);
         self.lyric_document = lyrics::Document::parse(&text);
         self.lyric_document.carry_ids_from(&previous_document);
+        self.sync_audition_lyric_document();
         self.lyric_converted = false;
         self.lyric_capture_last = None;
         self.lyrics_input
@@ -1536,7 +1596,7 @@ impl MusicDesk {
         let Some((line, word)) = self.lyric_capture_last.take() else {
             return;
         };
-        let Some(p) = &self.playback else {
+        let Some(p) = self.lyric_playback() else {
             return;
         };
         let time = (p.sink.get_pos().as_millis() as u64)
@@ -1558,7 +1618,7 @@ impl MusicDesk {
         self.lyric_word_select(self.lyric_word, window, cx);
     }
     pub(crate) fn stamp_current_lyric(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(playback) = self.playback.as_ref() else {
+        let Some(playback) = self.lyric_playback() else {
             self.status = "请先播放本地音频".into();
             cx.notify();
             return;

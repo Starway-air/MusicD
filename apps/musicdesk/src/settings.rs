@@ -77,16 +77,31 @@ impl LibrarySort {
     ];
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadFolderMode {
+    #[default]
+    Flat,
+    ByArtist,
+    ByArtistAlbum,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
+    pub ai_models: Vec<crate::workbench::assistant::ModelProfile>,
+    pub ai_default_model: Option<String>,
     #[serde(skip)]
     pub plugin_match_capability: Option<String>,
     pub close_to_tray: bool,
+    pub auto_update: bool,
     pub download_concurrency: usize,
     pub match_concurrency: usize,
     pub download_connections: usize,
+    pub workbench_default_parallelism: usize,
     pub download_directory: PathBuf,
+    pub download_filename_template: String,
+    pub download_folder_mode: DownloadFolderMode,
     pub auto_tag_downloads: bool,
     pub auto_tag_new_files: bool,
     pub lyric_sources: SourceSet<11>,
@@ -106,6 +121,7 @@ pub struct AppSettings {
     pub save_sidecar_lrc: bool,
     pub appearance: Appearance,
     pub glass_sidebar: bool,
+    pub animations_enabled: bool,
     pub sidebar_open: bool,
     pub sidebar_width: f32,
     pub library_grid: bool,
@@ -127,11 +143,17 @@ impl Default for AppSettings {
             .unwrap_or_else(|| PathBuf::from("MusicDesk"));
         Self {
             plugin_match_capability: None,
+            ai_models: Vec::new(),
+            ai_default_model: None,
             close_to_tray: false,
-            download_concurrency: 3,
-            match_concurrency: 4,
-            download_connections: 1,
+            auto_update: true,
+            download_concurrency: 4,
+            match_concurrency: 6,
+            download_connections: 4,
+            workbench_default_parallelism: 4,
             download_directory: music,
+            download_filename_template: crate::domain::DEFAULT_DOWNLOAD_TEMPLATE.into(),
+            download_folder_mode: DownloadFolderMode::Flat,
             auto_tag_downloads: false,
             auto_tag_new_files: false,
             lyric_sources: SourceSet::from_legacy(
@@ -160,6 +182,7 @@ impl Default for AppSettings {
             save_sidecar_lrc: true,
             appearance: Appearance::System,
             glass_sidebar: true,
+            animations_enabled: true,
             sidebar_open: true,
             sidebar_width: 240.,
             library_grid: true,
@@ -203,6 +226,10 @@ pub fn load_settings() -> AppSettings {
         .unwrap_or_default();
 
     settings.lyric_input_latency_ms = settings.lyric_input_latency_ms.clamp(-500, 500);
+    settings.download_concurrency = settings.download_concurrency.clamp(1, 32);
+    settings.match_concurrency = settings.match_concurrency.clamp(1, 32);
+    settings.download_connections = settings.download_connections.clamp(1, 16);
+    settings.workbench_default_parallelism = settings.workbench_default_parallelism.clamp(1, 64);
     settings.sidebar_width = sidebar_width(settings.sidebar_width, 1400.);
     if settings.library_folders.is_empty()
         && let Some(path) = settings.library_directory.clone()
@@ -330,11 +357,6 @@ pub fn save_settings(settings: &AppSettings) -> Result<()> {
     Ok(())
 }
 
-pub fn save_api_key(key: &str) -> Result<()> {
-    keyring::Entry::new(CREDENTIAL_SERVICE, CREDENTIAL_ACCOUNT)?.set_password(key)?;
-    Ok(())
-}
-
 pub fn load_api_key() -> Option<String> {
     #[cfg(debug_assertions)]
     if std::env::var_os("MUSICDESK_TEST_DATA_DIR").is_some() {
@@ -375,6 +397,8 @@ mod tests {
         )
         .unwrap();
         assert!(settings.auto_tag_downloads);
+        assert_eq!(settings.download_filename_template, "{title}-{artist}");
+        assert_eq!(settings.download_folder_mode, DownloadFolderMode::Flat);
         assert!(!settings.overwrite_existing_tags);
         assert_eq!(
             settings.match_fields,
@@ -388,6 +412,7 @@ mod tests {
         assert!(!settings.embed_lyrics);
         assert_eq!(settings.appearance, Appearance::System);
         assert!(settings.glass_sidebar);
+        assert!(settings.animations_enabled);
         assert!(settings.sidebar_open);
         assert!(settings.library_grid);
         assert!(settings.library_double_click_matches);
@@ -411,6 +436,7 @@ mod tests {
         let settings = AppSettings {
             appearance: Appearance::Dark,
             glass_sidebar: false,
+            animations_enabled: false,
             sidebar_open: false,
             sidebar_width: 312.,
             library_grid: false,
@@ -421,6 +447,7 @@ mod tests {
             serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
         assert_eq!(restored.appearance, Appearance::Dark);
         assert!(!restored.glass_sidebar);
+        assert!(!restored.animations_enabled);
         assert!(!restored.sidebar_open);
         assert_eq!(restored.sidebar_width, 312.);
         assert!(!restored.library_grid);

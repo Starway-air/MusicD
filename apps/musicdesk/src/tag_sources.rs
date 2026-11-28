@@ -1,5 +1,10 @@
 //! Independent clients for public metadata/lyric protocols, informed by LDDC and Music Tag Web.
-use crate::{domain::Song, matching, settings::AppSettings};
+use crate::{
+    domain::{LyricCandidate, Song},
+    matching,
+    provider::ChkszProvider,
+    settings::AppSettings,
+};
 use anyhow::{Result, bail};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures_util::StreamExt;
@@ -630,7 +635,11 @@ pub fn compose(bundle: &Bundle, settings: &AppSettings) -> String {
             }
         }
     }
-    doc.render(crate::lyrics::Output::Ttml)
+    if doc.word_sync && settings.lyric_prefer_word {
+        doc.render(crate::lyrics::Output::Ttml)
+    } else {
+        doc.render_lines()
+    }
 }
 
 pub async fn selected_lyrics(
@@ -642,17 +651,7 @@ pub async fn selected_lyrics(
         return crate::plugins::selected_lyrics(song, settings).await;
     }
     if song.provider_id == "chksz" {
-        let rows = provider.lyrics(song).await?;
-        let mut b = Bundle::default();
-        for row in rows {
-            if row.translated {
-                b.translation = row.text
-            } else if row.word_synchronized {
-                b.original = row.text
-            } else {
-                b.line = row.text
-            }
-        }
+        let b = chksz_bundle(provider.lyrics(song).await?);
         let text = compose(&b, settings);
         if text.is_empty() {
             bail!("此候选没有可用歌词")
@@ -666,13 +665,118 @@ pub async fn selected_lyrics(
     }
     Ok(text)
 }
+
+fn chksz_bundle(rows: Vec<LyricCandidate>) -> Bundle {
+    let mut bundle = Bundle::default();
+    for row in rows {
+        if row.translated {
+            bundle.translation = row.text;
+        } else if row.word_synchronized {
+            bundle.original = row.text;
+        } else {
+            bundle.line = row.text;
+        }
+    }
+    bundle
+}
+
+fn has_native_id(song: &Song) -> bool {
+    let id = song.id.trim();
+    !id.is_empty() && !id.starts_with('{')
+}
+
+fn is_reusable_native_song(song: &Song, source: usize) -> bool {
+    source != 2
+        && song.provider_id == "public-tags"
+        && PLATFORMS.get(source) == Some(&song.platform)
+        && has_native_id(song)
+}
+
+fn chksz_lyric_song(song: &Song) -> Option<Song> {
+    if song.platform != "netease" {
+        return None;
+    }
+    if let Some((platform, id)) = matching::extract_lx_native_id(song)
+        && platform == "netease"
+    {
+        return Some(Song { id, ..song.clone() });
+    }
+    (matches!(song.provider_id, "chksz" | "public-tags") && has_native_id(song))
+        .then(|| song.clone())
+}
+
+fn rank_lyric_candidates(song: &Song, candidates: Vec<Song>) -> Vec<Song> {
+    let mut ranked: Vec<_> = candidates
+        .into_iter()
+        .filter(has_native_id)
+        .filter_map(|candidate| {
+            matching::song_match_score(song, &candidate).map(|score| (candidate, score))
+        })
+        .collect();
+    ranked.sort_by(|left, right| right.1.total_cmp(&left.1));
+    ranked.into_iter().map(|(candidate, _)| candidate).collect()
+}
+
+fn has_synchronized_text(text: &str) -> bool {
+    crate::lyrics::Document::parse(text)
+        .lines
+        .iter()
+        .any(|line| line.time_ms.is_some() && !line.text.trim().is_empty())
+}
+
+async fn fetch_synchronized_lyrics(
+    song: &Song,
+    settings: &AppSettings,
+    chksz: Option<&ChkszProvider>,
+) -> Option<String> {
+    let bundle = match chksz {
+        Some(provider) => chksz_bundle(provider.lyrics(song).await.ok()?),
+        None => lyrics(song).await.ok()?,
+    };
+    let text = compose(&bundle, settings);
+    has_synchronized_text(&text).then_some(text)
+}
+
+async fn best_from_source(
+    source: usize,
+    song: &Song,
+    query: &str,
+    settings: &AppSettings,
+    provider: Option<&ChkszProvider>,
+) -> Option<String> {
+    let (search_source, chksz, native) = if source == 4 {
+        (0, Some(provider?), chksz_lyric_song(song))
+    } else {
+        (
+            source,
+            None,
+            is_reusable_native_song(song, source).then(|| song.clone()),
+        )
+    };
+    if let Some(native) = &native
+        && let Some(text) = fetch_synchronized_lyrics(native, settings, chksz).await
+    {
+        return Some(text);
+    }
+    let mut rows = search(search_source, query).await.ok()?;
+    if let Some(native) = &native {
+        rows.retain(|candidate| candidate.id != native.id);
+    }
+    for candidate in rank_lyric_candidates(song, rows).into_iter().take(3) {
+        if let Some(text) = fetch_synchronized_lyrics(&candidate, settings, chksz).await {
+            return Some(text);
+        }
+    }
+    None
+}
+
 /// Format preference takes priority, then source order. Auxiliary tracks never replace original.
 pub async fn best(
     song: &Song,
     settings: &AppSettings,
     provider: Option<&crate::provider::ChkszProvider>,
 ) -> Result<String> {
-    let query = format!("{} {}", song.title, song.artist);
+    let query = matching::song_search_query(song);
     let jobs = settings
         .lyric_sources
         .order()
@@ -681,55 +785,9 @@ pub async fn best(
         .map(|source| {
             let query = &query;
             async move {
-                let options = if source == 4 {
-                    if let Some(p) = provider {
-                        p.lyrics(song).await.map(|rows| {
-                            let mut b = Bundle::default();
-                            for row in rows {
-                                if row.translated {
-                                    b.translation = row.text
-                                } else if row.word_synchronized {
-                                    b.original = row.text
-                                } else {
-                                    b.line = row.text
-                                }
-                            }
-                            vec![compose(&b, settings)]
-                        })
-                    } else {
-                        Ok(Vec::new())
-                    }
-                } else {
-                    let platform = PLATFORMS[source];
-                    let exact = if song.platform == platform {
-                        Some(song.clone())
-                    } else {
-                        search(source, query).await.ok().and_then(|rows| {
-                            rows.into_iter()
-                                .filter(|s| {
-                                    matching::similarity(&s.title, &song.title) >= 0.85
-                                        && (song.artist.is_empty()
-                                            || matching::similarity(&s.artist, &song.artist) >= 0.6)
-                                        && !s
-                                            .duration_seconds
-                                            .zip(song.duration_seconds)
-                                            .is_some_and(|(a, b)| a.abs_diff(b) > 12)
-                                })
-                                .max_by_key(|s| {
-                                    (matching::similarity(&s.album, &song.album) * 1000.) as u64
-                                })
-                        })
-                    };
-                    match exact {
-                        Some(s) => lyrics(&s).await.map(|b| vec![compose(&b, settings)]),
-                        None => Ok(Vec::new()),
-                    }
-                };
-                options
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|t| (source, t))
-                    .collect::<Vec<_>>()
+                best_from_source(source, song, query, settings, provider)
+                    .await
+                    .map(|text| (source, text))
             }
         });
     let (plugin, public) = tokio::join!(
@@ -742,11 +800,7 @@ pub async fn best(
     let mut best_word = best
         .as_ref()
         .is_some_and(|t| crate::lyrics::Document::parse(t).word_sync);
-    for (source, text) in public
-        .into_iter()
-        .flatten()
-        .filter(|(_, s)| !s.trim().is_empty())
-    {
+    for (source, text) in public.into_iter().flatten() {
         let rank = crate::plugins::source_rank(
             "getLyrics",
             &settings.lyric_sources.order(),
@@ -957,6 +1011,92 @@ pub(crate) async fn get_authenticated(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn public_song() -> Song {
+        Song {
+            provider_id: "public-tags",
+            platform: "netease",
+            source_name: "网易云",
+            id: "12345".into(),
+            title: "晴天".into(),
+            artist: "甲 / 乙".into(),
+            album: String::new(),
+            duration_seconds: Some(200),
+            cover_url: None,
+        }
+    }
+
+    #[test]
+    fn only_native_public_ids_can_bypass_lyrics_search_except_kugou() {
+        let mut song = public_song();
+        assert!(is_reusable_native_song(&song, 0));
+        assert!(!is_reusable_native_song(&song, 1));
+        song.platform = "qq";
+        song.id = "qq-mid".into();
+        assert!(is_reusable_native_song(&song, 1));
+        song.platform = "kugou";
+        song.id = "kugou-hash".into();
+        assert!(!is_reusable_native_song(&song, 2));
+
+        song.platform = "netease";
+        song.id = r#"  {"plugin":"lx.test","id":"12345","platform":"netease"}"#.into();
+        assert!(!is_reusable_native_song(&song, 0));
+        song.provider_id = "lx";
+        assert!(!is_reusable_native_song(&song, 0));
+        assert_eq!(chksz_lyric_song(&song).unwrap().id, "12345");
+        song.id = "12345".into();
+        assert!(!is_reusable_native_song(&song, 0));
+        assert!(chksz_lyric_song(&song).is_none());
+        song.provider_id = "local";
+        song.id.clear();
+        assert!(!is_reusable_native_song(&song, 0));
+        assert!(chksz_lyric_song(&song).is_none());
+        song.provider_id = "public-tags";
+        assert!(!is_reusable_native_song(&song, 0));
+    }
+
+    #[test]
+    fn lyrics_ranking_accepts_title_suffix_and_artist_separators_and_rejects_wrong_duration() {
+        let song = public_song();
+        let variant = Song {
+            id: "variant".into(),
+            title: "晴天 (Live)".into(),
+            artist: "乙、甲".into(),
+            ..song.clone()
+        };
+        let wrong_duration = Song {
+            id: "wrong-duration".into(),
+            duration_seconds: Some(216),
+            ..song.clone()
+        };
+        let wrong_artist = Song {
+            id: "wrong-artist".into(),
+            artist: "丙".into(),
+            ..song.clone()
+        };
+        let rows = rank_lyric_candidates(
+            &song,
+            vec![variant, wrong_duration, wrong_artist, song.clone()],
+        );
+        let ids: Vec<_> = rows.iter().map(|candidate| candidate.id.as_str()).collect();
+        assert_eq!(ids, ["12345", "variant"]);
+        assert_eq!(matching::song_search_query(&song), "晴天 甲 乙");
+        let unknown_artist = Song {
+            artist: " 未知歌手 ".into(),
+            ..song.clone()
+        };
+        assert_eq!(matching::song_search_query(&unknown_artist), "晴天");
+        assert!(matching::song_match_score(&unknown_artist, &song).is_some());
+    }
+
+    #[test]
+    fn untimed_or_empty_lyrics_do_not_stop_the_candidate_search() {
+        assert!(!has_synchronized_text(""));
+        assert!(!has_synchronized_text("lyrics without timing"));
+        assert!(!has_synchronized_text("[00:01.000]"));
+        assert!(has_synchronized_text("[00:01.000]可用歌词"));
+    }
+
     #[test]
     fn auxiliary_tracks_are_optional_and_word_format_is_configurable() {
         let b = Bundle {

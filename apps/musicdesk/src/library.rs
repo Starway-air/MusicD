@@ -100,8 +100,8 @@ fn read_track_impl(path: &Path, full: bool) -> Result<LibraryTrack> {
                 .map(str::to_owned)
                 .unwrap_or_default(),
             lyrics: if full {
-                tag.get_string(ItemKey::UnsyncLyrics)
-                    .or_else(|| tag.get_string(ItemKey::Lyrics))
+                tag.get_string(ItemKey::Lyrics)
+                    .or_else(|| tag.get_string(ItemKey::UnsyncLyrics))
                     .map(str::to_owned)
                     .unwrap_or_default()
             } else {
@@ -153,13 +153,14 @@ pub fn write_selected_fields(
     }
     if fields.contains(&MetadataField::TrackNumber)
         && !metadata.track_number.trim().is_empty()
-        && metadata.track_number.parse::<u32>().is_err()
+        && metadata.track_number.trim().parse::<u32>().is_err()
     {
         bail!("音轨序号应为非负整数，留空可清除");
     }
+    let year_trimmed = metadata.year.trim();
     if fields.contains(&MetadataField::Year)
-        && !metadata.year.is_empty()
-        && (metadata.year.len() != 4 || !metadata.year.bytes().all(|b| b.is_ascii_digit()))
+        && !year_trimmed.is_empty()
+        && (year_trimmed.len() != 4 || !year_trimmed.bytes().all(|b| b.is_ascii_digit()))
     {
         bail!("年份应为四位数字，留空可清除");
     }
@@ -220,8 +221,14 @@ pub fn write_selected_fields(
             MetadataField::Lyrics => {
                 tag.remove_key(ItemKey::UnsyncLyrics);
                 tag.remove_key(ItemKey::Lyrics);
-                if !metadata.lyrics.trim().is_empty() {
-                    tag.insert_text(ItemKey::UnsyncLyrics, metadata.lyrics.clone());
+                let value = crate::lyrics::embedded_lrc(&metadata.lyrics);
+                if !value.trim().is_empty() {
+                    let key = if ItemKey::Lyrics.map_key(tag_type).is_some() {
+                        ItemKey::Lyrics
+                    } else {
+                        ItemKey::UnsyncLyrics
+                    };
+                    tag.insert_text(key, value);
                 }
             }
             MetadataField::Genre => {
@@ -238,17 +245,17 @@ pub fn write_selected_fields(
                         .unwrap_or_default()
                         .to_owned();
                     tag.remove_key(ItemKey::RecordingDate);
-                    if !metadata.year.is_empty() {
+                    if !year_trimmed.is_empty() {
                         tag.insert_text(
                             ItemKey::RecordingDate,
-                            format!("{}{}", metadata.year, suffix),
+                            format!("{}{}", year_trimmed, suffix),
                         );
                     }
                 }
             }
             _ if field.extra_key().is_some() => unreachable!(),
             MetadataField::TrackNumber => {
-                if let Ok(number) = metadata.track_number.parse::<u32>() {
+                if let Ok(number) = metadata.track_number.trim().parse::<u32>() {
                     tag.set_track(number);
                 } else {
                     tag.remove_track();

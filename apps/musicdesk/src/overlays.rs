@@ -7,23 +7,22 @@ use gpui::IntoElement;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Overlay {
     LibraryFolders,
+    WorkbenchFolders,
     MatchPicker,
     CoverViewer,
     Calibration,
-    WorkflowEditor,
-    ActionLibrary,
     MatchReport,
 }
 
 impl Overlay {
+    #[cfg(debug_assertions)]
     pub(crate) fn name(self) -> &'static str {
         match self {
             Overlay::LibraryFolders => "library-folders",
+            Overlay::WorkbenchFolders => "workbench-folders",
             Overlay::MatchPicker => "match-picker",
             Overlay::CoverViewer => "cover-viewer",
             Overlay::Calibration => "calibration",
-            Overlay::WorkflowEditor => "workflow-editor",
-            Overlay::ActionLibrary => "action-library",
             Overlay::MatchReport => "match-report",
         }
     }
@@ -70,6 +69,7 @@ impl OverlayStack {
         self.stack.len() != before
     }
 
+    #[cfg(test)]
     pub(crate) fn pop_top(&mut self) -> Option<Overlay> {
         let top = self.top()?;
         self.pop(top);
@@ -156,13 +156,67 @@ pub(crate) fn top_overlay(presence: &OverlayPresence) -> Option<OverlayKind> {
 impl crate::MusicDesk {
     /// Escape handling in one place: modal stack first, then transient layers.
     pub(crate) fn dismiss_top_layer(&mut self, cx: &mut gpui::Context<Self>) {
+        if self.audition_volume_menu_open {
+            self.audition_volume_menu_open = false;
+            self.audition_volume_dragging = false;
+            cx.notify();
+            return;
+        }
+        if self.page == crate::Page::Search && self.search_source_menu_open {
+            self.search_source_menu_open = false;
+            cx.notify();
+            return;
+        }
+        if self.match_source_menu_open {
+            self.match_source_menu_open = false;
+            cx.notify();
+            return;
+        }
+        if self.page == crate::Page::Settings && self.source_context_menu.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if self.page == crate::Page::Workbench {
+            if self.workbench_ui.action_context_menu.take().is_some()
+                || self.workbench_ui.action_filter_open
+                || self.workbench_ui.action_group_modal.take().is_some()
+                || self.workbench_ui.action_picker.take().is_some()
+            {
+                self.workbench_ui.action_filter_open = false;
+                cx.notify();
+                return;
+            }
+            if self.workbench_chat_open && self.workbench_ai.has_editing_turn() {
+                self.workbench_ai.clear_editing_turn();
+                cx.notify();
+                return;
+            }
+            if self.workbench_dismiss_run(cx) {
+                return;
+            }
+        }
         if let Some(overlay) = self.overlays.top() {
             if !self.overlay_dismiss_blocked(overlay) {
-                self.overlays.pop_top();
+                if overlay == Overlay::MatchPicker {
+                    self.match_source_menu_open = false;
+                }
+                self.close_overlay(overlay, cx);
                 trace_dismissal(self.overlays.top());
                 cx.notify();
             }
             return;
+        }
+        if self.page == crate::Page::Workbench {
+            if self.workbench_pending_action_import.take().is_some()
+                || self.workbench_pending_flow_import.take().is_some()
+            {
+                cx.notify();
+                return;
+            }
+            if self.workbench_page != crate::workbench::home::WorkbenchPage::Home {
+                self.workbench_return_home(cx);
+                return;
+            }
         }
         self.dismiss_transient_layer(cx);
     }
@@ -223,13 +277,12 @@ impl crate::MusicDesk {
 
 impl crate::MusicDesk {
     /// One root-level pass draws the page-independent modals in stack order.
-    /// The workflow editor and action library stay inside the workbench page
-    /// because they read its local step/flow state.
     pub(crate) fn render_overlays(&self, cx: &mut gpui::Context<Self>) -> Vec<gpui::AnyElement> {
         let mut layers = Vec::new();
         for overlay in self.overlays.layers() {
             match overlay {
                 Overlay::LibraryFolders => layers.push(self.render_library_folders_dialog(cx)),
+                Overlay::WorkbenchFolders => layers.push(self.render_workbench_folders_dialog(cx)),
                 Overlay::MatchPicker => {
                     layers.push(self.render_match_picker(cx).into_any_element())
                 }
@@ -240,7 +293,6 @@ impl crate::MusicDesk {
                     layers.push(self.render_calibration_dialog(cx).into_any_element())
                 }
                 Overlay::MatchReport => layers.push(self.render_match_report_dialog(cx)),
-                Overlay::WorkflowEditor | Overlay::ActionLibrary => {}
             }
         }
         layers
@@ -275,14 +327,14 @@ mod tests {
     #[test]
     fn pushing_keeps_one_entry_per_layer_and_orders_by_rank() {
         let mut stack = OverlayStack::default();
-        assert!(stack.push(Overlay::ActionLibrary));
+        assert!(stack.push(Overlay::MatchReport));
         assert!(stack.push(Overlay::LibraryFolders));
-        assert!(!stack.push(Overlay::ActionLibrary));
+        assert!(!stack.push(Overlay::MatchReport));
         assert_eq!(
             stack.kinds(),
-            vec![Overlay::LibraryFolders, Overlay::ActionLibrary]
+            vec![Overlay::LibraryFolders, Overlay::MatchReport]
         );
-        assert_eq!(stack.top(), Some(Overlay::ActionLibrary));
+        assert_eq!(stack.top(), Some(Overlay::MatchReport));
     }
 
     #[test]
@@ -300,9 +352,9 @@ mod tests {
     fn closing_a_layer_below_the_top_keeps_the_top_open() {
         let mut stack = OverlayStack::default();
         stack.push(Overlay::LibraryFolders);
-        stack.push(Overlay::WorkflowEditor);
+        stack.push(Overlay::CoverViewer);
         assert!(stack.pop(Overlay::LibraryFolders));
-        assert_eq!(stack.top(), Some(Overlay::WorkflowEditor));
+        assert_eq!(stack.top(), Some(Overlay::CoverViewer));
         assert!(!stack.pop(Overlay::LibraryFolders));
     }
 }

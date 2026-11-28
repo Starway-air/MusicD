@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    domain::{DownloadDescriptor, Song},
+    domain::{AudioQuality, DownloadDescriptor, Song, lx_quality, quality_rank},
     library::TrackMetadata,
     lyrics,
     settings::AppSettings,
@@ -118,6 +118,13 @@ pub fn metadata(song: &Song) -> Result<TrackMetadata> {
     };
     if result.year.is_empty() {
         result.year = r["date"].as_str().unwrap_or_default().into()
+    };
+    let raw_year = result.year.trim();
+    result.year = if raw_year.len() >= 4 && raw_year.as_bytes()[..4].iter().all(u8::is_ascii_digit)
+    {
+        raw_year[..4].to_string()
+    } else {
+        String::new()
     };
     if result.track_number.is_empty() {
         result.track_number = r["trackNumber"].as_str().unwrap_or_default().into()
@@ -293,8 +300,12 @@ pub(crate) fn decode_lyrics(value: &Value, settings: &AppSettings) -> Option<Str
             return Some(
                 if settings.lyric_translation && settings.lyric_romanization {
                     lyrics::clean_import(t)
-                } else {
+                } else if doc.original_ttml.is_some() {
                     doc.render(lyrics::Output::Ttml)
+                } else if doc.word_sync && settings.lyric_prefer_word {
+                    doc.render(lyrics::Output::Enhanced)
+                } else {
+                    doc.render_lines()
                 },
             );
         }
@@ -368,16 +379,32 @@ pub(crate) fn decode_lyrics(value: &Value, settings: &AppSettings) -> Option<Str
     doc.word_sync = doc.lines.iter().any(|l| !l.words.is_empty());
     Some(doc.render(lyrics::Output::Ttml))
 }
-fn lx_code(platform: &str) -> Option<&'static str> {
-    match platform {
-        "netease" => Some("wy"),
-        "qq" => Some("tx"),
-        "kugou" => Some("kg"),
-        "kuwo" => Some("kw"),
-        _ => None,
-    }
+pub(crate) fn lx_code_for_platform(platform: &str) -> Option<&'static str> {
+    LX_PLATFORMS
+        .iter()
+        .find_map(|(name, code, _, _)| name.eq_ignore_ascii_case(platform).then_some(*code))
 }
-pub async fn search_downloads(keyword: &str, enabled: [bool; 3]) -> Result<Vec<Song>> {
+
+pub(crate) fn song_lx_code(song: &Song) -> Option<String> {
+    if let Ok(data) = payload(song)
+        && let Some(code) = data["sourceCode"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    {
+        return Some(code.to_ascii_lowercase());
+    }
+    lx_code_for_platform(song.platform).map(str::to_owned)
+}
+
+pub async fn search_downloads(keyword: &str, _enabled: [bool; 3]) -> Result<Vec<Song>> {
+    search_downloads_for_platform(keyword, None).await
+}
+
+pub(crate) async fn search_downloads_for_platform(
+    keyword: &str,
+    only_platform: Option<&str>,
+) -> Result<Vec<Song>> {
     let mut plugins = catalog()
         .plugins
         .into_iter()
@@ -385,121 +412,655 @@ pub async fn search_downloads(keyword: &str, enabled: [bool; 3]) -> Result<Vec<S
         .collect::<Vec<_>>();
     for p in &mut plugins {
         if (!p.sources.is_object() || p.last_error.is_some())
-            && let Ok(value) = invoke(p.clone(), "inspect", json!({})).await
+            && let Ok(value) = invoke(p.clone(), "inspect", json!({"config":null})).await
             && value["sources"].is_object()
         {
             p.sources = value["sources"].clone();
             p.last_error = None;
             let refreshed = p.clone();
             let _ = change(|c| {
-                if let Some(p) = c.plugins.iter_mut().find(|p| p.id == refreshed.id) {
+                if let Some(p) = c
+                    .plugins
+                    .iter_mut()
+                    .find(|p| p.id == refreshed.id && p.script == refreshed.script)
+                {
                     p.sources = refreshed.sources;
                     p.last_error = None
                 }
             });
         }
     }
-    let jobs = [0, 1, 2, 5]
-        .into_iter()
-        .filter(|source| *source >= 3 || enabled[*source])
-        .filter_map(|source| {
-            let platform = crate::tag_sources::PLATFORMS[source];
-            let code = lx_code(platform)?;
-            let available = plugins
+    if let Some(selected) = only_platform {
+        let standard_match = lx_code_for_platform(selected).is_some()
+            || LX_PLATFORMS
                 .iter()
-                .filter(|p| {
-                    p.sources[code]["actions"]
-                        .as_array()
-                        .is_some_and(|a| a.iter().any(|a| a == "musicUrl"))
-                })
-                .cloned()
-                .collect::<Vec<_>>();
-            if available.is_empty() {
-                None
-            } else {
-                Some(async move {
-                    (
-                        platform,
-                        available,
-                        crate::tag_sources::search(source, keyword).await,
-                    )
-                })
-            }
+                .any(|(_, code, _, _)| code.eq_ignore_ascii_case(selected));
+        let custom_match = plugins.iter().any(|plugin| {
+            plugin.declared_sub_sources().iter().any(|sub| {
+                selected.eq_ignore_ascii_case(&sub.platform)
+                    || selected.eq_ignore_ascii_case(&sub.code)
+            })
         });
+        if !standard_match && !custom_match {
+            bail!("不支持的音乐平台");
+        }
+    }
     let mut out = Vec::new();
-    for (platform, plugins, result) in futures_util::future::join_all(jobs).await {
-        if let Ok(songs) = result {
-            for p in plugins {
-                for song in &songs {
-                    let mut s = song.clone();
-                    s.provider_id = "lx";
-                    s.id = json!({"plugin":p.id,"id":song.id,"platform":platform}).to_string();
-                    out.push(s)
+    let mut failures = Vec::new();
+    let mut jobs = Vec::new();
+    let mut ran_catalog = false;
+    for (platform, code, catalog_index, label) in LX_PLATFORMS {
+        if only_platform.is_some_and(|selected| {
+            !selected.eq_ignore_ascii_case(platform) && !selected.eq_ignore_ascii_case(code)
+        }) {
+            continue;
+        }
+        let mut catalog_plugins = Vec::new();
+        for plugin in &plugins {
+            if !plugin.sub_source_enabled(code) {
+                continue;
+            }
+            let Some((raw_key, _)) = plugin.music_source_entry(code) else {
+                continue;
+            };
+            if has_lx_action(plugin, raw_key, "search")
+                && !plugin
+                    .disabled_capabilities
+                    .iter()
+                    .any(|capability| capability == "search")
+            {
+                jobs.push(search_lx(plugin.clone(), platform, raw_key, label, keyword));
+            } else {
+                catalog_plugins.push(plugin);
+            }
+        }
+        if !catalog_plugins.is_empty() {
+            ran_catalog = true;
+            let results = if let Some(index) = catalog_index {
+                crate::tag_sources::search(index, keyword).await
+            } else {
+                search_migu(keyword).await
+            };
+            match results {
+                Ok(songs) => {
+                    for plugin in catalog_plugins {
+                        for song in &songs {
+                            let mut song = song.clone();
+                            song.provider_id = "lx";
+                            song.id = json!({
+                                "plugin": plugin.id,
+                                "id": song.id,
+                                "platform": platform,
+                                "sourceCode": code,
+                            })
+                            .to_string();
+                            out.push(song);
+                        }
+                    }
                 }
+                Err(error) => failures.push(format!("{label}：{}", super::diagnostic(&error))),
             }
         }
     }
+    for plugin in &plugins {
+        for sub in plugin.declared_sub_sources() {
+            if matches!(sub.code.as_str(), "wy" | "tx" | "kg" | "kw" | "mg") {
+                continue;
+            }
+            if only_platform.is_some_and(|sel| {
+                !sel.eq_ignore_ascii_case(&sub.platform) && !sel.eq_ignore_ascii_case(&sub.code)
+            }) {
+                continue;
+            }
+            if sub.enabled
+                && sub.supports_search
+                && let Some((raw_key, _)) = plugin.music_source_entry(&sub.code)
+            {
+                jobs.push(search_lx(
+                    plugin.clone(),
+                    "custom",
+                    raw_key,
+                    "插件音源",
+                    keyword,
+                ));
+            }
+        }
+    }
+    if !plugins.is_empty()
+        && jobs.is_empty()
+        && !ran_catalog
+        && out.is_empty()
+        && failures.is_empty()
+        && only_platform.is_none()
+        && !plugins.iter().any(Plugin::has_active_music_source)
+    {
+        bail!("已启用的音源插件未开启任何子音源，请在「设置 → 音乐来源」中开启");
+    }
+    for result in futures_util::future::join_all(jobs).await {
+        match result {
+            Ok(songs) => out.extend(songs),
+            Err(message) => failures.push(message),
+        }
+    }
+    out.retain(|song| !song.id.trim().is_empty() && !song.title.trim().is_empty());
+    if out.is_empty() && !failures.is_empty() {
+        bail!("{}", failures.join("；"));
+    }
     Ok(out)
 }
-pub fn quality_supported(song: &Song, quality: &str) -> bool {
+
+const LX_PLATFORMS: [(&str, &str, Option<usize>, &str); 5] = [
+    ("netease", "wy", Some(0), "网易云音乐"),
+    ("qq", "tx", Some(1), "QQ 音乐"),
+    ("kugou", "kg", Some(2), "酷狗音乐"),
+    ("kuwo", "kw", Some(5), "酷我音乐"),
+    ("migu", "mg", None, "咪咕音乐"),
+];
+
+fn has_lx_action(plugin: &Plugin, code: &str, action: &str) -> bool {
+    plugin
+        .source_entry(code)
+        .is_some_and(|(_, source)| source_obj_has_action(source, action))
+}
+
+pub(super) async fn search_lx(
+    plugin: Plugin,
+    platform: &'static str,
+    code: &str,
+    source_name: &'static str,
+    keyword: &str,
+) -> std::result::Result<Vec<Song>, String> {
+    let entry = plugin.music_source_entry(code);
+    let raw_key = entry.map_or(code, |(key, _)| key);
+    let code = code.trim().to_ascii_lowercase();
+    let custom_label =
+        (platform == "custom").then(|| sub_source_label(&code, entry.map(|(_, source)| source)));
+    let name = plugin.display_name().to_owned();
+    let id = plugin.id.clone();
+    let display_label = custom_label.as_deref().unwrap_or(source_name);
+    let argument = json!({"source": raw_key, "action": "search", "info": {"keyword": keyword, "query": keyword, "page": 1, "limit": 30}, "config": null});
+    let rows = invoke(plugin, "search", argument)
+        .await
+        .map_err(|error| format!("{name} · {display_label}：{error}"))?;
+    let Some(rows) = rows
+        .as_array()
+        .or_else(|| rows["list"].as_array())
+        .or_else(|| rows["songs"].as_array())
+        .or_else(|| rows["data"].as_array())
+    else {
+        return Err(format!("{name} · {display_label}：插件未返回歌曲列表"));
+    };
+    Ok(rows
+        .iter()
+        .take(100)
+        .filter_map(|row| {
+            map_lx_result(
+                row,
+                &id,
+                platform,
+                &code,
+                source_name,
+                custom_label.as_deref(),
+            )
+        })
+        .collect())
+}
+
+fn text_field(value: &Value, keys: &[&str]) -> Option<String> {
+    keys.iter().find_map(|key| match &value[*key] {
+        Value::String(text) if !text.trim().is_empty() => Some(text.clone()),
+        Value::Number(number) => Some(number.to_string()),
+        _ => None,
+    })
+}
+
+fn map_lx_result(
+    row: &Value,
+    plugin: &str,
+    platform: &'static str,
+    code: &str,
+    label: &'static str,
+    custom_label: Option<&str>,
+) -> Option<Song> {
+    let id = text_field(
+        row,
+        &["id", "songmid", "songMid", "songId", "hash", "copyrightId"],
+    )?;
+    let mut payload = json!({
+        "plugin": plugin,
+        "id": id,
+        "platform": platform,
+        "sourceCode": code,
+        "musicInfo": row,
+    });
+    if let Some(custom_label) = custom_label.map(str::trim).filter(|s| !s.is_empty()) {
+        payload["sourceLabel"] = json!(custom_label);
+    }
+    Some(Song {
+        provider_id: "lx",
+        platform,
+        source_name: label,
+        id: payload.to_string(),
+        title: text_field(row, &["title", "name", "songName"])?,
+        artist: text_field(row, &["artist", "singer", "artistName"]).unwrap_or_default(),
+        album: text_field(row, &["album", "albumName"]).unwrap_or_default(),
+        duration_seconds: row["durationSeconds"]
+            .as_u64()
+            .or_else(|| row["duration"].as_u64())
+            .or_else(|| {
+                row["interval"].as_str().and_then(|text| {
+                    let (minutes, seconds) = text.split_once(':')?;
+                    Some(
+                        minutes
+                            .parse::<u64>()
+                            .ok()?
+                            .saturating_mul(60)
+                            .saturating_add(seconds.parse().ok()?),
+                    )
+                })
+            }),
+        cover_url: text_field(row, &["coverUrl", "cover_url", "cover", "img", "albumPic"]),
+    })
+}
+
+async fn search_migu(keyword: &str) -> Result<Vec<Song>> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(8))
+        .build()?;
+    let json: Value = client
+        .get("https://m.music.migu.cn/migu/remoting/scr_search_tag")
+        .header("Referer", "https://m.music.migu.cn/")
+        .query(&[
+            ("keyword", keyword),
+            ("type", "2"),
+            ("pgc", "1"),
+            ("rows", "30"),
+        ])
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let rows = json["musics"]
+        .as_array()
+        .context("咪咕目录没有返回歌曲列表")?;
+    Ok(rows
+        .iter()
+        .take(30)
+        .filter_map(|row| {
+            let mut song = map_lx_result(row, "", "migu", "mg", "咪咕音乐", None)?;
+            song.id = text_field(row, &["copyrightId", "id", "songId"])?;
+            Some(song)
+        })
+        .collect())
+}
+
+pub fn supported_qualities(song: &Song) -> Vec<AudioQuality> {
     if song.provider_id != "lx" {
-        return true;
+        return crate::domain::qualities_for(song.platform).to_vec();
     }
     let Ok(data) = payload(song) else {
-        return false;
+        return Vec::new();
     };
-    let Some(code) = lx_code(song.platform) else {
-        return false;
+    let Some(code) = song_lx_code(song) else {
+        return Vec::new();
     };
     super::store()
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(|error| error.into_inner())
         .plugins
         .iter()
-        .find(|p| p.id == data["plugin"] && p.supports("musicUrl"))
-        .is_some_and(|p| {
-            p.sources[code]["qualitys"]
-                .as_array()
-                .is_some_and(|a| a.iter().any(|q| q == quality))
+        .find(|plugin| plugin.id == data["plugin"] && plugin.sub_source_enabled(&code))
+        .and_then(|plugin| {
+            plugin
+                .music_source_entry(&code)
+                .map(|(_, source)| declared_qualities(source))
         })
+        .unwrap_or_default()
 }
-pub async fn resolve(song: &Song, quality: &str) -> Result<DownloadDescriptor> {
-    let p = plugin(song)?;
-    if !p.supports("musicUrl") || !quality_supported(song, quality) {
-        bail!("此来源未启用或不支持所选音质")
-    };
-    let d = payload(song)?;
-    let id = d["id"].as_str().context("歌曲 id")?;
-    let info = json!({"name":song.title,"singer":song.artist,"albumName":song.album,"songmid":id,"songId":id,"hash":id,"interval":song.duration_text(),"source":lx_code(song.platform),"types":[],"_types":{},"meta":{"songId":id,"hash":id},"duration":song.duration_seconds.unwrap_or(0)});
-    let response = invoke(
-        p,
-        "musicUrl",
-        json!({"source":lx_code(song.platform),"info":{"type":quality,"musicInfo":info}}),
+
+fn declared_qualities(source: &Value) -> Vec<AudioQuality> {
+    source_obj_qualities(source)
+        .iter()
+        .map(|id| lx_quality(id))
+        .collect()
+}
+
+fn parse_content_range_total(header: &str) -> Option<u64> {
+    let (_, total) = header.trim().rsplit_once('/')?;
+    if total == "*" {
+        return None;
+    }
+    total.trim().parse::<u64>().ok().filter(|&n| n > 0)
+}
+
+fn is_non_audio_content_type(content_type: &str) -> bool {
+    let mime = content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    matches!(
+        mime.as_str(),
+        "text/html"
+            | "application/xhtml+xml"
+            | "application/json"
+            | "text/json"
+            | "application/xml"
+            | "text/xml"
+            | "text/plain"
+            | "application/javascript"
+            | "text/javascript"
     )
-    .await?;
+}
+
+fn looks_like_error_payload(bytes: &[u8]) -> bool {
+    let trimmed = bytes
+        .iter()
+        .copied()
+        .skip_while(|b| b.is_ascii_whitespace())
+        .take(32)
+        .collect::<Vec<_>>();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let lower: Vec<u8> = trimmed.iter().map(|b| b.to_ascii_lowercase()).collect();
+    lower.starts_with(b"<!doctype")
+        || lower.starts_with(b"<html")
+        || lower.starts_with(b"<?xml")
+        || lower.starts_with(b"<head")
+        || lower.starts_with(b"<body")
+        || lower.starts_with(b"{\"")
+        || lower.starts_with(b"{\"code")
+        || lower.starts_with(b"{\"msg")
+        || lower.starts_with(b"{\"err")
+        || lower.starts_with(b"{\"status")
+}
+
+/// Lightweight real-availability check for plugin-returned audio URLs.
+/// Rejects HTTP 4xx/5xx and fake HTML/JSON/XML error responses up front, and
+/// extracts total file size from `Content-Range` or `Content-Length` when present.
+pub async fn probe_audio_url(url: &str) -> Result<Option<u64>> {
+    static PROBE_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    let client = if let Some(c) = PROBE_CLIENT.get() {
+        c.clone()
+    } else {
+        let built = reqwest::Client::builder()
+            .user_agent(concat!("MusicDesk/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(std::time::Duration::from_secs(5))
+            .timeout(std::time::Duration::from_secs(6))
+            .build()?;
+        PROBE_CLIENT.get_or_init(|| built).clone()
+    };
+    let parsed = reqwest::Url::parse(url).context("音频链接无效")?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(crate::provider::QualityUnavailable("音频链接协议无效".into()).into());
+    }
+    let mut used_head = false;
+    let mut response = client
+        .get(parsed.clone())
+        .header(reqwest::header::RANGE, "bytes=0-15")
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)?;
+    if matches!(
+        response.status(),
+        reqwest::StatusCode::METHOD_NOT_ALLOWED | reqwest::StatusCode::NOT_IMPLEMENTED
+    ) {
+        used_head = true;
+        response = client
+            .head(parsed)
+            .send()
+            .await
+            .map_err(reqwest::Error::without_url)?;
+    }
+    let status = response.status();
+    if !status.is_success() {
+        return Err(crate::provider::QualityUnavailable(format!(
+            "音频链接不可用（HTTP {}）",
+            status.as_u16()
+        ))
+        .into());
+    }
+    if let Some(ct) = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        && is_non_audio_content_type(ct)
+    {
+        return Err(
+            crate::provider::QualityUnavailable("音频链接返回了错误页面而非音频流".into()).into(),
+        );
+    }
+    let range_total = response
+        .headers()
+        .get(reqwest::header::CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(parse_content_range_total);
+    let content_length = response.content_length().filter(|&n| n > 0);
+    let size_bytes = range_total.or_else(|| {
+        if status == reqwest::StatusCode::OK {
+            content_length
+        } else {
+            None
+        }
+    });
+    if !used_head {
+        use futures_util::StreamExt;
+        let mut stream = response.bytes_stream();
+        let mut sample = Vec::with_capacity(64);
+        while sample.len() < 32 {
+            match stream.next().await {
+                Some(Ok(chunk)) => {
+                    let take = (64 - sample.len()).min(chunk.len());
+                    sample.extend_from_slice(&chunk[..take]);
+                    if sample.len() >= 16 {
+                        break;
+                    }
+                }
+                Some(Err(err)) => return Err(err.without_url().into()),
+                None => break,
+            }
+        }
+        if looks_like_error_payload(&sample) {
+            return Err(crate::provider::QualityUnavailable(
+                "音频链接返回了无效或错误响应内容".into(),
+            )
+            .into());
+        }
+    }
+    Ok(size_bytes)
+}
+
+pub(crate) async fn resolve_with_metadata(
+    song: &Song,
+    quality: &str,
+) -> Result<(DownloadDescriptor, Value)> {
+    resolve_plugin(plugin(song)?, song, quality).await
+}
+
+pub(super) async fn resolve_plugin(
+    plugin: Plugin,
+    song: &Song,
+    quality: &str,
+) -> Result<(DownloadDescriptor, Value)> {
+    let plugin_id = plugin.id.clone();
+    let code = song_lx_code(song).context("此平台不受 LX 来源支持")?;
+    let Some((raw_key, _)) = plugin.music_source_entry(&code).filter(|(_, source)| {
+        plugin.sub_source_enabled(&code)
+            && source_obj_qualities(source)
+                .iter()
+                .any(|item| item == quality)
+    }) else {
+        return Err(crate::provider::QualityUnavailable(
+            "此来源或子音源未启用，或不支持所选音质".into(),
+        )
+        .into());
+    };
+    let raw_key = raw_key.to_owned();
+    let data = payload(song)?;
+    let id = data["id"].as_str().context("歌曲 id")?;
+    let mut info = json!({"name":song.title,"singer":song.artist,"albumName":song.album,"songmid":id,"songId":id,"hash":id,"copyrightId":id,"interval":song.duration_text(),"source":raw_key,"types":[],"_types":{},"meta":{"songId":id,"hash":id},"duration":song.duration_seconds.unwrap_or(0)});
+    if let (Some(defaults), Some(fields)) = (info.as_object_mut(), data["musicInfo"].as_object()) {
+        defaults.extend(fields.clone());
+    }
+    let response = match invoke(
+        plugin,
+        "musicUrl",
+        json!({"source":raw_key,"info":{"type":quality,"musicInfo":info},"config":null}),
+    )
+    .await
+    {
+        Ok(value) => value,
+        Err(err) => {
+            super::record_sub_source_failure(&plugin_id, &code, &super::diagnostic(&err));
+            return Err(err);
+        }
+    };
+    let (mut descriptor, reply) = match descriptor_from_reply(song, quality, response) {
+        Ok(pair) => pair,
+        Err(err) => {
+            super::record_sub_source_failure(&plugin_id, &code, &err.to_string());
+            return Err(err);
+        }
+    };
+    match probe_audio_url(&descriptor.url).await {
+        Ok(probed_size) => {
+            if descriptor.size_bytes.is_none() {
+                descriptor.size_bytes = probed_size;
+            }
+            super::record_sub_source_success(&plugin_id, &code);
+            Ok((descriptor, reply))
+        }
+        Err(err) => {
+            super::record_sub_source_failure(&plugin_id, &code, &err.to_string());
+            Err(err)
+        }
+    }
+}
+
+fn descriptor_from_reply(
+    song: &Song,
+    quality: &str,
+    response: Value,
+) -> Result<(DownloadDescriptor, Value)> {
     let url = response
         .as_str()
         .or_else(|| response["url"].as_str())
         .context("插件没有返回下载地址")?;
     let parsed = reqwest::Url::parse(url)?;
     if !matches!(parsed.scheme(), "http" | "https") {
-        bail!("插件返回了无效下载协议")
-    };
-    let format = match quality {
-        "flac" | "flac24bit" => "flac",
-        _ => "mp3",
-    };
-    Ok(DownloadDescriptor {
-        url: url.into(),
-        format: format.into(),
-        song: song.clone(),
-        embedded_lyrics: None,
-        size_bytes: None,
-    })
+        bail!("插件返回了无效下载协议");
+    }
+    let audio_formats = [
+        "mp3", "flac", "m4a", "mp4", "aac", "ogg", "opus", "wav", "alac", "aiff", "wma",
+    ];
+    let format = text_field(&response, &["format", "type"])
+        .or_else(|| {
+            parsed
+                .path()
+                .rsplit_once('.')
+                .map(|(_, extension)| extension.to_owned())
+        })
+        .map(|format| format.trim_start_matches('.').to_ascii_lowercase())
+        .filter(|format| audio_formats.contains(&format.as_str()))
+        .unwrap_or_else(|| {
+            if quality_rank(quality).is_some_and(|rank| rank >= 3) {
+                "flac".into()
+            } else {
+                "mp3".into()
+            }
+        });
+    let size_bytes = ["size", "fileSize", "size_bytes"]
+        .into_iter()
+        .find_map(|key| {
+            response[key]
+                .as_u64()
+                .or_else(|| response[key].as_str()?.parse().ok())
+                .filter(|bytes| *bytes > 0)
+        });
+    let embedded_lyrics = text_field(&response, &["lyrics", "lrc", "yrc"]);
+    Ok((
+        DownloadDescriptor {
+            url: url.into(),
+            format,
+            song: song.clone(),
+            embedded_lyrics,
+            size_bytes,
+        },
+        response,
+    ))
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn lx_declarations_preserve_platform_order_and_unknown_quality_ids() {
+        let qualities =
+            declared_qualities(&json!({"qualitys":["24bit", "192k", "future-tier", "24bit"]}));
+        assert_eq!(
+            qualities
+                .iter()
+                .map(|option| option.id.as_ref())
+                .collect::<Vec<_>>(),
+            ["24bit", "192k", "future-tier"]
+        );
+        assert_eq!(qualities[2].label, "future-tier");
+        assert_eq!(lx_code_for_platform("migu"), Some("mg"));
+    }
+
+    #[tokio::test]
+    async fn resolve_plugin_rejects_disabled_lx_sub_source_before_invocation() {
+        let mut plugin = super::super::engine::tests::fixture("invalid script", Kind::Lx);
+        plugin.capabilities = vec!["musicUrl".into()];
+        plugin.sources = json!({"KG": {"actions": ["musicUrl"], "qualitys": ["320k"]}});
+        plugin.disabled_sub_sources = vec!["kg".into()];
+        let song = map_lx_result(
+            &json!({"id": "1", "title": "Test"}),
+            &plugin.id,
+            "kugou",
+            "KG",
+            "酷狗音乐",
+            None,
+        )
+        .unwrap();
+        let error = resolve_plugin(plugin, &song, "320k").await.err().unwrap();
+        assert!(error.is::<crate::provider::QualityUnavailable>());
+    }
+
+    #[test]
+    fn custom_lx_song_keeps_source_code_label_and_qualities() {
+        let mut plugin = super::super::engine::tests::fixture("", Kind::Lx);
+        plugin.id = "custom-lx-bridge-test".into();
+        plugin.name = "测试插件".into();
+        plugin.capabilities = vec!["musicUrl".into()];
+        plugin.sources = json!({
+            "CUSTOM_HI": {"name": "自定义无损", "actions": ["search", "musicUrl"], "qualities": ["flac"]}
+        });
+        let song = map_lx_result(
+            &json!({"id": 1, "title": "Test"}),
+            &plugin.id,
+            "custom",
+            " CUSTOM_HI ",
+            "插件音源",
+            Some(" 自定义无损 "),
+        )
+        .unwrap();
+        seed_test_plugin(plugin);
+        assert_eq!(song_lx_code(&song).as_deref(), Some("custom_hi"));
+        assert_eq!(source_label(&song), "测试插件 · 自定义无损");
+        assert_eq!(
+            song_download_source_key(&song),
+            "custom-lx-bridge-test:custom_hi"
+        );
+        assert!(song_music_enabled(&song));
+        assert_eq!(supported_qualities(&song)[0].id, "flac");
+        let mut legacy = song;
+        legacy.platform = "netease";
+        legacy.id = json!({"sourceCode": " "}).to_string();
+        assert_eq!(song_lx_code(&legacy).as_deref(), Some("wy"));
+    }
     #[test]
     fn cross_provider_lyrics_do_not_reuse_foreign_ids() {
         let p = super::super::engine::tests::fixture("", Kind::Lyrico);
@@ -526,6 +1087,88 @@ mod tests {
         assert_eq!(d.lines[0].words.len(), 2);
         assert_eq!(d.lines[0].voice, "v2");
         assert_eq!(d.lines[0].translation, "你好")
+    }
+
+    #[tokio::test]
+    async fn probe_audio_url_accepts_audio_and_rejects_html_json_404() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for _ in 0..4 {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 1024];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                let resp: Vec<u8> = match path {
+                    "/ok.mp3" => {
+                        let mut r = b"HTTP/1.1 206 Partial Content\r\nContent-Type: audio/mpeg\r\nContent-Range: bytes 0-15/5242880\r\nContent-Length: 16\r\nConnection: close\r\n\r\n".to_vec();
+                        r.extend_from_slice(b"ID3\x03\x00\x00\x00\x00\x00\x00\xff\xfb\x90\x00\x00\x00");
+                        r
+                    }
+                    "/dead.mp3" => {
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot found".to_vec()
+                    }
+                    "/html.mp3" => {
+                        b"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 25\r\nConnection: close\r\n\r\n<!DOCTYPE html><html>err".to_vec()
+                    }
+                    _ => {
+                        b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 26\r\nConnection: close\r\n\r\n{\"code\":403,\"msg\":\"vip\"}  ".to_vec()
+                    }
+                };
+                let _ = socket.write_all(&resp).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+        let base = format!("http://{addr}");
+        let ok = probe_audio_url(&format!("{base}/ok.mp3")).await.unwrap();
+        assert_eq!(ok, Some(5_242_880));
+
+        let dead = probe_audio_url(&format!("{base}/dead.mp3")).await;
+        assert!(dead.is_err());
+        assert!(
+            dead.unwrap_err()
+                .downcast_ref::<crate::provider::QualityUnavailable>()
+                .is_some()
+        );
+
+        let html = probe_audio_url(&format!("{base}/html.mp3")).await;
+        assert!(html.is_err());
+        assert!(
+            html.unwrap_err()
+                .downcast_ref::<crate::provider::QualityUnavailable>()
+                .is_some()
+        );
+
+        let fake_json = probe_audio_url(&format!("{base}/json.mp3")).await;
+        assert!(fake_json.is_err());
+        assert!(
+            fake_json
+                .unwrap_err()
+                .downcast_ref::<crate::provider::QualityUnavailable>()
+                .is_some()
+        );
+
+        server.abort();
+    }
+
+    #[test]
+    fn generic_package_names_fallback_to_display_name() {
+        let mut p = super::super::engine::tests::fixture("", Kind::Lx);
+        p.name = "长青音源".into();
+        p.package_name = "latest.js".into();
+        assert_eq!(p.group_name(), "长青音源");
+        p.custom_name = Some("我的长青".into());
+        assert_eq!(p.group_name(), "我的长青");
+        p.package_name = "自定义包名".into();
+        assert_eq!(p.group_name(), "自定义包名");
     }
 }
 

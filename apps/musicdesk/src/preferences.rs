@@ -11,6 +11,7 @@ pub enum SettingsPage {
     Appearance,
     Sources,
     Downloads,
+    AiModels,
     Tags,
     About,
     LyricSources,
@@ -23,15 +24,24 @@ pub enum SettingsPage {
 }
 
 impl SettingsPage {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::General,
         Self::Appearance,
         Self::Sources,
         Self::Downloads,
         Self::Tags,
         Self::Plugins,
+        Self::AiModels,
         Self::About,
     ];
+
+    pub fn visible_pages() -> Vec<Self> {
+        let has_search = crate::plugins::has_music_search_plugin();
+        Self::ALL
+            .into_iter()
+            .filter(|page| has_search || !matches!(page, Self::Sources | Self::Downloads))
+            .collect()
+    }
 
     pub fn parent(self) -> Self {
         match self {
@@ -47,6 +57,7 @@ impl SettingsPage {
             Self::Appearance => "外观",
             Self::Sources => "音乐来源",
             Self::Downloads => "下载",
+            Self::AiModels => "AI 模型",
             Self::Tags => "标签与歌词",
             Self::About => "关于",
             Self::LyricSources => "歌词来源",
@@ -65,6 +76,7 @@ impl SettingsPage {
             Self::Appearance => "palette",
             Self::Sources => "plug",
             Self::Downloads => "download",
+            Self::AiModels => "sparkles",
             Self::Tags => "tags",
             Self::About => "info",
             Self::LyricSources | Self::TagSources | Self::CoverSources | Self::DownloadSources => {
@@ -79,6 +91,7 @@ impl MusicDesk {
     pub(crate) fn navigate_settings(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
         if self.settings_page != page {
             self.settings_status.clear();
+            self.source_context_menu = None;
             self.settings_page = page;
             cx.notify();
         }
@@ -88,11 +101,11 @@ impl MusicDesk {
         if self.page != Page::Settings {
             self.page_before_settings = self.page;
         }
-        self.page = Page::Settings;
-        cx.notify();
+        self.switch_page(Page::Settings, cx);
     }
 
     pub fn close_settings(&mut self, cx: &mut Context<Self>) {
+        self.source_context_menu = None;
         self.page = self.page_before_settings;
         cx.notify();
     }
@@ -101,6 +114,10 @@ impl MusicDesk {
         self.download_manager.configure(
             self.settings.download_concurrency,
             self.settings.download_connections,
+        );
+        self.download_manager.set_naming(
+            self.settings.download_filename_template.clone(),
+            self.settings.download_folder_mode,
         );
         self.settings_status = match settings::save_settings(&self.settings) {
             Ok(()) => "设置已保存".into(),
@@ -118,6 +135,7 @@ impl MusicDesk {
     }
 
     pub fn sync_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        ui::set_animations_enabled(self.settings.animations_enabled);
         self.dark_mode = self.settings.appearance.is_dark(matches!(
             window.appearance(),
             WindowAppearance::Dark | WindowAppearance::VibrantDark
@@ -151,39 +169,11 @@ impl MusicDesk {
         on: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) + Clone + 'static,
         cx: &mut Context<Self>,
     ) -> Div {
-        div()
-            .flex_none()
-            .h(px(28.))
-            .p(px(2.))
-            .flex()
-            .gap(px(2.))
-            .rounded(px(9.))
-            .bg(theme_rgba(0x0000000b, 0x00000030))
-            .children(labels.iter().enumerate().map(|(index, label)| {
-                let on = on.clone();
-                div()
-                    .id((id, index))
-                    .h_full()
-                    .px(px(12.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(7.))
-                    .cursor_pointer()
-                    .text_size(px(13.))
-                    .line_height(px(18.))
-                    .when(index == selected, |d| {
-                        d.bg(theme_color(0xffffff, 0x636366))
-                            .shadow_sm()
-                            .text_color(theme_color(0x25272b, 0xffffff))
-                    })
-                    .when(index != selected, |d| {
-                        d.text_color(theme_color(0x85878c, 0x9c9fa0))
-                            .hover(|style| style.text_color(theme_color(0x25272b, 0xffffff)))
-                    })
-                    .child(*label)
-                    .on_click(cx.listener(move |this, _, window, cx| on(this, index, window, cx)))
-            }))
+        ui::control_track().children(labels.iter().enumerate().map(|(index, label)| {
+            let on = on.clone();
+            ui::track_segment((id, index), *label, index == selected)
+                .on_click(cx.listener(move |this, _, window, cx| on(this, index, window, cx)))
+        }))
     }
 
     pub fn render_preferences(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -201,6 +191,7 @@ impl MusicDesk {
             SettingsPage::Appearance => self.appearance_preferences(cx),
             SettingsPage::Sources => self.source_preferences(cx),
             SettingsPage::Downloads => self.download_preferences(cx),
+            SettingsPage::AiModels => self.ai_model_preferences(cx),
             SettingsPage::Tags => self.tag_preferences(cx),
             SettingsPage::About => self.about_preferences(cx),
             SettingsPage::LyricSources => self.lyric_source_preferences(cx),
@@ -213,78 +204,81 @@ impl MusicDesk {
         };
         div()
             .id("settings-content")
-            .flex_1()
-            .min_h_0()
             .w_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .px(px(32.))
+            .pt(px(20.))
+            .pb(px(80.))
             .child(
                 div()
                     .w_full()
+                    .max_w(px(640.))
+                    .flex_none()
                     .flex()
                     .flex_col()
-                    .items_center()
-                    .flex_none()
-                    .px(px(32.))
-                    .pt(px(20.))
-                    .pb(px(64.))
-                    .child(
+                    .gap(px(28.))
+                    .when(!self.settings.sidebar_open, |d| {
+                        d.child(ui::control_track().flex_wrap().max_w_full().children(
+                            SettingsPage::visible_pages().into_iter().map(|tab| {
+                                ui::track_segment(
+                                    match tab {
+                                        SettingsPage::General => "tab-general",
+                                        SettingsPage::Appearance => "tab-appearance",
+                                        SettingsPage::Sources => "tab-sources",
+                                        SettingsPage::Plugins => "tab-plugins",
+                                        SettingsPage::Downloads => "tab-downloads",
+                                        SettingsPage::Tags => "tab-tags",
+                                        SettingsPage::AiModels => "tab-ai-models",
+                                        SettingsPage::About => "tab-about",
+                                        _ => "tab-nested",
+                                    },
+                                    tab.title(),
+                                    tab == page.parent(),
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.navigate_settings(tab, cx);
+                                    },
+                                ))
+                            }),
+                        ))
+                    })
+                    .when(page.parent() != page, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    ui::icon_button(
+                                        "settings-subpage-back",
+                                        "arrow-left",
+                                        "返回上一级",
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.navigate_settings(page.parent(), cx);
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(theme_color(0x85878c, 0x929599))
+                                        .child(page.parent().title()),
+                                ),
+                        )
+                    })
+                    .child(ui::fade_panel(
+                        "settings-subpage-transition",
+                        self.anim.settings_seq,
                         div()
                             .w_full()
-                            .max_w(px(640.))
                             .flex()
                             .flex_col()
                             .gap(px(28.))
-                            .when(!self.settings.sidebar_open, |d| {
-                                d.child(div().flex().flex_wrap().gap(px(4.)).children(
-                                    SettingsPage::ALL.into_iter().map(|tab| {
-                                        ui::button(
-                                            match tab {
-                                                SettingsPage::General => "tab-general",
-                                                SettingsPage::Appearance => "tab-appearance",
-                                                SettingsPage::Sources => "tab-sources",
-                                                SettingsPage::Downloads => "tab-downloads",
-                                                SettingsPage::Tags => "tab-tags",
-                                                SettingsPage::About => "tab-about",
-                                                _ => "tab-nested",
-                                            },
-                                            tab.title(),
-                                        )
-                                        .when(tab == page.parent(), |d| {
-                                            d.bg(theme_color(0xeaf1fd, 0x35445d))
-                                        })
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.navigate_settings(tab, cx);
-                                            }),
-                                        )
-                                    }),
-                                ))
-                            })
-                            .when(page.parent() != page, |d| {
-                                d.child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(
-                                            ui::icon_button(
-                                                "settings-subpage-back",
-                                                "arrow-left",
-                                                "返回上一级",
-                                            )
-                                            .on_click(
-                                                cx.listener(move |this, _, _, cx| {
-                                                    this.navigate_settings(page.parent(), cx);
-                                                }),
-                                            ),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(12.))
-                                                .text_color(theme_color(0x85878c, 0x929599))
-                                                .child(page.parent().title()),
-                                        ),
-                                )
-                            })
                             .child(
                                 div()
                                     .px(px(4.))
@@ -293,23 +287,81 @@ impl MusicDesk {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(page.title()),
                             )
-                            .child(body)
-                            .when(!self.settings_status.is_empty(), |d| {
-                                d.child(
-                                    div()
-                                        .px(px(4.))
-                                        .text_size(px(12.))
-                                        .text_color(theme_color(0x85878c, 0x929599))
-                                        .child(self.settings_status.clone()),
-                                )
-                            }),
-                    ),
+                            .child(body),
+                    ))
+                    .when(!self.settings_status.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .px(px(4.))
+                                .text_size(px(12.))
+                                .text_color(theme_color(0x85878c, 0x929599))
+                                .child(self.settings_status.clone()),
+                        )
+                    }),
             )
+            .child(div().h(px(24.)).flex_none())
             .map(|d| {
                 self.scrollers
                     .settings_form
                     .render("settings-form-scroll", d)
             })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn numeric_setting_control(
+        &self,
+        id: &'static str,
+        presets: &'static [usize],
+        labels: &'static [&'static str],
+        current: usize,
+        input: &Entity<gpui_component::input::InputState>,
+        min: usize,
+        max: usize,
+        apply: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) + Clone + 'static,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let apply_input = apply.clone();
+        let input_entity = input.clone();
+        let selected = presets
+            .iter()
+            .position(|&v| v == current)
+            .unwrap_or(usize::MAX);
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_end()
+            .gap(px(6.))
+            .child(self.segmented(
+                id,
+                labels,
+                selected,
+                move |this, index, window, cx| {
+                    let val = presets[index];
+                    input_entity
+                        .update(cx, |state, cx| state.set_value(val.to_string(), window, cx));
+                    apply(this, val, window, cx);
+                },
+                cx,
+            ))
+            .child(div().w(px(58.)).child(TextInput::new(input).h(px(28.))))
+            .child(
+                ui::icon_button((id, 99usize), "check", "应用自定义数值").on_click(cx.listener({
+                    let input_read = input.clone();
+                    move |this, _, window, cx| {
+                        let raw = input_read.read(cx).value().trim().to_owned();
+                        match raw.parse::<usize>() {
+                            Ok(val) if (min..=max).contains(&val) => {
+                                apply_input(this, val, window, cx);
+                            }
+                            _ => {
+                                this.settings_status = format!("请输入 {min}–{max} 之间的整数");
+                                cx.notify();
+                            }
+                        }
+                    }
+                })),
+            )
     }
 
     fn concurrency_control(
@@ -319,16 +371,24 @@ impl MusicDesk {
         matching: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        let values = [1, 2, 3, 4, 6, 8];
-        self.segmented(
+        let input = if matching {
+            &self.pref_match_concurrency_input
+        } else {
+            &self.pref_download_concurrency_input
+        };
+        self.numeric_setting_control(
             id,
-            &["1", "2", "3", "4", "6", "8"],
-            values.iter().position(|&n| n == current).unwrap_or(0),
-            move |this, index, _, cx| {
+            &[1, 4, 8, 16],
+            &["1", "4", "8", "16"],
+            current,
+            input,
+            1,
+            32,
+            move |this, val, _, cx| {
                 if matching {
-                    this.settings.match_concurrency = values[index];
+                    this.settings.match_concurrency = val;
                 } else {
-                    this.settings.download_concurrency = values[index];
+                    this.settings.download_concurrency = val;
                 }
                 this.persist_preferences(cx);
             },
@@ -337,69 +397,105 @@ impl MusicDesk {
     }
 
     fn general_preferences(&self, cx: &mut Context<Self>) -> Div {
+        let has_search = crate::plugins::has_music_search_plugin();
+        let mut rows: Vec<AnyElement> = vec![
+            ui::row(
+                "双击歌曲",
+                None,
+                self.segmented(
+                    "library-double-click",
+                    &["匹配标签", "编辑标签"],
+                    usize::from(!self.settings.library_double_click_matches),
+                    |this, i, _, cx| {
+                        this.settings.library_double_click_matches = i == 0;
+                        this.persist_preferences(cx);
+                    },
+                    cx,
+                ),
+            )
+            .into_any_element(),
+            ui::row(
+                "工作台默认并发数",
+                Some("批量动作与流程默认并发数（1–64，可在步骤内覆盖）".into()),
+                self.numeric_setting_control(
+                    "workbench-default-threads",
+                    &[2, 4, 8, 16],
+                    &["2", "4", "8", "16"],
+                    self.settings.workbench_default_parallelism,
+                    &self.pref_workbench_threads_input,
+                    1,
+                    64,
+                    |this, val, _, cx| {
+                        this.settings.workbench_default_parallelism = val;
+                        this.persist_preferences(cx);
+                    },
+                    cx,
+                ),
+            )
+            .into_any_element(),
+            ui::row(
+                "关闭窗口后驻留后台",
+                Some("最小化到系统托盘并保持后台任务运行".into()),
+                ui::switch("close-to-tray", self.settings.close_to_tray).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.settings.close_to_tray = !this.settings.close_to_tray;
+                        this.persist_preferences(cx);
+                    },
+                )),
+            )
+            .into_any_element(),
+            ui::row(
+                "界面语言",
+                None,
+                div()
+                    .text_size(px(13.))
+                    .text_color(theme_color(0x85878c, 0x929599))
+                    .child("简体中文"),
+            )
+            .into_any_element(),
+        ];
+        if has_search {
+            rows.push(
+                ui::navigation_row(
+                    "general-download-settings",
+                    "下载位置",
+                    Some(self.settings.download_directory.display().to_string()),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.navigate_settings(SettingsPage::Downloads, cx);
+                }))
+                .into_any_element(),
+            );
+            rows.push(
+                ui::navigation_row(
+                    "general-source-settings",
+                    "音乐来源",
+                    Some("管理已导入的搜索源与排序".into()),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.navigate_settings(SettingsPage::Sources, cx);
+                }))
+                .into_any_element(),
+            );
+        } else {
+            rows.push(
+                ui::navigation_row(
+                    "general-plugin-onboarding",
+                    "扩展插件",
+                    Some("软件不内置音乐搜索源，前往导入 LX / Lyrico 插件以解锁搜索与下载".into()),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.navigate_settings(SettingsPage::Plugins, cx);
+                }))
+                .into_any_element(),
+            );
+        }
         div()
             .w_full()
             .flex()
             .flex_col()
             .gap(px(28.))
-            .child(ui::group(
-                None,
-                vec![
-                    ui::row(
-                        "双击歌曲",
-                        None,
-                        self.segmented(
-                            "library-double-click",
-                            &["匹配标签", "编辑标签"],
-                            usize::from(!self.settings.library_double_click_matches),
-                            |this, i, _, cx| {
-                                this.settings.library_double_click_matches = i == 0;
-                                this.persist_preferences(cx);
-                            },
-                            cx,
-                        ),
-                    )
-                    .into_any_element(),
-                    ui::row(
-                        "关闭窗口后驻留后台",
-                        Some("Windows 通知区域可重新打开或退出；后台继续下载与监听曲库".into()),
-                        ui::switch("close-to-tray", self.settings.close_to_tray).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.settings.close_to_tray = !this.settings.close_to_tray;
-                                this.persist_preferences(cx);
-                            }),
-                        ),
-                    )
-                    .into_any_element(),
-                    ui::row(
-                        "界面语言",
-                        None,
-                        div()
-                            .text_size(px(13.))
-                            .text_color(theme_color(0x85878c, 0x929599))
-                            .child("简体中文"),
-                    )
-                    .into_any_element(),
-                    ui::navigation_row(
-                        "general-download-settings",
-                        "下载位置",
-                        Some(self.settings.download_directory.display().to_string()),
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.navigate_settings(SettingsPage::Downloads, cx);
-                    }))
-                    .into_any_element(),
-                    ui::navigation_row(
-                        "general-source-settings",
-                        "音乐来源",
-                        Some("管理搜索与下载来源".into()),
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.navigate_settings(SettingsPage::Sources, cx);
-                    }))
-                    .into_any_element(),
-                ],
-            ))
+            .child(ui::group(None, rows))
     }
 
     fn appearance_preferences(&self, cx: &mut Context<Self>) -> Div {
@@ -418,7 +514,7 @@ impl MusicDesk {
                 vec![
                     ui::row(
                         "外观",
-                        Some("跟随系统时，自动响应 Windows 深浅色切换".into()),
+                        Some("跟随系统自动切换深浅模式".into()),
                         self.segmented(
                             "appearance",
                             &["跟随系统", "浅色", "深色"],
@@ -438,10 +534,23 @@ impl MusicDesk {
                     .into_any_element(),
                     ui::row(
                         "玻璃侧栏",
-                        Some("透过系统模糊材质呈现桌面背景色彩".into()),
+                        Some("半透明侧栏透出桌面模糊背景".into()),
                         ui::switch("pref-glass", self.settings.glass_sidebar).on_click(
                             cx.listener(|this, _, window, cx| {
                                 this.settings.glass_sidebar = !this.settings.glass_sidebar;
+                                this.sync_appearance(window, cx);
+                                this.persist_preferences(cx);
+                            }),
+                        ),
+                    )
+                    .into_any_element(),
+                    ui::row(
+                        "界面动画与动效",
+                        Some("关闭可降低界面渲染开销".into()),
+                        ui::switch("pref-animations", self.settings.animations_enabled).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.settings.animations_enabled =
+                                    !this.settings.animations_enabled;
                                 this.sync_appearance(window, cx);
                                 this.persist_preferences(cx);
                             }),
@@ -454,7 +563,8 @@ impl MusicDesk {
     }
 
     fn appearance_preview(&self) -> Div {
-        // A compact live sample uses the active palette and the real sidebar rhythm.
+        // A compact live sample uses the active palette and reflects glass vs solid sidebar.
+        let glass = self.settings.glass_sidebar;
         div()
             .w_full()
             .h(px(210.))
@@ -465,43 +575,85 @@ impl MusicDesk {
             .flex()
             .child(
                 div()
+                    .relative()
                     .w(px(148.))
                     .h_full()
-                    .bg(theme_color(0xe9ebef, 0x292c34))
-                    .p(px(14.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.))
-                    .child(ui::icon(
-                        "panel-left-close",
-                        17.,
-                        theme_color(0x66696e, 0xb8babc),
-                    ))
+                    .when(glass, |d| {
+                        d.bg(gpui::linear_gradient(
+                            135.,
+                            gpui::linear_color_stop(theme_rgba(0x6fb1fcff, 0x264b8aff), 0.),
+                            gpui::linear_color_stop(theme_rgba(0xf4a9c8ff, 0x5c2f6aff), 1.),
+                        ))
+                        .child(div().absolute().inset_0().bg(gpui::linear_gradient(
+                            180.,
+                            gpui::linear_color_stop(theme_rgba(0xf4f7fb94, 0x20232a94), 0.),
+                            gpui::linear_color_stop(theme_rgba(0xe8edf586, 0x16181e86), 1.),
+                        )))
+                    })
+                    .when(!glass, |d| d.bg(theme_color(0xe9ebef, 0x292c34)))
+                    .border_r_1()
+                    .border_color(theme_rgba(0x00000016, 0xffffff18))
                     .child(
                         div()
-                            .h(px(26.))
-                            .rounded(px(7.))
-                            .bg(theme_rgba(0x0000000e, 0xffffff14))
+                            .relative()
+                            .size_full()
+                            .p(px(14.))
                             .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .px(px(7.))
-                            .child(ui::icon("search", 14., theme_color(0x66696e, 0xb8babc)))
-                            .child(div().text_size(px(11.)).child("音乐搜索")),
-                    )
-                    .child(
-                        div()
-                            .h(px(6.))
-                            .w(px(90.))
-                            .rounded_full()
-                            .bg(theme_rgba(0x00000012, 0xffffff18)),
-                    )
-                    .child(
-                        div()
-                            .h(px(6.))
-                            .w(px(70.))
-                            .rounded_full()
-                            .bg(theme_rgba(0x00000012, 0xffffff18)),
+                            .flex_col()
+                            .gap(px(10.))
+                            .child(ui::icon(
+                                "panel-left-close",
+                                17.,
+                                if glass {
+                                    theme_color(0x3a3d45, 0xc7cbd4)
+                                } else {
+                                    theme_color(0x66696e, 0xb8babc)
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .h(px(26.))
+                                    .rounded(px(7.))
+                                    .border_1()
+                                    .border_color(if glass {
+                                        theme_rgba(0xffffffe0, 0xffffff24)
+                                    } else {
+                                        transparent_black().into()
+                                    })
+                                    .bg(if glass {
+                                        theme_rgba(0xffffffcc, 0xffffff20)
+                                    } else {
+                                        theme_rgba(0x0000000e, 0xffffff14)
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .px(px(7.))
+                                    .child(ui::icon(
+                                        "search",
+                                        14.,
+                                        if glass {
+                                            theme_color(0x16181c, 0xf6f7f9)
+                                        } else {
+                                            theme_color(0x66696e, 0xb8babc)
+                                        },
+                                    ))
+                                    .child(div().text_size(px(11.)).child("音乐搜索")),
+                            )
+                            .child(
+                                div()
+                                    .h(px(6.))
+                                    .w(px(90.))
+                                    .rounded_full()
+                                    .bg(theme_rgba(0x00000016, 0xffffff1c)),
+                            )
+                            .child(
+                                div()
+                                    .h(px(6.))
+                                    .w(px(70.))
+                                    .rounded_full()
+                                    .bg(theme_rgba(0x00000016, 0xffffff1c)),
+                            ),
                     ),
             )
             .child(
@@ -533,7 +685,7 @@ impl MusicDesk {
                             .border_color(theme_rgba(0x00000010, 0xffffff14)),
                     )
                     .child(div().flex().gap(px(6.)).children(
-                        ["网易云", "QQ 音乐", "酷狗"].into_iter().map(|label| {
+                        ["本地曲库", "歌词打轴", "自动化"].into_iter().map(|label| {
                             div()
                                 .px(px(8.))
                                 .py(px(4.))
@@ -553,69 +705,25 @@ impl MusicDesk {
             .flex_col()
             .gap(px(28.))
             .child(ui::group(
-                Some("ChKSz"),
+                Some("来源插件"),
                 vec![
-                    ui::row(
-                        "API Key",
-                        Some("密钥保存在系统凭据管理器中".into()),
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .w(px(180.))
-                                    .child(TextInput::new(&self.key_input).h(px(30.))),
-                            )
-                            .child(
-                                ui::icon_button("save-api-key", "check", "保存 API Key").on_click(
-                                    cx.listener(|this, _, window, cx| {
-                                        let key = this.key_input.read(cx).value().to_string();
-                                        if key.trim().is_empty() {
-                                            this.settings_status = "请输入有效的 API Key".into();
-                                        } else {
-                                            match settings::save_api_key(key.trim()) {
-                                                Ok(()) => {
-                                                    this.api_key = Some(key.trim().into());
-                                                    this.key_input.update(cx, |state, cx| {
-                                                        state.set_value("", window, cx)
-                                                    });
-                                                    this.settings_status =
-                                                        "API Key 已安全保存".into();
-                                                }
-                                                Err(error) => {
-                                                    this.settings_status =
-                                                        format!("保存 API Key 失败：{error}")
-                                                }
-                                            }
-                                        }
-                                        cx.notify();
-                                    }),
-                                ),
-                            ),
+                    ui::navigation_row(
+                        "sources-open-plugins",
+                        "管理音源插件",
+                        Some("导入或配置 LX / ChKSz 等外部音源".into()),
                     )
-                    .into_any_element(),
-                    ui::row(
-                        "密钥状态",
-                        Some("支持网易云音乐、QQ 音乐和酷狗音乐".into()),
-                        div()
-                            .text_size(px(12.))
-                            .text_color(theme_color(0x85878c, 0x929599))
-                            .child(if self.api_key.is_some() {
-                                "密钥已保存"
-                            } else {
-                                "待配置"
-                            }),
-                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.navigate_settings(SettingsPage::Plugins, cx);
+                    }))
                     .into_any_element(),
                 ],
             ))
             .child(ui::group(
-                Some("搜索结果排序"),
+                Some("搜索排序"),
                 vec![
                     ui::row(
                         "排序方式",
-                        Some("按来源顺序、相关程度或名称排列".into()),
+                        None,
                         self.segmented(
                             "search-sort",
                             &["音源优先", "匹配度", "歌名", "歌手"],
@@ -645,7 +753,7 @@ impl MusicDesk {
                 vec![
                     ui::row(
                         "下载搜索来源",
-                        Some("启用来源并调整搜索顺序".into()),
+                        Some("开关插件与调整搜索优先级".into()),
                         ui::icon("chevron-right", 17., theme_color(0x85878c, 0x929599)),
                     )
                     .id("navigate-download-sources")
@@ -683,7 +791,7 @@ impl MusicDesk {
                     .into_any_element(),
                     ui::row(
                         "同时下载歌曲数",
-                        Some("限制完整下载任务的并发数，含解析和标签补全".into()),
+                        Some("同时进行下载与标签补全的任务上限".into()),
                         self.concurrency_control(
                             "download-parallel",
                             self.settings.download_concurrency,
@@ -694,17 +802,17 @@ impl MusicDesk {
                     .into_any_element(),
                     ui::row(
                         "每首歌曲连接数",
-                        Some("支持 Range 且大于 8 MB 时启用分段；不支持则自动回退".into()),
-                        self.segmented(
+                        Some("大于 2 MB 且支持 Range 时分段并发（1–16）".into()),
+                        self.numeric_setting_control(
                             "download-connections",
-                            &["1", "2", "4"],
-                            match self.settings.download_connections {
-                                2 => 1,
-                                4 => 2,
-                                _ => 0,
-                            },
-                            |this, index, _, cx| {
-                                this.settings.download_connections = [1, 2, 4][index];
+                            &[1, 4, 8, 16],
+                            &["1", "4", "8", "16"],
+                            self.settings.download_connections,
+                            &self.pref_download_connections_input,
+                            1,
+                            16,
+                            |this, val, _, cx| {
+                                this.settings.download_connections = val;
                                 this.persist_preferences(cx);
                             },
                             cx,
@@ -712,17 +820,8 @@ impl MusicDesk {
                     )
                     .into_any_element(),
                     ui::row(
-                        "文件命名",
-                        Some("自动处理 Windows 文件名中的无效字符".into()),
-                        div()
-                            .text_size(px(12.))
-                            .text_color(theme_color(0x85878c, 0x929599))
-                            .child("{title}-{artist}.{format}"),
-                    )
-                    .into_any_element(),
-                    ui::row(
                         "同时匹配歌曲数",
-                        Some("批量自动匹配时同时查询的歌曲数量；越高越快，也更占网络".into()),
+                        Some("批量自动匹配的并发任务上限".into()),
                         self.concurrency_control(
                             "match-parallel",
                             self.settings.match_concurrency,
@@ -733,7 +832,7 @@ impl MusicDesk {
                     .into_any_element(),
                     ui::row(
                         "自动匹配标签",
-                        Some("下载后直接写入歌曲、歌手、专辑和匹配的歌词".into()),
+                        Some("下载完成后自动补全元数据与歌词".into()),
                         ui::switch("toggle-auto-tags", self.settings.auto_tag_downloads).on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.settings.auto_tag_downloads =
@@ -745,13 +844,14 @@ impl MusicDesk {
                     .into_any_element(),
                 ],
             ))
+            .child(self.download_naming_preferences(cx))
             .child(ui::group(
                 Some("标签与歌词"),
                 vec![
                     ui::navigation_row(
                         "download-tag-settings",
                         "保存方式",
-                        Some("分别设置内嵌歌词和同目录 LRC 文件".into()),
+                        Some("配置内嵌歌词与 LRC 文件策略".into()),
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.navigate_settings(SettingsPage::Tags, cx);
@@ -759,6 +859,149 @@ impl MusicDesk {
                     .into_any_element(),
                 ],
             ))
+    }
+
+    pub(crate) fn save_download_filename_template(&mut self, cx: &mut Context<Self>) {
+        self.settings.download_filename_template = self
+            .pref_filename_template_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_owned();
+        self.persist_preferences(cx);
+    }
+
+    fn download_naming_preferences(&self, cx: &mut Context<Self>) -> Div {
+        use crate::{domain, settings::DownloadFolderMode};
+        let template = self.pref_filename_template_input.read(cx).value();
+        let sample = domain::Song {
+            provider_id: "chksz",
+            platform: "wy",
+            source_name: "网易云",
+            id: String::new(),
+            title: "夜航".into(),
+            artist: "林声".into(),
+            album: "海岸线".into(),
+            duration_seconds: None,
+            cover_url: None,
+        };
+        let folder_mode = self.settings.download_folder_mode;
+        let preview =
+            domain::download_relative_path(&sample, "flac", "flac", &template, folder_mode);
+        ui::group(
+            Some("文件命名"),
+            vec![
+                div()
+                    .p_3()
+                    .relative()
+                    .children(ui::layout_probe("download-naming"))
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(div().flex().flex_wrap().gap_2().children(
+                        domain::FILENAME_PRESETS.iter().enumerate().map(
+                            |(index, &(name, preset))| {
+                                ui::choice_chip(
+                                    ("filename-preset", index),
+                                    name,
+                                    template.as_str() == preset,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        this.pref_filename_template_input.update(
+                                            cx,
+                                            |input, cx| {
+                                                input.set_value(preset, window, cx);
+                                            },
+                                        );
+                                        this.save_download_filename_template(cx);
+                                    },
+                                ))
+                            },
+                        ),
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(TextInput::new(&self.pref_filename_template_input)),
+                            )
+                            .child(
+                                ui::icon_button_primary(
+                                    "save-filename-template",
+                                    "save",
+                                    "保存文件名模板",
+                                    true,
+                                )
+                                .size(px(ui::metrics::CONTROL_H))
+                                .relative()
+                                .children(ui::layout_probe("download-save-template"))
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| this.save_download_filename_template(cx),
+                                )),
+                            ),
+                    )
+                    .child(
+                        div().flex().flex_wrap().gap_2().children(
+                            ["{title}", "{artist}", "{album}", "{quality}", "{source}"]
+                                .into_iter()
+                                .enumerate()
+                                .map(|(index, token)| {
+                                    ui::choice_chip(("filename-token", index), token, false)
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.pref_filename_template_input.update(
+                                                cx,
+                                                |input, cx| {
+                                                    input.set_value(
+                                                        format!("{}{token}", input.value()),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                },
+                                            );
+                                            cx.notify();
+                                        }))
+                                }),
+                        ),
+                    )
+                    .child(crate::workspace::label("目录组织"))
+                    .child(
+                        div().flex().flex_wrap().gap_2().children(
+                            [
+                                (DownloadFolderMode::Flat, "平铺"),
+                                (DownloadFolderMode::ByArtist, "按歌手"),
+                                (DownloadFolderMode::ByArtistAlbum, "按歌手/专辑"),
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, (mode, title))| {
+                                ui::choice_chip(
+                                    ("download-folder-mode", index),
+                                    title,
+                                    mode == folder_mode,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.settings.download_folder_mode = mode;
+                                        this.persist_preferences(cx);
+                                    },
+                                ))
+                            }),
+                        ),
+                    )
+                    .child(crate::workspace::label(format!(
+                        "示例路径 · {}",
+                        preview.display()
+                    )))
+                    .into_any_element(),
+            ],
+        )
     }
 
     fn lyric_search_preferences(&self, cx: &mut Context<Self>) -> Div {
@@ -813,7 +1056,7 @@ impl MusicDesk {
                 vec![
                     ui::row(
                         "标签来源",
-                        Some("启用来源，调整同等匹配度候选的优先顺序".into()),
+                        Some("启用来源并调整同分优先级".into()),
                         ui::icon("chevron-right", 17., theme_color(0x85878c, 0x929599)),
                     )
                     .id("navigate-tag-sources")
@@ -835,7 +1078,7 @@ impl MusicDesk {
                     ui::row(
                         "歌词来源",
                         Some(format!(
-                            "已启用 {} 个来源 · 管理来源与搜索顺序",
+                            "已启用 {} 个来源",
                             self.settings.lyric_sources.enabled_count()
                         )),
                         ui::icon("chevron-right", 17., theme_color(0x85878c, 0x929599)),
@@ -864,7 +1107,7 @@ impl MusicDesk {
                 div()
                     .text_size(px(12.))
                     .text_color(theme_color(0x85878c, 0x929599))
-                    .child("按此顺序择优；歌词格式按上一级偏好选择。"),
+                    .child("按优先级顺序匹配，格式遵循全局歌词偏好"),
             )
             .child(self.render_unified_sources("getLyrics", cx))
             .child(ui::group(
@@ -872,10 +1115,7 @@ impl MusicDesk {
                 vec![
                     ui::row(
                         "LrcShare 凭据",
-                        Some(
-                            "保存在系统凭据库；留空保存可移除。插件的发布凭据不在公开源码中。"
-                                .into(),
-                        ),
+                        Some("存于系统凭据库；留空保存即可清除".into()),
                         div()
                             .flex()
                             .items_center()
@@ -921,15 +1161,48 @@ impl MusicDesk {
             .flex_col()
             .gap(px(28.))
             .child(ui::group(Some("匹配与覆盖"), {
-                let mut rows: Vec<AnyElement> = vec![div().relative().children(ui::layout_probe("match-field-grid")).p_4().flex().flex_wrap().gap_x_4().gap_y_1()
-                    .children((0..library::MetadataField::COUNT).map(|index|
-                        ui::checkbox(("match-field-setting",index),library::MetadataField::LABELS[index],self.settings.match_fields[index]).w(px(116.)).on_click(cx.listener(move |this,_,_,cx| {
-                            this.settings.match_fields[index]= !this.settings.match_fields[index];this.persist_preferences(cx);
-                        })))).into_any_element()];
-                rows.push(ui::row("覆盖已有标签",Some("关闭时只补全空白字段。用于自动匹配与按设置匹配；单独匹配歌词、封面会替换该字段。".into()),
-                    ui::switch("overwrite-existing-tags",self.settings.overwrite_existing_tags).on_click(cx.listener(|this,_,_,cx|{
-                        this.settings.overwrite_existing_tags= !this.settings.overwrite_existing_tags;this.persist_preferences(cx);
-                    }))).into_any_element());
+                let mut rows: Vec<AnyElement> = vec![
+                    div()
+                        .relative()
+                        .children(ui::layout_probe("match-field-grid"))
+                        .p_4()
+                        .flex()
+                        .flex_wrap()
+                        .gap_x_4()
+                        .gap_y_1()
+                        .children((0..library::MetadataField::COUNT).map(|index| {
+                            ui::checkbox(
+                                ("match-field-setting", index),
+                                library::MetadataField::LABELS[index],
+                                self.settings.match_fields[index],
+                            )
+                            .w(px(116.))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.settings.match_fields[index] =
+                                        !this.settings.match_fields[index];
+                                    this.persist_preferences(cx);
+                                },
+                            ))
+                        }))
+                        .into_any_element(),
+                ];
+                rows.push(
+                    ui::row(
+                        "覆盖已有标签",
+                        Some("关闭时仅填充空白字段（单项覆盖除外）".into()),
+                        ui::switch(
+                            "overwrite-existing-tags",
+                            self.settings.overwrite_existing_tags,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.settings.overwrite_existing_tags =
+                                !this.settings.overwrite_existing_tags;
+                            this.persist_preferences(cx);
+                        })),
+                    )
+                    .into_any_element(),
+                );
                 rows
             }))
             .child(self.lyric_search_preferences(cx))
@@ -938,7 +1211,7 @@ impl MusicDesk {
                 vec![
                     ui::row(
                         "同时匹配歌曲数",
-                        Some("用于批量匹配和后台匹配；修改后下一批任务生效".into()),
+                        Some("批量匹配并发任务上限".into()),
                         self.concurrency_control(
                             "match-parallel",
                             self.settings.match_concurrency,
@@ -949,7 +1222,7 @@ impl MusicDesk {
                     .into_any_element(),
                     ui::row(
                         "内嵌歌词",
-                        Some("将匹配的歌词写入音频文件标签".into()),
+                        Some("写入音频文件内置歌词标签".into()),
                         ui::switch("toggle-embedded-lyrics", self.settings.embed_lyrics).on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.settings.embed_lyrics = !this.settings.embed_lyrics;
@@ -960,7 +1233,7 @@ impl MusicDesk {
                     .into_any_element(),
                     ui::row(
                         "同时保存 LRC",
-                        Some("在歌曲旁保存同名歌词文件".into()),
+                        Some("在歌曲旁生成同名 .lrc 文件".into()),
                         ui::switch("toggle-sidecar-lyrics", self.settings.save_sidecar_lrc)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.settings.save_sidecar_lrc = !this.settings.save_sidecar_lrc;
@@ -968,7 +1241,6 @@ impl MusicDesk {
                             })),
                     )
                     .into_any_element(),
-
                 ],
             ))
             .child(ui::group(
@@ -976,13 +1248,13 @@ impl MusicDesk {
                 vec![
                     ui::row(
                         "按字段编辑",
-                        Some("选择单首歌曲，匹配候选或手动修改内容".into()),
-                        ui::icon_button("settings-open-library", "library", "打开曲库").on_click(cx.listener(
-                            |this, _, _, cx| {
+                        Some("跳转曲库编辑单曲字段".into()),
+                        ui::icon_button("settings-open-library", "library", "打开曲库").on_click(
+                            cx.listener(|this, _, _, cx| {
                                 this.page = Page::Library;
                                 cx.notify();
-                            },
-                        )),
+                            }),
+                        ),
                     )
                     .into_any_element(),
                 ],
@@ -993,7 +1265,7 @@ impl MusicDesk {
                         .px(px(4.))
                         .text_size(px(12.))
                         .text_color(theme_color(0x85878c, 0x929599))
-                        .child("下载自动写入尚未开启，可在「下载」中开启自动匹配标签。"),
+                        .child("未开启下载自动匹配，可在「下载」中启用"),
                 )
             })
     }
@@ -1010,8 +1282,8 @@ impl MusicDesk {
                     .border_color(ui::tokens::border_soft())
                     .child(ui::empty_state(
                         "folder-open",
-                        "还没有音乐文件夹",
-                        "添加一个文件夹后，曲库会自动扫描并纳入管理",
+                        "暂无音乐文件夹",
+                        "添加音乐文件夹后自动扫描入库",
                     ))
                     .into_any_element(),
             );
@@ -1158,8 +1430,12 @@ impl MusicDesk {
                                     .find(|item| item.path == match_path)
                                 {
                                     item.auto_match = !item.auto_match;
-                                    this.settings.auto_tag_new_files = item.auto_match;
                                 }
+                                this.settings.auto_tag_new_files = this
+                                    .settings
+                                    .library_folders
+                                    .iter()
+                                    .any(|folder| folder.auto_match);
                                 this.watch_attempts.clear();
                                 this.persist_preferences(cx);
                                 this.scan_library(cx);
@@ -1182,10 +1458,10 @@ impl MusicDesk {
                 .w_full()
                 .flex()
                 .items_center()
-                .gap(px(12.))
+                .gap(px(10.))
                 .child(
-                    ui::button("add-library-folder", "添加音乐文件夹")
-                        .child(ui::icon("plus", 15., ui::tokens::text_secondary()))
+                    ui::icon_button_primary("add-library-folder", "plus", "添加音乐文件夹", true)
+                        .size(px(ui::metrics::CONTROL_H))
                         .on_click(
                             cx.listener(|this, _, window, cx| this.import_library(window, cx)),
                         ),
@@ -1197,7 +1473,7 @@ impl MusicDesk {
                         .text_size(px(12.))
                         .line_height(px(18.))
                         .text_color(ui::tokens::text_tertiary())
-                        .child("导入文件夹后立即扫描，不监视后续变化"),
+                        .child("添加后立即扫描（不常驻监视变化）"),
                 ),
         )
     }
@@ -1242,22 +1518,29 @@ impl MusicDesk {
                         div()
                             .text_size(px(13.))
                             .text_color(theme_color(0x85878c, 0x929599))
-                            .child("搜索、下载与整理你的音乐收藏。"),
+                            .child("音乐管理、标签整理、歌词打轴与自动化工作台"),
                     ),
             )
+            .child(self.about_update_section(cx))
             .child(ui::group(
                 None,
                 vec![
                     ui::row(
                         "开源许可",
                         Some("界面组件改编自 quiet.md；图标来自 Lucide".into()),
-                        ui::button(
+                        ui::icon_button_active(
                             "show-open-source-licenses",
                             if self.show_licenses {
-                                "收起"
+                                "chevron-up"
                             } else {
-                                "查看许可"
+                                "chevron-down"
                             },
+                            if self.show_licenses {
+                                "收起开源许可"
+                            } else {
+                                "展开查看开源许可"
+                            },
+                            self.show_licenses,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.show_licenses = !this.show_licenses;
@@ -1268,7 +1551,9 @@ impl MusicDesk {
                 ],
             ))
             .when(self.show_licenses, |d| {
-                d.child(
+                d.child(ui::fade_panel(
+                    "about-licenses-panel",
+                    0,
                     div()
                         .p(px(16.))
                         .text_size(px(12.))
@@ -1292,7 +1577,186 @@ impl MusicDesk {
                             "\n\n",
                             include_str!("../../../licenses/Apache-2.0.txt")
                         )),
-                )
+                ))
             })
+    }
+
+    fn about_update_section(&self, cx: &mut Context<Self>) -> Div {
+        use crate::update::UpdateState;
+        let (subtitle, action_el): (String, AnyElement) = match &self.update_state {
+            UpdateState::Idle => (
+                "检查 GitHub Releases 最新版本".into(),
+                ui::icon_button("update-check-now", "refresh-cw", "检查更新")
+                    .on_click(cx.listener(|this, _, _, cx| this.check_app_update(true, cx)))
+                    .into_any_element(),
+            ),
+            UpdateState::Checking => (
+                "正在检查新版本…".into(),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(ui::loading_dots(5.))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(ui::tokens::text_secondary())
+                            .child("检查中…"),
+                    )
+                    .into_any_element(),
+            ),
+            UpdateState::Current => (
+                format!("当前已是最新版本（v{}）", env!("CARGO_PKG_VERSION")),
+                ui::icon_button("update-recheck", "refresh-cw", "重新检查更新")
+                    .on_click(cx.listener(|this, _, _, cx| this.check_app_update(true, cx)))
+                    .into_any_element(),
+            ),
+            UpdateState::Available(info) => (
+                format!(
+                    "发现新版本 v{}（{}）",
+                    info.version,
+                    if info.size > 0 {
+                        crate::download::size_text(info.size)
+                    } else {
+                        "大小未知".into()
+                    }
+                ),
+                ui::primary_button("update-download-btn", "download", "下载更新")
+                    .on_click(cx.listener(|this, _, _, cx| this.download_app_update(cx)))
+                    .into_any_element(),
+            ),
+            UpdateState::Downloading {
+                info,
+                downloaded,
+                total,
+            } => {
+                let pct = if *total > 0 {
+                    ((*downloaded as f64 / *total as f64) * 100.).clamp(0., 100.) as u32
+                } else {
+                    0
+                };
+                (
+                    format!(
+                        "正在下载 v{} · {pct}%（{} / {}）",
+                        info.version,
+                        crate::download::size_text(*downloaded),
+                        if *total > 0 {
+                            crate::download::size_text(*total)
+                        } else {
+                            "未知".into()
+                        }
+                    ),
+                    ui::icon_button_danger("update-cancel-btn", "x", "取消下载")
+                        .on_click(cx.listener(|this, _, _, cx| this.cancel_app_update(cx)))
+                        .into_any_element(),
+                )
+            }
+            UpdateState::Ready { info, .. } => (
+                format!("v{} 已就绪，点击重启完成更新", info.version),
+                ui::primary_button("update-install-btn", "refresh-cw", "重启并更新")
+                    .on_click(cx.listener(|this, _, _, cx| this.install_app_update(cx)))
+                    .into_any_element(),
+            ),
+            UpdateState::Installing(info) => (
+                format!("正在启动 v{} 更新程序并准备重启…", info.version),
+                div()
+                    .text_size(px(12.))
+                    .text_color(ui::tokens::accent())
+                    .child("正在更新…")
+                    .into_any_element(),
+            ),
+            UpdateState::Failed(err) => (
+                format!("更新失败：{err}"),
+                ui::icon_button("update-retry-btn", "refresh-cw", "重试检查更新")
+                    .on_click(cx.listener(|this, _, _, cx| this.check_app_update(true, cx)))
+                    .into_any_element(),
+            ),
+            UpdateState::Unsupported => (
+                "当前构建不支持自动替换，请手动下载更新".into(),
+                div().into_any_element(),
+            ),
+        };
+        let mut rows: Vec<AnyElement> = vec![
+            ui::row(
+                "自动检查更新",
+                Some("启动时静默检查，发现新版本后提示下载".into()),
+                ui::switch("pref-auto-update", self.settings.auto_update).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.settings.auto_update = !this.settings.auto_update;
+                        this.persist_preferences(cx);
+                    },
+                )),
+            )
+            .into_any_element(),
+            ui::row("软件更新", Some(subtitle), action_el).into_any_element(),
+        ];
+        if let UpdateState::Downloading {
+            downloaded, total, ..
+        } = &self.update_state
+        {
+            let ratio = if *total > 0 {
+                (*downloaded as f32 / *total as f32).clamp(0.02, 1.0)
+            } else {
+                0.25
+            };
+            rows.push(
+                div()
+                    .px(px(16.))
+                    .pb(px(12.))
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(6.))
+                            .rounded_full()
+                            .bg(ui::tokens::inset())
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative(ratio))
+                                    .rounded_full()
+                                    .bg(ui::tokens::accent()),
+                            ),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let notes = match &self.update_state {
+            UpdateState::Available(info) | UpdateState::Ready { info, .. }
+                if !info.notes.trim().is_empty() =>
+            {
+                Some((info.version.clone(), info.notes.trim().to_owned()))
+            }
+            _ => None,
+        };
+        if let Some((ver, text)) = notes {
+            let preview: String = text.chars().take(600).collect();
+            rows.push(
+                div()
+                    .px(px(16.))
+                    .py(px(10.))
+                    .border_t_1()
+                    .border_color(ui::tokens::border_soft())
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(ui::tokens::text())
+                            .child(format!("v{ver} 更新说明")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .line_height(px(18.))
+                            .text_color(ui::tokens::text_secondary())
+                            .child(preview),
+                    )
+                    .into_any_element(),
+            );
+        }
+        ui::group(Some("更新"), rows)
     }
 }

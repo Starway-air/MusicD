@@ -47,45 +47,73 @@ pub fn ordered_indices(
     mode: SearchSort,
     query: &str,
 ) -> Vec<usize> {
+    let has_plugin = songs.iter().any(crate::plugins::is_plugin);
+    let unified = has_plugin.then(|| crate::plugins::source_order("musicUrl", &[]));
+    ordered_indices_with_policy(
+        songs,
+        sources,
+        filter,
+        mode,
+        query,
+        unified.as_deref(),
+        crate::plugins::song_music_enabled,
+    )
+}
+
+fn ordered_indices_with_policy(
+    songs: &[Song],
+    sources: &crate::sources::DownloadSources,
+    filter: &crate::source_filter::SourceFilter,
+    mode: SearchSort,
+    query: &str,
+    unified: Option<&[String]>,
+    plugin_song_enabled: impl Fn(&Song) -> bool,
+) -> Vec<usize> {
     let enabled = sources.enabled_array();
     let order = normalized_order(sources.order());
-    // Built-in order comes straight from the user's settings; only plugin songs
-    // consult the catalog, which other tests may mutate.
-    let rank = |song: &Song| {
-        if crate::plugins::is_plugin(song) {
-            let unified = crate::plugins::source_order("musicUrl", &order);
-            let key = crate::plugins::song_source_key(song);
-            unified.iter().position(|k| k == &key).unwrap_or(usize::MAX)
-        } else {
-            order
-                .iter()
-                .position(|index| *index == source_index(song.platform))
-                .unwrap_or(usize::MAX)
-        }
-    };
     let mut rows: Vec<_> = songs
         .iter()
         .enumerate()
-        .filter(|(_, song)| {
-            // Plugin songs carry their own provider; the built-in switch table
-            // only describes the three native platforms.
-            (crate::plugins::is_plugin(song) || enabled[source_index(song.platform)])
-                && filter.visible(&crate::source_filter::song_key(song))
+        .filter_map(|(index, song)| {
+            let platform = source_index(song.platform);
+            let enabled_ok = if crate::plugins::is_plugin(song) {
+                plugin_song_enabled(song)
+            } else {
+                enabled[platform]
+            };
+            if !enabled_ok {
+                return None;
+            }
+            let key = crate::source_filter::song_key(song);
+            if !filter.visible(&key) {
+                return None;
+            }
+            let rank = match unified {
+                Some(keys) => keys.iter().position(|item| item == &key),
+                None => order.iter().position(|item| *item == platform),
+            }
+            .unwrap_or(usize::MAX);
+            Some((index, relevance(song, query), rank))
         })
-        .map(|(index, song)| (index, relevance(song, query)))
         .collect();
-    rows.sort_by(|&(a, score_a), &(b, score_b)| {
-        let primary = match mode {
-            SearchSort::Source => std::cmp::Ordering::Equal,
-            SearchSort::Relevance => score_b.total_cmp(&score_a),
-            SearchSort::Title => normalized(&songs[a].title).cmp(&normalized(&songs[b].title)),
-            SearchSort::Artist => normalized(&songs[a].artist).cmp(&normalized(&songs[b].artist)),
-        };
-        primary
-            .then_with(|| rank(&songs[a]).cmp(&rank(&songs[b])))
-            .then(a.cmp(&b))
-    });
-    rows.into_iter().map(|(index, _)| index).collect()
+    rows.sort_by(
+        |&(left, left_score, left_rank), &(right, right_score, right_rank)| {
+            let primary = match mode {
+                SearchSort::Source => std::cmp::Ordering::Equal,
+                SearchSort::Relevance => right_score.total_cmp(&left_score),
+                SearchSort::Title => {
+                    normalized(&songs[left].title).cmp(&normalized(&songs[right].title))
+                }
+                SearchSort::Artist => {
+                    normalized(&songs[left].artist).cmp(&normalized(&songs[right].artist))
+                }
+            };
+            primary
+                .then(left_rank.cmp(&right_rank))
+                .then(left.cmp(&right))
+        },
+    );
+    rows.into_iter().map(|(index, _, _)| index).collect()
 }
 #[cfg(test)]
 mod tests {
@@ -164,5 +192,53 @@ mod tests {
             ),
             [0, 1, 2]
         );
+    }
+
+    #[test]
+    fn lx_sub_source_order_and_filter_are_independent_for_sibling_sources() {
+        let lx_song = |platform: &'static str, code: &str, title: &str| Song {
+            provider_id: "lx",
+            platform,
+            source_name: "测试",
+            id: serde_json::json!({
+                "plugin": "lx.synthetic.only",
+                "id": title,
+                "platform": platform,
+                "sourceCode": code,
+            })
+            .to_string(),
+            title: title.into(),
+            artist: "Artist".into(),
+            album: String::new(),
+            duration_seconds: None,
+            cover_url: None,
+        };
+        let songs = [
+            lx_song("netease", "wy", "A"),
+            lx_song("custom", "custom_hi", "B"),
+            lx_song("kugou", "kg", "C"),
+            lx_song("custom", "CUSTOM_HI", "D"),
+        ];
+        let order = [
+            "lx.synthetic.only:custom_hi",
+            "lx.synthetic.only:kg",
+            "lx.synthetic.only:wy",
+        ]
+        .map(str::to_owned);
+        let indices = |filter: &crate::source_filter::SourceFilter| {
+            ordered_indices_with_policy(
+                &songs,
+                &sources([false; 3], [0, 1, 2]),
+                filter,
+                SearchSort::Source,
+                "",
+                Some(&order),
+                |_| true,
+            )
+        };
+        let mut filter = crate::source_filter::SourceFilter::default();
+        assert_eq!(indices(&filter), [1, 3, 2, 0]);
+        filter.toggle("lx.synthetic.only:kg");
+        assert_eq!(indices(&filter), [1, 3, 0]);
     }
 }

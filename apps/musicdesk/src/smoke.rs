@@ -107,9 +107,14 @@ impl MusicDesk {
                 .toggle(&crate::plugins::builtin_key(1));
         }
         match std::env::var("MUSICDESK_TEST_PAGE").as_deref() {
+            Ok("workbench-ai-e2e") => {
+                self.page = Page::Workbench;
+                self.start_ai_acceptance(window, cx);
+            }
             Ok(
                 "workbench"
                 | "workbench-editor"
+                | "workbench-editor-chat"
                 | "workbench-actions"
                 | "workbench-action-review"
                 | "workbench-flow-review"
@@ -120,14 +125,19 @@ impl MusicDesk {
                 | "workbench-scroll",
             ) => {
                 self.page = Page::Workbench;
-                if std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("workbench-editor") {
-                    self.open_overlay(crate::overlays::Overlay::WorkflowEditor, cx);
+                if matches!(
+                    std::env::var("MUSICDESK_TEST_PAGE").as_deref(),
+                    Ok("workbench-editor" | "workbench-editor-chat")
+                ) {
+                    self.workbench_open_editor(cx);
+                    self.workbench_chat_open = std::env::var("MUSICDESK_TEST_PAGE").as_deref()
+                        == Ok("workbench-editor-chat");
                 }
                 if matches!(
                     std::env::var("MUSICDESK_TEST_PAGE").as_deref(),
                     Ok("workbench-actions" | "workbench-action-review")
                 ) {
-                    self.open_overlay(crate::overlays::Overlay::ActionLibrary, cx);
+                    self.workbench_show_catalog(cx);
                 }
                 self.workbench_state.folders = self
                     .library_paths
@@ -141,6 +151,13 @@ impl MusicDesk {
                     })
                     .unwrap_or_default();
                 self.workbench_state.assets = self.library_paths.iter().take(24).cloned().collect();
+                if matches!(
+                    std::env::var("MUSICDESK_TEST_PAGE").as_deref(),
+                    Ok("workbench-run" | "workbench-run-e2e" | "workbench-script-e2e")
+                ) {
+                    self.workbench_selected_assets
+                        .extend(self.workbench_state.assets.iter().cloned());
+                }
                 let mut flow = workbench::Workflow {
                     name: "批量重命名示例".into(),
                     ..Default::default()
@@ -174,6 +191,7 @@ impl MusicDesk {
                         name: "脚本重命名".into(),
                         version: "1.0.0".into(),
                         description: "验收脚本动作".into(),
+                        group: String::new(),
                         target: workbench::ActionTarget::AudioFile,
                         license: "MIT".into(),
                         category: workbench::ActionCategory::ObjectAction,
@@ -184,14 +202,17 @@ impl MusicDesk {
                             required: false,
                             default_value: Some("-script".into()),
                             placeholder: None,
+                            validation: None,
                             choices: Vec::new(),
                         }],
                         outputs: Vec::new(),
+                        output_labels: Default::default(),
                         resource_scope: Default::default(),
                         concurrency_policy: Default::default(),
                         idempotent: false,
                         error_policy: Default::default(),
                         permissions: Vec::new(),
+                        required_capabilities: None,
                         implementation_hash: String::new(),
                         code: String::new(),
                         implementation: workbench::ActionImplementation::Script {
@@ -213,6 +234,7 @@ impl MusicDesk {
                             required: true,
                             default_value: Some("-live".into()),
                             placeholder: None,
+                            validation: None,
                             choices: Vec::new(),
                         }];
                     self.workbench_state.workflows[0].steps = vec![workbench::WorkflowStep {
@@ -224,8 +246,7 @@ impl MusicDesk {
                     }];
                 }
                 if std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("workbench-run") {
-                    // A flow that asks for one run-time input and then shows the
-                    // preview before executing; no files are needed.
+                    // The run form combines selected files and run-time inputs.
                     self.workbench_state.workflows[0].runtime_inputs =
                         vec![workbench::ActionInput {
                             id: "suffix".into(),
@@ -234,6 +255,7 @@ impl MusicDesk {
                             required: true,
                             default_value: Some("-live".into()),
                             placeholder: Some("例如 -live".into()),
+                            validation: None,
                             choices: Vec::new(),
                         }];
                     self.workbench_state.workflows[0]
@@ -245,6 +267,7 @@ impl MusicDesk {
                             required: false,
                             default_value: None,
                             placeholder: None,
+                            validation: None,
                             choices: vec!["人声".into(), "伴奏".into(), "现场".into()],
                         });
                     let flow_id = self.workbench_state.workflows[0].id.clone();
@@ -262,6 +285,7 @@ impl MusicDesk {
                         required: true,
                         default_value: Some("-live".into()),
                         placeholder: Some("例如 -live".into()),
+                        validation: None,
                         choices: Vec::new(),
                     }];
                     if let Some(slot) = self.workbench_state.workflows.first_mut() {
@@ -292,6 +316,7 @@ impl MusicDesk {
                         name: "样例整理动作".into(),
                         version: "1.0.0".into(),
                         description: "布局验收用样例定义".into(),
+                        group: String::new(),
                         target: workbench::ActionTarget::AudioFile,
                         license: "MIT".into(),
                         category: workbench::ActionCategory::ObjectAction,
@@ -303,6 +328,7 @@ impl MusicDesk {
                                 required: true,
                                 default_value: Some("live".into()),
                                 placeholder: Some("例如：附加到文件名末尾".into()),
+                                validation: None,
                                 choices: Vec::new(),
                             },
                             workbench::ActionInput {
@@ -312,15 +338,18 @@ impl MusicDesk {
                                 required: true,
                                 default_value: Some("copy".into()),
                                 placeholder: None,
+                                validation: None,
                                 choices: vec!["copy".into(), "move".into()],
                             },
                         ],
                         outputs: Vec::new(),
+                        output_labels: Default::default(),
                         resource_scope: workbench::ResourceScope::PerFile,
                         concurrency_policy: workbench::ConcurrencyPolicy::SerializeByResource,
                         idempotent: false,
                         error_policy: workbench::ErrorPolicy::Stop,
                         permissions: vec![workbench::ActionPermission::FileRead],
+                        required_capabilities: None,
                         implementation_hash: String::new(),
                         code: String::new(),
                         implementation: workbench::ActionImplementation::Script {
@@ -341,6 +370,16 @@ impl MusicDesk {
                             )
                         });
                     self.workbench_select_action("smoke.rename", window, cx);
+                    if std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("workbench-actions") {
+                        let sample = self.workbench_state.custom_actions[0].clone();
+                        self.workbench_state
+                            .custom_actions
+                            .extend((1..=24).map(|index| workbench::CustomAction {
+                                id: format!("smoke.action-{index}"),
+                                name: format!("样例动作 {index}"),
+                                ..sample.clone()
+                            }));
+                    }
                     if std::env::var("MUSICDESK_TEST_PAGE").as_deref()
                         == Ok("workbench-action-review")
                     {
@@ -349,7 +388,11 @@ impl MusicDesk {
                         update
                             .permissions
                             .push(workbench::ActionPermission::Network);
-                        self.workbench_pending_action_import = Some(update);
+                        self.workbench_pending_action_import =
+                            Some(workbench::PendingActionImport {
+                                actions: vec![update],
+                                preserve_groups: true,
+                            });
                     }
                 }
                 if std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("workbench-flow-review") {
@@ -367,9 +410,15 @@ impl MusicDesk {
                 self.workbench_parameter_input.update(cx, |input, cx| {
                     input.set_value("{title}-{artist}.{ext}", window, cx)
                 });
-                self.workbench_preview.clear();
             }
-            Ok("settings-plugins") => {
+            Ok(
+                "settings-plugins"
+                | "settings-stage7-downloads"
+                | "settings-stage7-plugin-group"
+                | "settings-stage7-plugin-details"
+                | "search-stage7",
+            ) => {
+                let stage_page = std::env::var("MUSICDESK_TEST_PAGE").unwrap_or_default();
                 {
                     let plugin = |id: &str,
                                   name: &str,
@@ -379,11 +428,13 @@ impl MusicDesk {
                         crate::plugins::Plugin {
                             id: id.into(),
                             name: name.into(),
+                            custom_name: None,
                             version: "1.2.0".into(),
                             kind,
                             enabled: true,
                             capabilities: capabilities.iter().map(|c| (*c).to_string()).collect(),
                             disabled_capabilities: Vec::new(),
+                            disabled_sub_sources: Vec::new(),
                             sources: serde_json::Value::Null,
                             config: serde_json::Value::Null,
                             manifest: serde_json::Value::Null,
@@ -398,13 +449,29 @@ impl MusicDesk {
                             package_name: package_id.into(),
                         }
                     };
-                    crate::plugins::seed_test_plugin(plugin(
+                    let mut music_plugin = plugin(
                         "custom.music",
                         "示例音乐来源",
                         crate::plugins::Kind::Lx,
                         &["musicUrl", "searchSongs"],
                         "示例插件包",
-                    ));
+                    );
+                    music_plugin.manifest = serde_json::json!({"configFields": [{
+                        "key": "apiKey", "label": "示例 API Key", "type": "password",
+                        "secret": true, "required": true
+                    }]});
+                    if stage_page == "settings-stage7-plugin-details" {
+                        self.plugin_selected = Some(music_plugin.id.clone());
+                        self.load_plugin_config_inputs(
+                            &music_plugin.manifest,
+                            serde_json::json!({"apiKey": "offline-demo-only"}),
+                            window,
+                            cx,
+                        );
+                    } else if stage_page == "settings-stage7-plugin-group" {
+                        self.plugin_selected_group = Some(music_plugin.group_key());
+                    }
+                    crate::plugins::seed_test_plugin(music_plugin);
                     crate::plugins::seed_test_plugin(plugin(
                         "custom.lyrics",
                         "示例歌词来源",
@@ -420,8 +487,40 @@ impl MusicDesk {
                         "备用插件包",
                     ));
                 }
-                self.page = Page::Settings;
-                self.settings_page = preferences::SettingsPage::Plugins;
+                if stage_page == "search-stage7" {
+                    self.page = Page::Search;
+                    if let Some(song) = self.results.last() {
+                        self.unplayable_songs.insert(song.key());
+                    }
+                } else {
+                    self.page = Page::Settings;
+                    self.settings_page = match stage_page.as_str() {
+                        "settings-stage7-downloads" => preferences::SettingsPage::Downloads,
+                        "settings-stage7-plugin-group" => preferences::SettingsPage::PluginGroup,
+                        "settings-stage7-plugin-details" => {
+                            preferences::SettingsPage::PluginDetails
+                        }
+                        _ => preferences::SettingsPage::Plugins,
+                    };
+                }
+            }
+            Ok("audition-stage7") => {
+                self.page = Page::Library;
+                let path = self.library_paths[0].clone();
+                self.set_local_audition_queue(&path);
+                self.audition.begin_loading(self.local_audition_track(path));
+                let text = "风穿过城市，我沿着夜色前行，听见海岸的钟声和天亮前的潮水";
+                let words = text
+                    .chars()
+                    .enumerate()
+                    .map(|(index, character)| {
+                        format!("({},{},0){character}", 1000 + index * 100, 100)
+                    })
+                    .collect::<String>();
+                self.set_audition_lyrics(lyrics::Document::parse(&format!(
+                    "[1000,3500]{words}\n[00:05.00]下一句也包含足够长的文本以测试试听栏的窄窗显示边界"
+                )), 2500);
+                self.audition_scrub_ratio = Some(0.012);
             }
             Ok("settings-plugin-group") => {
                 self.page = Page::Settings;

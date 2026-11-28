@@ -159,6 +159,7 @@ impl MusicDesk {
         })
     }
 
+    #[cfg(debug_assertions)]
     pub(crate) fn library_track_mut(
         &mut self,
         path: &std::path::Path,
@@ -391,12 +392,28 @@ impl MusicDesk {
     }
     pub(crate) fn select_all_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use gpui::Focusable;
+        if self.overlays.top().is_some() {
+            cx.propagate();
+            return;
+        }
+        if self.page == Page::Settings {
+            if !self.select_all_sources_for_page(self.settings_page, window, cx) {
+                cx.propagate();
+            }
+            return;
+        }
         if self.page == Page::Workbench {
-            use gpui::Focusable;
-            if self
-                .workbench_name_input
-                .focus_handle(cx)
-                .contains_focused(window, cx)
+            if self.workbench_page != crate::workbench::home::WorkbenchPage::Home
+                || self.workbench_chat_open
+                || self.workbench_ui.action_picker.is_some()
+                || self.workbench_ui.action_group_modal.is_some()
+                || self.workbench_run_dialog.is_some()
+                || self.workbench_pending_action_import.is_some()
+                || self.workbench_pending_flow_import.is_some()
+                || self
+                    .workbench_name_input
+                    .focus_handle(cx)
+                    .contains_focused(window, cx)
                 || self
                     .workbench_parallelism_input
                     .focus_handle(cx)
@@ -405,7 +422,13 @@ impl MusicDesk {
                     .workbench_parameter_input
                     .focus_handle(cx)
                     .contains_focused(window, cx)
+                || self
+                    .workbench_ui
+                    .action_source_input
+                    .focus_handle(cx)
+                    .contains_focused(window, cx)
             {
+                cx.propagate();
                 return;
             }
             self.workbench_selected_assets = self.workbench_state.assets.iter().cloned().collect();
@@ -421,6 +444,7 @@ impl MusicDesk {
                 .focus_handle(cx)
                 .contains_focused(window, cx)
         {
+            cx.propagate();
             return;
         }
         self.ensure_library_view(cx);
@@ -434,6 +458,10 @@ impl MusicDesk {
         cx: &mut Context<Self>,
     ) {
         self.ensure_library_view(cx);
+        if action.command == 7 {
+            self.audition_local_track(action.path.clone(), cx);
+            return;
+        }
         if action.command >= 5 {
             let path = action.path.clone();
             let reveal = action.command == 6;
@@ -546,6 +574,10 @@ impl MusicDesk {
                 theme_color(0xffffff, 0x222326)
             })
             .hover(|s| s.bg(surface()));
+        let play_path_card = path.clone();
+        let play_path_row = path.clone();
+        let audition_key = format!("local:{}", path.display());
+        let playing_this = self.is_auditioning_key(&audition_key);
         if card_width.is_some() {
             item = item
                 .w(px(width))
@@ -556,24 +588,73 @@ impl MusicDesk {
                 .flex_col()
                 .gap(px(8.))
                 .child(cover)
-                .child(
-                    div()
-                        .h(px(36.))
-                        .flex_none()
-                        .text_size(px(13.))
-                        .line_height(px(18.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .overflow_hidden()
-                        .child(title),
-                )
-                .child(label(artist).w_full().truncate())
+                .child(ui::overflow_text(
+                    ("lib-card-title", index),
+                    title,
+                    13.,
+                    FontWeight::MEDIUM,
+                    ui::tokens::text(),
+                    None,
+                    false,
+                ))
+                .child(ui::overflow_text(
+                    ("lib-card-artist", index),
+                    artist,
+                    12.,
+                    FontWeight::NORMAL,
+                    muted(),
+                    None,
+                    false,
+                ))
                 .child(
                     div()
                         .w_full()
                         .flex()
+                        .items_center()
                         .gap_2()
-                        .child(label(album).flex_1().min_w_0().truncate())
-                        .child(label(format).flex_none()),
+                        .child(div().flex_1().min_w_0().child(ui::overflow_text(
+                            ("lib-card-album", index),
+                            album,
+                            12.,
+                            FontWeight::NORMAL,
+                            muted(),
+                            None,
+                            false,
+                        )))
+                        .child(label(format).flex_none())
+                        .child(
+                            div()
+                                .id(("library-card-audition", index))
+                                .size(px(24.))
+                                .flex_none()
+                                .rounded(px(6.))
+                                .bg(if playing_this {
+                                    ui::tokens::accent_soft()
+                                } else {
+                                    ui::tokens::subtle()
+                                })
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(ui::tokens::accent_soft()))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.audition_local_track(play_path_card.clone(), cx);
+                                }))
+                                .child(ui::icon(
+                                    if playing_this { "pause" } else { "play" },
+                                    13.,
+                                    if playing_this {
+                                        ui::tokens::accent()
+                                    } else {
+                                        ui::tokens::text_secondary()
+                                    },
+                                )),
+                        ),
                 );
         } else {
             item = item
@@ -584,6 +665,39 @@ impl MusicDesk {
                 .flex()
                 .items_center()
                 .gap_3()
+                .child(
+                    div()
+                        .id(("library-row-audition", index))
+                        .size(px(28.))
+                        .flex_none()
+                        .rounded(px(ui::metrics::RADIUS_CONTROL))
+                        .bg(if playing_this {
+                            ui::tokens::accent_soft()
+                        } else {
+                            ui::tokens::subtle()
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(ui::tokens::accent_soft()))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.audition_local_track(play_path_row.clone(), cx);
+                        }))
+                        .child(ui::icon(
+                            if playing_this { "pause" } else { "play" },
+                            14.,
+                            if playing_this {
+                                ui::tokens::accent()
+                            } else {
+                                ui::tokens::text_secondary()
+                            },
+                        )),
+                )
                 .child(cover)
                 .child(
                     div()
@@ -592,8 +706,28 @@ impl MusicDesk {
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .child(div().truncate().child(title))
-                        .child(label(format!("{artist} · {album}")).truncate()),
+                        .child(ui::overflow_text(
+                            ("lib-row-title", index),
+                            title,
+                            13.,
+                            FontWeight::MEDIUM,
+                            ui::tokens::text(),
+                            None,
+                            false,
+                        ))
+                        .child(ui::overflow_text(
+                            ("lib-row-sub", index),
+                            if album.trim().is_empty() {
+                                artist
+                            } else {
+                                format!("{artist} · {album}")
+                            },
+                            12.,
+                            FontWeight::NORMAL,
+                            muted(),
+                            None,
+                            false,
+                        )),
                 )
                 .when(self.workspace_width >= 680., |d| {
                     d.child(
@@ -630,6 +764,32 @@ impl MusicDesk {
                 .flatten(),
         )
         .on_mouse_down(
+            MouseButton::Left,
+            cx.listener({
+                let drag_item = path.clone();
+                move |this, event: &MouseDownEvent, _, _| {
+                    let drag_paths = if this.selected_paths.contains(&drag_item)
+                        && !this.selected_paths.is_empty()
+                    {
+                        let mut ordered: Vec<PathBuf> = this
+                            .library_paths
+                            .iter()
+                            .filter(|p| this.selected_paths.contains(*p))
+                            .cloned()
+                            .collect();
+                        if ordered.is_empty() {
+                            ordered.push(drag_item.clone());
+                        }
+                        ordered
+                    } else {
+                        vec![drag_item.clone()]
+                    };
+                    this.library_drag_origin = Some((event.position, drag_paths));
+                    this.library_drag_active = false;
+                }
+            }),
+        )
+        .on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                 this.focus_handle.focus(window);
@@ -646,6 +806,10 @@ impl MusicDesk {
             }),
         )
         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            if this.library_drag_active {
+                this.library_drag_active = false;
+                return;
+            }
             this.focus_handle.focus(window);
             if this.matching_busy {
                 return;
@@ -738,6 +902,9 @@ impl MusicDesk {
             .is_some_and(|track| track.writable)
             && !self.matching_busy;
         let mut items = Vec::new();
+        if self.selected_paths.len() <= 1 {
+            items.push((7, "play", "试听歌曲"));
+        }
         if writable {
             if self.selected_paths.len() <= 1 {
                 items.extend([
@@ -861,7 +1028,12 @@ impl MusicDesk {
                 anchored()
                     .anchor(Corner::TopLeft)
                     .position(state.position)
-                    .child(menu),
+                    .snap_to_window_with_margin(px(8.))
+                    .child(ui::fade_panel(
+                        "library-ctx-menu-anim",
+                        self.anim.popover_seq,
+                        menu,
+                    )),
             )
             .with_priority(3)
             .into_any_element(),
@@ -869,10 +1041,18 @@ impl MusicDesk {
     }
     pub(crate) fn render_library(&mut self, cx: &mut Context<Self>, _: Rgba, _: Rgba) -> Div {
         if self.lyric_editor_open {
-            return self.render_lyric_editor(cx);
+            return div().size_full().min_h_0().flex_1().child(ui::fade_panel(
+                "lyric-editor-transition",
+                self.anim.editor_seq,
+                self.render_lyric_editor(cx),
+            ));
         }
         if self.editor_open {
-            return self.render_tag_workspace(cx);
+            return div().size_full().min_h_0().flex_1().child(ui::fade_panel(
+                "tag-editor-transition",
+                self.anim.editor_seq,
+                self.render_tag_workspace(cx),
+            ));
         }
         self.ensure_library_view(cx);
         let indices: Vec<usize> = (0..self.library_paths.len()).collect();
@@ -923,24 +1103,41 @@ impl MusicDesk {
         // Load a page around the visible window instead of the whole library.
         let first_visible = (scroll_y.max(0.) / row_height).floor() as usize;
         let visible_rows = (self.workspace_height.max(100.) / row_height).ceil() as usize + 2;
-        let mut first_path = None;
-        let mut last_path = 0;
-        for row in display_rows
-            .iter()
-            .skip(first_visible)
-            .take(visible_rows.max(1))
-        {
-            if let LibraryDisplayRow::Tracks(row_tracks) = row {
-                first_path.get_or_insert(row_tracks[0]);
-                last_path = *row_tracks.last().unwrap();
+        if grouped {
+            let pad = LIBRARY_PAGE_SIZE / 4;
+            let row_start = first_visible.saturating_sub(pad);
+            let row_end = (first_visible + visible_rows + pad).min(display_rows.len());
+            let mut visible_paths = Vec::new();
+            for row in &display_rows[row_start..row_end] {
+                if let LibraryDisplayRow::Tracks(row_tracks) = row {
+                    for &idx in row_tracks {
+                        if let Some(path) = self.library_paths.get(idx) {
+                            visible_paths.push(path.clone());
+                        }
+                    }
+                }
             }
-        }
-        if let Some(first) = first_path {
-            let start = first.saturating_sub(LIBRARY_PAGE_SIZE / 4);
-            let end = (start + LIBRARY_PAGE_SIZE)
-                .min(self.library_paths.len())
-                .max(last_path + 1);
-            self.request_library_page(start, end, cx);
+            self.request_library_page_paths(visible_paths, cx);
+        } else {
+            let mut first_path = None;
+            let mut last_path = 0;
+            for row in display_rows
+                .iter()
+                .skip(first_visible)
+                .take(visible_rows.max(1))
+            {
+                if let LibraryDisplayRow::Tracks(row_tracks) = row {
+                    first_path.get_or_insert(row_tracks[0]);
+                    last_path = *row_tracks.last().unwrap();
+                }
+            }
+            if let Some(first) = first_path {
+                let start = first.saturating_sub(LIBRARY_PAGE_SIZE / 4);
+                let end = (start + LIBRARY_PAGE_SIZE)
+                    .min(self.library_paths.len())
+                    .max(last_path + 1);
+                self.request_library_page(start, end, cx);
+            }
         }
         let sticky_folder = grouped
             .then(|| sticky_library_folder(&display_rows, scroll_y))
@@ -1110,176 +1307,220 @@ impl MusicDesk {
                 .on_click(cx.listener(|this, _, _, cx| this.scan_library(cx)))
                 .into_any_element(),
         ];
-        div()
-            .size_full()
-            .relative()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .child(ui::page_header(
-                "让收藏井然有序",
-                Some(if self.settings.library_folders.len() == 1 {
-                    self.settings.library_folders[0].path.display().to_string()
-                } else if self.settings.library_folders.is_empty() {
-                    "导入音乐，整理标签与歌词".into()
-                } else {
-                    format!("{} 个音乐文件夹", self.settings.library_folders.len())
-                }),
-                header_actions,
-            ))
-            .child(
-                div()
-                    .px(px(ui::metrics::GUTTER))
-                    .pb(px(12.))
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.))
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .flex_basis(px(340.))
-                                    .max_w(px(420.))
-                                    .min_w(px(150.))
-                                    .child(
-                                        TextInput::new(&self.library_filter)
-                                            .h(px(34.))
-                                            .prefix(ui::icon("search", 15., muted())),
-                                    ),
-                            )
-                            .child(div().flex_1())
-                            .child(
-                                ui::control_track()
-                                    .child(
-                                        ui::toggle_button(
-                                            "library-group-folders",
-                                            "blocks",
-                                            if self.settings.library_group_by_folder {
-                                                "取消按文件夹分组"
-                                            } else {
-                                                "按文件夹分组"
-                                            },
-                                            self.settings.library_group_by_folder,
-                                        )
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| {
-                                                this.settings.library_group_by_folder =
-                                                    !this.settings.library_group_by_folder;
-                                                this.library_collapsed_folders.clear();
-                                                this.persist_preferences(cx);
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        ui::toggle_button(
-                                            "library-batch",
-                                            if self.library_batch {
-                                                "x"
-                                            } else {
-                                                "list-checks"
-                                            },
-                                            if self.library_batch {
-                                                "退出批量管理"
-                                            } else {
-                                                "批量管理 · Ctrl+A 全选"
-                                            },
-                                            self.library_batch,
-                                        )
-                                        .on_click(
-                                            cx.listener(|this, _, window, cx| {
-                                                this.library_batch = !this.library_batch;
-                                                this.focus_handle.focus(window);
-                                                cx.notify();
-                                            }),
-                                        ),
-                                    )
-                                    .child(self.library_sort_menu()),
-                            )
-                            .child(
-                                ui::control_track().children(
-                                    [
-                                        (true, "layout-grid", "宫格视图"),
-                                        (false, "list", "列表视图"),
-                                    ]
-                                    .into_iter()
-                                    .map(|(on, glyph, tip)| {
-                                        ui::toggle_button(
-                                            if on {
-                                                "library-grid"
-                                            } else {
-                                                "library-list-view"
-                                            },
-                                            glyph,
-                                            tip,
-                                            grid == on,
-                                        )
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.settings.library_grid = on;
-                                                this.scrollers
-                                                    .library
-                                                    .scroll_to_item(0, ScrollStrategy::Top);
-                                                this.persist_preferences(cx);
-                                            }),
-                                        )
-                                    }),
-                                ),
-                            ),
-                    )
-                    .when(!self.watch_report.is_empty() && !self.matching_busy, |d| {
-                        d.child(
-                            div().h(px(44.)).flex_none().overflow_hidden().child(
-                                div()
-                                    .id("library-match-report")
-                                    .child(label(self.watch_report.clone()))
-                                    .scrollable(ScrollbarAxis::Vertical),
-                            ),
-                        )
+        div().size_full().min_h_0().flex().flex_col().child(
+            div()
+                .id("library-dnd-surface")
+                .size_full()
+                .relative()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                    if this.library_drag_active {
+                        this.library_drag_active = false;
+                        this.library_drag_origin = None;
+                        return;
+                    }
+                    this.library_import_external(paths.paths().to_vec(), cx);
+                }))
+                .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, _| {
+                    if event.pressed_button != Some(MouseButton::Left) {
+                        this.library_drag_active = false;
+                        this.library_drag_origin = None;
+                        return;
+                    }
+                    if !this.library_drag_active
+                        && let Some((origin, paths)) = this.library_drag_origin.as_ref()
+                    {
+                        let dx = f32::from(event.position.x - origin.x);
+                        let dy = f32::from(event.position.y - origin.y);
+                        if dx * dx + dy * dy >= 49.0 {
+                            let paths = paths.clone();
+                            this.library_drag_origin = None;
+                            this.library_drag_active = true;
+                            let _ = crate::file_actions::start_external_drag(window, &paths);
+                        }
+                    }
+                }))
+                .child(ui::page_header(
+                    "本地曲库",
+                    Some(if self.settings.library_folders.len() == 1 {
+                        self.settings.library_folders[0].path.display().to_string()
+                    } else if self.settings.library_folders.is_empty() {
+                        "添加文件夹开始管理音乐".into()
+                    } else {
+                        format!("{} 个音乐文件夹", self.settings.library_folders.len())
                     }),
-            )
-            .when(!grid && count > 0, |d| {
-                d.child(
+                    header_actions,
+                ))
+                .child(
                     div()
                         .px(px(ui::metrics::GUTTER))
-                        .pb(px(8.))
+                        .pb(px(12.))
                         .flex_none()
                         .flex()
-                        .items_center()
-                        .gap(px(12.))
-                        .child(label("歌曲 / 歌手 / 专辑").flex_1().min_w_0())
-                        .when(self.workspace_width >= 680., |d| {
-                            d.child(label("时长").w(px(48.)).flex_none())
-                        })
-                        .when(self.workspace_width >= 780., |d| {
-                            d.child(label("修改时间").w(px(118.)).flex_none())
-                        })
-                        .when(self.workspace_width >= 960., |d| {
-                            d.child(label("创建时间").w(px(118.)).flex_none())
-                        })
-                        .child(label("格式").w(px(48.)).flex_none()),
+                        .flex_col()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .flex_basis(px(340.))
+                                        .max_w(px(420.))
+                                        .min_w(px(150.))
+                                        .child(
+                                            TextInput::new(&self.library_filter)
+                                                .h(px(34.))
+                                                .prefix(ui::icon("search", 15., muted())),
+                                        ),
+                                )
+                                .child(div().flex_1())
+                                .child(
+                                    ui::control_track()
+                                        .child(
+                                            ui::toggle_button(
+                                                "library-group-folders",
+                                                "blocks",
+                                                if self.settings.library_group_by_folder {
+                                                    "取消按文件夹分组"
+                                                } else {
+                                                    "按文件夹分组"
+                                                },
+                                                self.settings.library_group_by_folder,
+                                            )
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.settings.library_group_by_folder =
+                                                        !this.settings.library_group_by_folder;
+                                                    this.library_collapsed_folders.clear();
+                                                    this.scrollers
+                                                        .library
+                                                        .scroll_to_item(0, ScrollStrategy::Top);
+                                                    this.persist_preferences(cx);
+                                                }),
+                                            ),
+                                        )
+                                        .child(
+                                            ui::toggle_button(
+                                                "library-batch",
+                                                if self.library_batch {
+                                                    "x"
+                                                } else {
+                                                    "list-checks"
+                                                },
+                                                if self.library_batch {
+                                                    "退出批量管理"
+                                                } else {
+                                                    "批量管理 · Ctrl+A 全选"
+                                                },
+                                                self.library_batch,
+                                            )
+                                            .on_click(
+                                                cx.listener(|this, _, window, cx| {
+                                                    this.library_batch = !this.library_batch;
+                                                    this.focus_handle.focus(window);
+                                                    cx.notify();
+                                                }),
+                                            ),
+                                        )
+                                        .child(self.library_sort_menu()),
+                                )
+                                .child(
+                                    ui::control_track().children(
+                                        [
+                                            (true, "layout-grid", "宫格视图"),
+                                            (false, "list", "列表视图"),
+                                        ]
+                                        .into_iter()
+                                        .map(
+                                            |(on, glyph, tip)| {
+                                                ui::toggle_button(
+                                                    if on {
+                                                        "library-grid"
+                                                    } else {
+                                                        "library-list-view"
+                                                    },
+                                                    glyph,
+                                                    tip,
+                                                    grid == on,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.settings.library_grid = on;
+                                                    if on {
+                                                        this.settings.library_group_by_folder =
+                                                            false;
+                                                    }
+                                                    this.scrollers
+                                                        .library
+                                                        .scroll_to_item(0, ScrollStrategy::Top);
+                                                    this.persist_preferences(cx);
+                                                }))
+                                            },
+                                        ),
+                                    ),
+                                ),
+                        )
+                        .when(!self.watch_report.is_empty() && !self.matching_busy, |d| {
+                            d.child(
+                                div().h(px(44.)).flex_none().overflow_hidden().child(
+                                    div()
+                                        .id("library-match-report")
+                                        .pr(px(ui::metrics::SCROLLBAR_GUTTER))
+                                        .child(label(self.watch_report.clone()))
+                                        .scrollable(ScrollbarAxis::Vertical),
+                                ),
+                            )
+                        }),
                 )
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .when(count > 0, |d| d.child(list))
-                    .when(count == 0, |d| {
-                        d.child(workspace::empty(
-                            "library",
-                            "这里还没有歌曲",
-                            "导入文件夹，或调整筛选条件",
-                        ))
-                    }),
-            )
-            .child(self.library_footer(count, cx))
+                .when(!grid && count > 0, |d| {
+                    d.child(
+                        div()
+                            .px(px(ui::metrics::GUTTER))
+                            .pb(px(8.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(px(12.))
+                            .child(label("歌曲 / 歌手 / 专辑").flex_1().min_w_0())
+                            .when(self.workspace_width >= 680., |d| {
+                                d.child(label("时长").w(px(48.)).flex_none())
+                            })
+                            .when(self.workspace_width >= 780., |d| {
+                                d.child(label("修改时间").w(px(118.)).flex_none())
+                            })
+                            .when(self.workspace_width >= 960., |d| {
+                                d.child(label("创建时间").w(px(118.)).flex_none())
+                            })
+                            .child(label("格式").w(px(48.)).flex_none()),
+                    )
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .when(count > 0, |d| {
+                            d.child(ui::fade_panel(
+                                "library-list-view-transition",
+                                self.anim.lib_view_seq,
+                                div().size_full().child(list),
+                            ))
+                        })
+                        .when(count == 0, |d| {
+                            d.child(workspace::empty(
+                                "library",
+                                "暂无歌曲",
+                                "添加音乐文件夹或调整筛选条件",
+                            ))
+                        }),
+                )
+                .child(self.library_footer(count, cx)),
+        )
     }
     pub(crate) fn render_match_report_dialog(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(report) = self.match_report.as_ref() else {
@@ -1293,8 +1534,8 @@ impl MusicDesk {
                     .py(px(10.))
                     .child(ui::empty_state(
                         "check",
-                        "全部匹配成功",
-                        "所选歌曲都已补全，不需要手动处理",
+                        "全部匹配完成",
+                        "所选歌曲已全部写入",
                     ))
                     .into_any_element(),
             );
@@ -1347,15 +1588,17 @@ impl MusicDesk {
                             div()
                                 .id("match-report-scroll")
                                 .size_full()
+                                .pl(px(16.))
+                                .pr(px(22.))
                                 .py(px(8.))
                                 .scrollable(ScrollbarAxis::Vertical)
                                 .child(div().w_full().flex().flex_col().children(rows)),
                         ),
                     )
                     .child(ui::dialog_footer(
-                        Some("失败项保持在曲库中，可稍后重试".into()),
+                        Some("失败项保留原状，可稍后重试".into()),
                         vec![
-                            ui::button("match-report-done", "知道了")
+                            ui::icon_button_primary("match-report-done", "check", "知道了", true)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.match_report = None;
                                     this.close_overlay(crate::overlays::Overlay::MatchReport, cx);
@@ -1380,8 +1623,8 @@ impl MusicDesk {
                         this.dismiss_top_layer(cx);
                     }))
                     .child(ui::dialog_header(
-                        "管理音乐文件夹",
-                        Some("每个文件夹可单独设定扫描与新文件匹配策略".into()),
+                        "音乐文件夹",
+                        Some("独立配置各目录的扫描与自动匹配".into()),
                         Some(
                             ui::icon_button("library-folders-close", "x", "关闭")
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1399,7 +1642,8 @@ impl MusicDesk {
                             div()
                                 .id("library-folders-scroll")
                                 .size_full()
-                                .px(px(20.))
+                                .pl(px(20.))
+                                .pr(px(26.))
                                 .py(px(16.))
                                 .scrollable(ScrollbarAxis::Vertical)
                                 .child(self.library_folder_preferences(cx)),
@@ -1411,7 +1655,7 @@ impl MusicDesk {
                             self.settings.library_folders.len()
                         )),
                         vec![
-                            ui::button("library-folders-done", "完成")
+                            ui::icon_button_primary("library-folders-done", "check", "完成", true)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.close_overlay(
                                         crate::overlays::Overlay::LibraryFolders,
@@ -1470,16 +1714,16 @@ impl MusicDesk {
                             )),
                     )
                     .child(
-                        ui::button("cancel-tag-matching", "停止").on_click(cx.listener(
-                            |this, _, _, _| this.match_cancel.store(true, Ordering::Relaxed),
-                        )),
+                        ui::icon_button_danger("cancel-tag-matching", "square", "停止批量自动匹配")
+                            .on_click(cx.listener(|this, _, _, _| {
+                                this.match_cancel.store(true, Ordering::Relaxed)
+                            })),
                     )
                     .into_any_element(),
             );
         } else if writable {
             actions.push(
-                ui::button("auto-match-selection", "自动匹配")
-                    .child(ui::icon("scan-search", 14., muted()))
+                ui::primary_button("auto-match-selection", "scan-search", "自动匹配")
                     .on_click(cx.listener(|this, _, _, cx| {
                         let paths = this.selected_paths.iter().cloned().collect();
                         this.run_auto_match_paths(paths, false, cx);
@@ -1490,6 +1734,104 @@ impl MusicDesk {
         ui::status_bar(summary, actions)
             .relative()
             .children(ui::layout_probe("library-footer"))
+    }
+
+    pub(crate) fn library_import_external(
+        &mut self,
+        dropped: Vec<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut folders = Vec::new();
+        let mut files = Vec::new();
+        for path in dropped {
+            if path.is_dir() {
+                if !self
+                    .settings
+                    .library_folders
+                    .iter()
+                    .any(|f| f.path == path || path.starts_with(&f.path))
+                {
+                    folders.push(path);
+                }
+            } else if crate::domain::supported_audio_path(&path) {
+                files.push(path);
+            }
+        }
+        if !folders.is_empty() {
+            let added = folders.len();
+            for folder in folders {
+                self.settings
+                    .library_folders
+                    .push(crate::settings::LibraryFolder {
+                        path: folder,
+                        auto_scan: true,
+                        auto_match: false,
+                    });
+            }
+            if let Err(error) = crate::settings::save_settings(&self.settings) {
+                self.show_toast(&format!("保存曲库文件夹失败：{error}"), true, cx);
+                return;
+            }
+            self.scan_library(cx);
+            self.show_toast(&format!("已添加 {added} 个曲库文件夹并开始扫描"), false, cx);
+        }
+        if files.is_empty() {
+            if self.settings.library_folders.is_empty() {
+                self.show_toast("未检测到支持的音频文件或文件夹", false, cx);
+            }
+            return;
+        }
+        let index = self.library_index.clone();
+        let task = self.runtime.spawn_blocking(move || {
+            let mut imported = Vec::new();
+            for path in files {
+                let Ok(meta) = std::fs::metadata(&path) else {
+                    continue;
+                };
+                let modified = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                if let Ok(track) = crate::library::read_track_summary(&path) {
+                    crate::index::store_track(index.as_ref(), &path, meta.len(), modified, &track);
+                    imported.push(track);
+                }
+            }
+            imported
+        });
+        cx.spawn(async move |this, cx| {
+            let imported = task.await.unwrap_or_default();
+            let _ = this.update(cx, |this, cx| {
+                if imported.is_empty() {
+                    this.show_toast("未能读取拖入的音频文件", true, cx);
+                    return;
+                }
+                let count = imported.len();
+                let use_fallback =
+                    this.library_index.is_none() || !this.library_fallback.is_empty();
+                for track in imported {
+                    if use_fallback {
+                        let path = track.path.clone();
+                        if let Some(pos) = this
+                            .library_fallback
+                            .iter()
+                            .position(|existing| existing.path == path)
+                        {
+                            this.library_fallback[pos] = track.clone();
+                        } else {
+                            this.library_fallback.push(track.clone());
+                        }
+                    }
+                    this.insert_library_cache(track);
+                }
+                this.library_view_signature = None;
+                this.refresh_library_view(cx);
+                this.show_toast(&format!("已导入 {count} 首音频到曲库"), false, cx);
+            });
+        })
+        .detach();
     }
 }
 #[cfg(test)]

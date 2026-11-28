@@ -6,7 +6,11 @@ use gpui_component::input::TextInput;
 impl MusicDesk {
     pub(crate) fn sync_lyric_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // TTML is the working format so changing a sentence cannot discard word/secondary tracks.
-        let text = self.lyric_document.render(lyrics::Output::Ttml);
+        let text = if self.lyric_document.lines.is_empty() {
+            String::new()
+        } else {
+            self.lyric_document.render(lyrics::Output::Ttml)
+        };
         // The document was just edited in place; reparsing would throw away the
         // stable line ids the edit is anchored to, so only the source text changes.
         self.replace_lyric_source_keeping_document(text, window, cx);
@@ -303,6 +307,9 @@ impl MusicDesk {
                 cx.stop_propagation();
             }
             "delete" | "backspace" => {
+                if self.lyric_mode == lyrics::Mode::Preview {
+                    return;
+                }
                 if self.lyric_mode == lyrics::Mode::Timing {
                     if let Some(l) = self.lyric_document.lines.get_mut(self.lyric_line) {
                         l.time_ms = None;
@@ -357,20 +364,31 @@ impl MusicDesk {
         self.lyric_select_line(self.lyric_line, window, cx);
     }
     fn lyric_play(&mut self, cx: &mut Context<Self>) {
-        if self.playback.as_ref().is_some_and(|p| p.sink.empty()) {
-            self.playback = None;
-        }
-        if let Some(p) = self.playback.as_ref() {
-            if p.sink.is_paused() {
-                p.sink.play();
-            } else {
-                p.sink.pause();
+        if let Some(p) = self.lyric_playback()
+            && !p.sink.empty()
+        {
+            let was_paused = p.sink.is_paused();
+            self.audition.set_speed(self.lyric_speed);
+            self.audition.toggle_pause();
+            if was_paused {
+                self.start_audition_ticker(cx);
             }
-        } else if let Some(path) = self.selected_library_path.as_ref() {
-            match lyrics::Playback::open(path) {
-                Ok(p) => {
-                    p.sink.set_speed(self.lyric_speed);
-                    self.playback = Some(p);
+            cx.notify();
+            return;
+        }
+        if let Some(path) = self.selected_library_path.clone() {
+            self.set_local_audition_queue(&path);
+            self.reset_audition_request();
+            let track = self.local_audition_track(path.clone());
+            self.audition.set_speed(self.lyric_speed);
+            match self.audition.play_local(track, path) {
+                Ok(()) => {
+                    self.set_audition_lyrics(self.lyric_document.clone(), 0);
+                    self.lyric_last_followed_line = None;
+                    if self.settings.lyric_follow_playback {
+                        self.scrollers.lyric_motion.request_snap(0);
+                    }
+                    self.start_audition_ticker(cx);
                 }
                 Err(e) => self.status = format!("播放失败：{e}"),
             }
@@ -387,8 +405,7 @@ impl MusicDesk {
             return;
         }
         let Some(playback) = self
-            .playback
-            .as_ref()
+            .lyric_playback()
             .filter(|p| !p.sink.is_paused() && !p.sink.empty())
         else {
             self.status = "请先播放音频，再按 F / G / H 打轴".into();
@@ -442,27 +459,49 @@ impl MusicDesk {
         }
     }
     fn lyric_jump(&mut self, time: u64, cx: &mut Context<Self>) {
-        if self.playback.is_none() {
+        if self.lyric_playback().is_none() {
             self.lyric_play(cx);
         }
-        if let Some(p) = &self.playback {
-            match p.sink.try_seek(std::time::Duration::from_millis(time)) {
-                Ok(()) => p.sink.play(),
+        if self.lyric_playback().is_some() {
+            match self.audition.seek_ms(time) {
+                Ok(()) => {
+                    if let Some(p) = self.lyric_playback() {
+                        p.sink.play();
+                    }
+                    self.update_audition_lyric_line(time);
+                    self.start_audition_ticker(cx);
+                }
                 Err(e) => self.status = format!("跳转失败：{e}"),
             }
         }
+        self.lyric_last_followed_line = None;
         if self.settings.lyric_follow_playback {
             self.lyric_timeline.follow(time, self.lyric_audio_duration);
+            let line = lyrics::playing_line(&self.lyric_document.lines, time);
+            self.scrollers.lyric_motion.request_snap(line.unwrap_or(0));
+            self.lyric_last_followed_line = line;
         }
         cx.notify();
     }
     fn lyric_seek(&mut self, delta: i64, cx: &mut Context<Self>) {
-        if let Some(p) = self.playback.as_ref() {
-            let pos = p.sink.get_pos().as_millis() as u64;
-            if let Err(e) = p.sink.try_seek(std::time::Duration::from_millis(
-                pos.saturating_add_signed(delta),
-            )) {
-                self.status = format!("跳转失败：{e}");
+        if let Some(pos) = self
+            .lyric_playback()
+            .map(|p| p.sink.get_pos().as_millis() as u64)
+        {
+            let target = pos.saturating_add_signed(delta);
+            match self.audition.seek_ms(target) {
+                Ok(()) => {
+                    self.update_audition_lyric_line(target);
+                    self.lyric_last_followed_line = None;
+                    if self.settings.lyric_follow_playback {
+                        self.lyric_timeline
+                            .follow(target, self.lyric_audio_duration);
+                        let line = lyrics::playing_line(&self.lyric_document.lines, target);
+                        self.scrollers.lyric_motion.request_snap(line.unwrap_or(0));
+                        self.lyric_last_followed_line = line;
+                    }
+                }
+                Err(e) => self.status = format!("跳转失败：{e}"),
             }
         }
         cx.notify();
@@ -677,8 +716,13 @@ impl MusicDesk {
         );
         if self.scrollers.lyric_layout.borrow().as_ref() != Some(&layout_key) {
             let top = self.scrollers.lyrics.logical_scroll_top();
+            let safe_top = ListOffset {
+                item_ix: top.item_ix.min(length),
+                offset_in_item: top.offset_in_item.max(px(0.)),
+            };
+            self.scrollers.lyric_motion.stop();
             self.scrollers.lyrics.reset(length + 1);
-            self.scrollers.lyrics.scroll_to(top);
+            self.scrollers.lyrics.scroll_to(safe_top);
             *self.scrollers.lyric_layout.borrow_mut() = Some(layout_key);
         }
         let tail_height = self.scrollers.lyrics.viewport_bounds().size.height / 2.;
@@ -688,7 +732,7 @@ impl MusicDesk {
                 let Some(l) = d.lines.get(i).cloned() else {
                     return div().w_full().h(tail_height).into_any_element();
                 };
-                let playing_line = this.playback.as_ref().and_then(|p| {
+                let playing_line = this.lyric_playback().and_then(|p| {
                     lyrics::playing_line(&d.lines, p.sink.get_pos().as_millis() as u64)
                 });
                 let active = this.lyric_selection.contains(&i) || i == this.lyric_line;
@@ -767,6 +811,7 @@ impl MusicDesk {
                                             d.children(runs.iter().map(|r| {
                                                 div()
                                                     .flex_none()
+                                                    .max_w_full()
                                                     .flex()
                                                     .flex_col()
                                                     .items_center()
@@ -789,8 +834,7 @@ impl MusicDesk {
                                     .children(l.words.iter().enumerate().map(|(wi, w)| {
                                         let seek = w.start;
                                         let position = this
-                                            .playback
-                                            .as_ref()
+                                            .lyric_playback()
                                             .map(|p| p.sink.get_pos().as_millis() as u64);
                                         div()
                                             .id(("lyric-row-word", wi))
@@ -803,6 +847,8 @@ impl MusicDesk {
                                                 None
                                             })
                                             .flex_none()
+                                            .max_w_full()
+                                            .min_w_0()
                                             .cursor_pointer()
                                             .tooltip({
                                                 let text = w.text.clone();
@@ -975,28 +1021,16 @@ impl MusicDesk {
                 vec![
                     ui::icon_button("lyric-back", "arrow-left", "返回标签编辑")
                         .on_click(cx.listener(|this, _, _, cx| {
+                            this.leave_lyric_workspace(cx);
                             this.lyric_editor_open = false;
-                            this.lyric_calibration.stop();
-                            this.playback = None;
-                            this.lyric_analysis_cancel.store(true, Ordering::Relaxed);
-                            this.cancel_timeline_drag();
-                            cx.notify();
                         }))
                         .into_any_element(),
                 ],
                 "歌词工作台",
-                Some(
-                    self.selected_library_path
-                        .as_ref()
-                        .and_then(|path| path.file_name())
-                        .map(|name| {
-                            format!(
-                                "{} · 逐句、原文与打轴共用同一份歌词",
-                                name.to_string_lossy()
-                            )
-                        })
-                        .unwrap_or_else(|| "逐句、原文与打轴共用同一份歌词".into()),
-                ),
+                self.selected_library_path
+                    .as_ref()
+                    .and_then(|path| path.file_name())
+                    .map(|name| name.to_string_lossy().to_string()),
                 vec![
                     ui::icon_button("lyric-import", "file-input", "导入歌词")
                         .on_click(
@@ -1030,6 +1064,7 @@ impl MusicDesk {
                     .pb(px(12.))
                     .flex_none()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(px(8.))
                     .child(
@@ -1056,27 +1091,63 @@ impl MusicDesk {
                                             return;
                                         }
                                         let source = this.lyrics_input.read(cx).value().to_string();
-                                        if let Err(e) = lyrics::validate_source(&source) {
-                                            this.status = format!("请先修正歌词原文：{e}");
+                                        let trimmed = source.trim_start();
+                                        if trimmed.starts_with('<')
+                                            && roxmltree::Document::parse(trimmed).is_err()
+                                        {
+                                            this.status =
+                                                "TTML XML 语法有误，请先在原文中修复标签".into();
                                             cx.notify();
                                             return;
                                         }
+                                        if let Err(e) = lyrics::validate_source(&source) {
+                                            this.status =
+                                                format!("时间校验提示（保存前需修正）：{e}");
+                                        }
                                         this.lyric_document = lyrics::Document::parse(&source);
+                                        this.sync_audition_lyric_document();
                                         this.lyric_calibration.stop();
                                         this.lyric_mode = tab;
                                         if tab == lyrics::Mode::Calibration {
-                                            this.playback = None;
+                                            this.audition.pause();
                                         }
                                         if tab == lyrics::Mode::Structure {
                                             this.lyric_structure_select(0, window, cx);
                                         }
-                                        this.lyric_select_line(
-                                            this.lyric_line.min(
-                                                this.lyric_document.lines.len().saturating_sub(1),
-                                            ),
-                                            window,
-                                            cx,
-                                        );
+                                        let playing_line = this
+                                            .lyric_playback()
+                                            .map(|p| p.sink.get_pos().as_millis() as u64)
+                                            .and_then(|pos| {
+                                                lyrics::playing_line(
+                                                    &this.lyric_document.lines,
+                                                    pos,
+                                                )
+                                            });
+                                        let follow_playing =
+                                            matches!(
+                                                tab,
+                                                lyrics::Mode::Preview
+                                                    | lyrics::Mode::Lines
+                                                    | lyrics::Mode::Words
+                                                    | lyrics::Mode::Timing
+                                            ) && this.settings.lyric_follow_playback
+                                                && playing_line.is_some();
+                                        let target_select = this
+                                            .lyric_line
+                                            .min(this.lyric_document.lines.len().saturating_sub(1));
+                                        if follow_playing {
+                                            this.lyric_select_line_without_scroll(
+                                                target_select,
+                                                window,
+                                                cx,
+                                            );
+                                            this.lyric_last_followed_line = playing_line;
+                                            if let Some(line) = playing_line {
+                                                this.scrollers.lyric_motion.request_snap(line);
+                                            }
+                                        } else {
+                                            this.lyric_select_line(target_select, window, cx);
+                                        }
                                         this.lyric_word_select(this.lyric_word, window, cx);
                                         cx.notify();
                                     },
@@ -1136,13 +1207,27 @@ impl MusicDesk {
                     .flex()
                     .when(!wide_editor, |d| d.flex_col())
                     .when(mode == lyrics::Mode::Raw, |d| {
-                        d.child(TextInput::new(&self.lyrics_input).size_full())
+                        d.child(ui::fade_panel(
+                            "lyric-mode-raw",
+                            self.anim.lyric_mode_seq,
+                            div()
+                                .size_full()
+                                .child(TextInput::new(&self.lyrics_input).size_full()),
+                        ))
                     })
                     .when(mode == lyrics::Mode::Structure, |d| {
-                        d.child(self.render_lyric_structure(cx))
+                        d.child(ui::fade_box(
+                            "lyric-mode-structure",
+                            self.anim.lyric_mode_seq,
+                            self.render_lyric_structure(cx),
+                        ))
                     })
                     .when(mode == lyrics::Mode::Calibration, |d| {
-                        d.child(self.render_lyric_calibration(cx))
+                        d.child(ui::fade_panel(
+                            "lyric-mode-calibration",
+                            self.anim.lyric_mode_seq,
+                            self.render_lyric_calibration(cx),
+                        ))
                     })
                     .when(
                         !matches!(
@@ -1150,7 +1235,9 @@ impl MusicDesk {
                             lyrics::Mode::Raw | lyrics::Mode::Structure | lyrics::Mode::Calibration
                         ),
                         |d| {
-                            d.child(
+                            d.child(ui::fade_panel(
+                                "lyric-mode-list",
+                                self.anim.lyric_mode_seq,
                                 div()
                                     .relative()
                                     .flex_1()
@@ -1168,7 +1255,7 @@ impl MusicDesk {
                                         &self.scrollers.lyrics_bar,
                                         &self.scrollers.lyrics,
                                     )),
-                            )
+                            ))
                         },
                     )
                     .when(editing, |d| {
@@ -1215,30 +1302,38 @@ impl MusicDesk {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .children(
-                        [
-                            (lyrics::Output::Ttml, "TTML"),
-                            (lyrics::Output::Enhanced, "增强 LRC"),
-                            (lyrics::Output::Lrc, "LRC"),
-                            (lyrics::Output::Spl, "SPL"),
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, (format, title))| {
-                            ui::segment(("lyric-format", i), title, self.lyric_output == format)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.lyric_output = format;
-                                    this.status = if format == lyrics::Output::Ttml {
-                                        "TTML 保留逐词、翻译和声部"
-                                    } else if format == lyrics::Output::Lrc {
-                                        "注意：LRC 将丢弃逐词与声部；点击转换后才写入"
-                                    } else {
-                                        "注意：此格式不保留 TTML 声部和扩展标记"
-                                    }
-                                    .into();
-                                    cx.notify();
-                                }))
-                        }),
+                    .child(
+                        ui::control_track().children(
+                            [
+                                (lyrics::Output::Ttml, "TTML"),
+                                (lyrics::Output::Enhanced, "增强 LRC"),
+                                (lyrics::Output::Lrc, "LRC"),
+                                (lyrics::Output::Spl, "SPL"),
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(i, (format, title))| {
+                                ui::track_segment(
+                                    ("lyric-format", i),
+                                    title,
+                                    self.lyric_output == format,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.lyric_output = format;
+                                        this.status = if format == lyrics::Output::Ttml {
+                                            "TTML 保留逐词、翻译和声部"
+                                        } else if format == lyrics::Output::Lrc {
+                                            "注意：LRC 将丢弃逐词与声部；点击转换后才写入"
+                                        } else {
+                                            "注意：此格式不保留 TTML 声部和扩展标记"
+                                        }
+                                        .into();
+                                        cx.notify();
+                                    },
+                                ))
+                            }),
+                        ),
                     )
                     .child(div().flex_1())
                     .child(
@@ -1332,7 +1427,7 @@ impl MusicDesk {
                 .enumerate()
                 .map(|(i, w)| {
                     let seek = w.start;
-                    let playing = self.playback.as_ref().is_some_and(|p| {
+                    let playing = self.lyric_playback().is_some_and(|p| {
                         let t = p.sink.get_pos().as_millis() as u64;
                         t >= w.start && t < w.end
                     });
@@ -1419,41 +1514,49 @@ impl MusicDesk {
                             div()
                                 .flex()
                                 .flex_wrap()
-                                .gap_1()
-                                .children(
-                                    [("v1", "主唱（左）"), ("v2", "对唱（右）")]
-                                        .into_iter()
-                                        .enumerate()
-                                        .map(|(i, (voice, title))| {
-                                            ui::segment(
-                                                ("lyric-voice", i),
-                                                title,
-                                                self.lyric_voice.read(cx).value().as_str() == voice
-                                                    || (i == 0
-                                                        && self
-                                                            .lyric_voice
-                                                            .read(cx)
-                                                            .value()
-                                                            .is_empty()),
-                                            )
-                                            .on_click(
-                                                cx.listener(move |this, _, window, cx| {
-                                                    if this.flush_lyric_inputs(window, cx) {
-                                                        this.lyric_voice.update(cx, |input, cx| {
-                                                            input.set_value(voice, window, cx)
-                                                        });
-                                                        this.flush_lyric_inputs(window, cx);
-                                                    }
-                                                }),
-                                            )
-                                        }),
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    ui::control_track().children(
+                                        [("v1", "主唱（左）"), ("v2", "对唱（右）")]
+                                            .into_iter()
+                                            .enumerate()
+                                            .map(|(i, (voice, title))| {
+                                                ui::track_segment(
+                                                    ("lyric-voice", i),
+                                                    title,
+                                                    self.lyric_voice.read(cx).value().as_str()
+                                                        == voice
+                                                        || (i == 0
+                                                            && self
+                                                                .lyric_voice
+                                                                .read(cx)
+                                                                .value()
+                                                                .is_empty()),
+                                                )
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        if this.flush_lyric_inputs(window, cx) {
+                                                            this.lyric_voice.update(
+                                                                cx,
+                                                                |input, cx| {
+                                                                    input.set_value(
+                                                                        voice, window, cx,
+                                                                    )
+                                                                },
+                                                            );
+                                                            this.flush_lyric_inputs(window, cx);
+                                                        }
+                                                    },
+                                                ))
+                                            }),
+                                    ),
                                 )
                                 .child(
                                     div()
                                         .flex()
                                         .items_center()
                                         .gap_2()
-                                        .ml_2()
                                         .child(label("背景人声"))
                                         .child(
                                             ui::switch(
@@ -1740,13 +1843,11 @@ impl MusicDesk {
     }
     fn lyric_transport(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let pos = self
-            .playback
-            .as_ref()
+            .lyric_playback()
             .map(|p| p.sink.get_pos().as_millis() as u64)
             .unwrap_or(0);
         let paused = self
-            .playback
-            .as_ref()
+            .lyric_playback()
             .is_none_or(|p| p.sink.is_paused() || p.sink.empty());
         let playback = div()
             .flex()
@@ -1774,8 +1875,7 @@ impl MusicDesk {
                     "{} / {}",
                     lyrics::format_time(pos),
                     lyrics::format_time(
-                        self.playback
-                            .as_ref()
+                        self.lyric_playback()
                             .map(|p| p.duration_ms)
                             .filter(|d| *d > 0)
                             .unwrap_or_else(|| if self.lyric_audio_duration > 0 {
@@ -1810,8 +1910,8 @@ impl MusicDesk {
                     } else {
                         0.5
                     };
-                    if let Some(p) = &this.playback {
-                        p.sink.set_speed(this.lyric_speed);
+                    if this.lyric_playback().is_some() {
+                        this.audition.set_speed(this.lyric_speed);
                     }
                     cx.notify();
                 })),
@@ -1837,7 +1937,7 @@ impl MusicDesk {
                         if !this.flush_lyric_inputs(window, cx) {
                             return;
                         }
-                        this.playback = None;
+                        this.audition.pause();
                         this.open_overlay(crate::overlays::Overlay::Calibration, cx);
                         this.focus_handle.focus(window);
                         cx.notify();
@@ -1845,19 +1945,30 @@ impl MusicDesk {
                 ),
             )
             .child(
-                ui::segment(
+                ui::check_toggle(
                     "follow-playback",
                     "跟随播放",
                     self.settings.lyric_follow_playback,
                 )
+                .min_h(px(28.))
+                .h(px(28.))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.settings.lyric_follow_playback = !this.settings.lyric_follow_playback;
+                    this.lyric_last_followed_line = None;
+                    if this.settings.lyric_follow_playback
+                        && let Some(pos) = this
+                            .lyric_playback()
+                            .map(|p| p.sink.get_pos().as_millis() as u64)
+                    {
+                        let line = lyrics::playing_line(&this.lyric_document.lines, pos);
+                        this.scrollers.lyric_motion.request_snap(line.unwrap_or(0));
+                        this.lyric_last_followed_line = line;
+                    }
                     this.persist_preferences(cx);
                 })),
             );
         let can_stamp = self
-            .playback
-            .as_ref()
+            .lyric_playback()
             .is_some_and(|p| !p.sink.is_paused() && !p.sink.empty());
         div()
             .id("lyric-transport")
@@ -1876,29 +1987,43 @@ impl MusicDesk {
                         .flex_wrap()
                         .gap_1()
                         .child(
-                            ui::segment("capture-lines", "句轴", !self.lyric_word_capture)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    if this.flush_lyric_inputs(window, cx) {
-                                        this.finish_lyric_capture(window, cx);
-                                        this.lyric_word_capture = false;
-                                        this.lyric_select_line(this.lyric_line, window, cx);
-                                    }
-                                })),
+                            ui::control_track()
+                                .child(
+                                    ui::track_segment(
+                                        "capture-lines",
+                                        "句轴",
+                                        !self.lyric_word_capture,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, window, cx| {
+                                            if this.flush_lyric_inputs(window, cx) {
+                                                this.finish_lyric_capture(window, cx);
+                                                this.lyric_word_capture = false;
+                                                this.lyric_select_line(this.lyric_line, window, cx);
+                                            }
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    ui::track_segment(
+                                        "capture-words",
+                                        "词轴",
+                                        self.lyric_word_capture,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, window, cx| {
+                                            if this.flush_lyric_inputs(window, cx) {
+                                                this.finish_lyric_capture(window, cx);
+                                                this.lyric_document.prepare_words(this.lyric_line);
+                                                this.sync_lyric_document(window, cx);
+                                                this.lyric_word_capture = true;
+                                                this.lyric_word_select(0, window, cx);
+                                            }
+                                        },
+                                    )),
+                                ),
                         )
-                        .child(
-                            ui::segment("capture-words", "词轴", self.lyric_word_capture).on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    if this.flush_lyric_inputs(window, cx) {
-                                        this.finish_lyric_capture(window, cx);
-                                        this.lyric_document.prepare_words(this.lyric_line);
-                                        this.sync_lyric_document(window, cx);
-                                        this.lyric_word_capture = true;
-                                        this.lyric_word_select(0, window, cx);
-                                    }
-                                }),
-                            ),
-                        )
-                        .child(div().w(px(8.)).flex_none())
+                        .child(div().w(px(6.)).flex_none())
                         .when(self.lyric_word_capture, |d| {
                             d.children(
                                 [
@@ -1908,7 +2033,10 @@ impl MusicDesk {
                                 ]
                                 .into_iter()
                                 .map(|(id, text, mark)| {
-                                    ui::segment(id, text, false)
+                                    ui::button(id, text)
+                                        .h(px(28.))
+                                        .px(px(10.))
+                                        .text_size(px(12.))
                                         .when(!can_stamp, |d| d.opacity(0.35).cursor_default())
                                         .when(can_stamp, |d| {
                                             d.on_click(cx.listener(move |this, _, window, cx| {

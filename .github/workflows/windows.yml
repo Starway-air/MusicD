@@ -22,8 +22,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Check formatting
         run: cargo fmt --all -- --check
-      - name: Run tests
-        run: cargo test --workspace --locked
       - name: Locate Windows shader compiler
         shell: pwsh
         run: |
@@ -32,6 +30,8 @@ jobs:
             Select-Object -First 1
           if (-not $fxc) { throw "Windows SDK x64 fxc.exe was not found." }
           Add-Content $env:GITHUB_ENV "GPUI_FXC_PATH=$($fxc.FullName)"
+      - name: Run tests
+        run: cargo test --workspace --locked
       - name: Build Windows application
         run: cargo build --workspace --release --locked --target x86_64-pc-windows-msvc
       - name: Upload executable
@@ -55,8 +55,29 @@ jobs:
           name: musicdesk-windows-x64
           path: release-assets
       - name: Publish GitHub release
+        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$env:GITHUB_REF_NAME" --title "MusicDesk $env:GITHUB_REF_NAME" --generate-notes
-          gh release upload "$env:GITHUB_REF_NAME" release-assets/musicdesk.exe
+          $tag = $env:GITHUB_REF_NAME
+          $file = Get-Item -LiteralPath release-assets/musicdesk.exe
+          $sha256 = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          gh release create $tag --title "MusicDesk $tag" --generate-notes --verify-tag --draft
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $release = gh release view $tag --json body,url | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "$sha256  musicdesk.exe" | Set-Content -Encoding utf8NoBOM release-assets/musicdesk.exe.sha256
+          $encodedTag = [uri]::EscapeDataString($tag)
+          [ordered]@{
+            version = $tag.TrimStart('v')
+            url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$encodedTag/musicdesk.exe"
+            size = $file.Length
+            sha256 = $sha256
+            notes = $release.body ?? ''
+            html_url = $release.url
+            published_at = [DateTime]::UtcNow.ToString('o')
+          } | ConvertTo-Json | Set-Content -Encoding utf8NoBOM release-assets/update-windows-x64.json
+          gh release upload $tag release-assets/musicdesk.exe release-assets/musicdesk.exe.sha256 release-assets/update-windows-x64.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gh release edit $tag --draft=false
+          exit $LASTEXITCODE

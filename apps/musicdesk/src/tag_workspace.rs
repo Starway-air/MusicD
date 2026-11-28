@@ -33,14 +33,13 @@ impl MusicDesk {
                         .on_click(cx.listener(|this, _, _, cx| {
                             if !this.matching_busy {
                                 this.editor_open = false;
-                                this.playback = None;
                                 cx.notify();
                             }
                         }))
                         .into_any_element(),
                 ],
                 "手动匹配与编辑",
-                Some(format!("{filename} · 匹配后预览，保存时写入歌曲文件")),
+                Some(format!("{filename} · 确认后保存写入文件")),
                 vec![
                     ui::icon_button("configured-match", "scan-search", "按设置匹配标签")
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -128,42 +127,58 @@ impl MusicDesk {
             "筛选来源".to_string()
         };
         let open = self.match_source_menu_open;
-        ui::source_filter_trigger("match-source-filter", label, open).on_click(cx.listener(
-            |this, _, _, cx| {
-                this.match_source_menu_open = !this.match_source_menu_open;
-                cx.notify();
-            },
-        ))
+        div()
+            .relative()
+            .flex_none()
+            .child(
+                ui::source_filter_trigger("match-source-filter", label, open).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.match_source_menu_open = !open;
+                        cx.notify();
+                    }),
+                ),
+            )
+            .when(open, |d| {
+                let panel = div()
+                    .id("match-source-filter-floating")
+                    .w(px(340.))
+                    .occlude()
+                    .shadow_lg()
+                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                        this.match_source_menu_open = false;
+                        cx.notify();
+                    }))
+                    .child(self.match_source_filter_panel(cx));
+                d.child(ui::filter_popover(
+                    Corner::TopRight,
+                    ui::fade_panel("match-source-filter-panel", self.anim.popover_seq, panel),
+                ))
+            })
     }
 
     fn match_source_filter_panel(&self, cx: &mut Context<Self>) -> Div {
         let options =
             crate::source_filter::tag_options(self.match_capability_name(), &self.settings);
         let filter = self.match_source_filter.clone();
-        let mut rows: Vec<AnyElement> = Vec::new();
-        rows.push(
-            ui::checkbox("match-filter-all", "全部来源", !filter.any_hidden())
-                .w(px(150.))
-                .on_click(cx.listener(|_, _, window, cx| {
-                    window.dispatch_action(
-                        Box::new(crate::source_filter::ToggleSourceFilter {
-                            scope: 1,
-                            key: String::new(),
-                        }),
-                        cx,
-                    );
-                }))
-                .into_any_element(),
-        );
-        for (index, (key, name)) in options.iter().enumerate() {
-            let key = key.clone();
-            rows.push(
-                ui::checkbox(
-                    ("match-filter-source", index),
-                    name.clone(),
-                    filter.visible(&key),
-                )
-                .w(px(150.))
+        let visible = options
+            .iter()
+            .filter(|(key, _)| filter.visible(key))
+            .count();
+        let all_checked =
+            !options.is_empty() && filter.all_visible(options.iter().map(|(key, _)| key.as_str()));
+        let mut builtins: Vec<(String, String)> = Vec::new();
+        let mut plugins_list: Vec<(String, String)> = Vec::new();
+        for (key, name) in &options {
+            if key.starts_with("builtin:") {
+                builtins.push((key.clone(), name.clone()));
+            } else {
+                plugins_list.push((key.clone(), name.clone()));
+            }
+        }
+        let make_chip = |prefix: &'static str, index: usize, key: String, name: String| {
+            ui::filter_chip((prefix, index), name, filter.visible(&key))
                 .on_click(cx.listener(move |_, _, window, cx| {
                     window.dispatch_action(
                         Box::new(crate::source_filter::ToggleSourceFilter {
@@ -173,10 +188,68 @@ impl MusicDesk {
                         cx,
                     );
                 }))
-                .into_any_element(),
-            );
+                .into_any_element()
+        };
+        let mut sections = Vec::new();
+        if !builtins.is_empty() {
+            let total = builtins.len();
+            let vis = builtins.iter().filter(|(k, _)| filter.visible(k)).count();
+            sections.push(ui::SourceFilterSection {
+                title: "内置来源".into(),
+                subtitle: Some(format!("{vis}/{total}")),
+                header_action: None,
+                rows: builtins
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (k, n))| make_chip("match-filter-builtin", i, k, n))
+                    .collect(),
+            });
         }
-        ui::source_filter_panel(rows)
+        if !plugins_list.is_empty() {
+            let total = plugins_list.len();
+            let vis = plugins_list
+                .iter()
+                .filter(|(k, _)| filter.visible(k))
+                .count();
+            sections.push(ui::SourceFilterSection {
+                title: "已安装插件".into(),
+                subtitle: Some(format!("{vis}/{total}")),
+                header_action: None,
+                rows: plugins_list
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (k, n))| make_chip("match-filter-plugin", i, k, n))
+                    .collect(),
+            });
+        }
+        let toggle_all = ui::icon_button_active(
+            "match-filter-all",
+            "list-checks",
+            if all_checked {
+                "全部取消勾选"
+            } else {
+                "全部勾选"
+            },
+            all_checked,
+        )
+        .size(px(24.))
+        .on_click(cx.listener(|_, _, window, cx| {
+            window.dispatch_action(
+                Box::new(crate::source_filter::ToggleSourceFilter {
+                    scope: 1,
+                    key: String::new(),
+                }),
+                cx,
+            );
+        }))
+        .into_any_element();
+        ui::grouped_source_filter_panel(
+            "match-filter-scroll",
+            format!("{visible}/{}", options.len()),
+            all_checked,
+            toggle_all,
+            sections,
+        )
     }
     pub(crate) fn render_match_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
         ui::modal_scrim("match-dialog-overlay").child(ui::dialog_entrance(
@@ -188,14 +261,18 @@ impl MusicDesk {
                 .max_w(px(720.))
                 .h(px(if self.compact_layout { 420. } else { 560. }))
                 .max_h(px(640.))
-                .on_mouse_down_out(cx.listener(|this, _, _, cx| this.dismiss_top_layer(cx)))
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    if !this.match_source_menu_open {
+                        this.dismiss_top_layer(cx);
+                    }
+                }))
                 .child(ui::dialog_header(
                     match self.match_scope {
                         MatchScope::Single(3) => "匹配并覆盖歌词",
                         MatchScope::Single(8) => "匹配并覆盖封面",
                         _ => "按设置匹配标签",
                     },
-                    Some("候选按匹配度排序，选择后只写入当前选中的字段".into()),
+                    Some("按匹配度排序 · 仅写入勾选字段".into()),
                     Some(
                         div()
                             .flex()
@@ -207,6 +284,9 @@ impl MusicDesk {
                                 ui::icon_button("close-match-dialog", "x", "关闭候选窗口")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.candidate_scope.cancel();
+                                        this.candidate_searching = false;
+                                        this.match_source_menu_open = false;
+                                        this.match_candidates_all.clear();
                                         this.close_overlay(
                                             crate::overlays::Overlay::MatchPicker,
                                             cx,
@@ -217,14 +297,6 @@ impl MusicDesk {
                             .into_any_element(),
                     ),
                 ))
-                .when(self.match_source_menu_open, |d| {
-                    d.child(
-                        div()
-                            .px(px(20.))
-                            .pb(px(10.))
-                            .child(self.match_source_filter_panel(cx)),
-                    )
-                })
                 .child(self.candidate_list(cx).flex_1())
                 .child(ui::dialog_footer(
                     Some(if self.matching_busy {
@@ -298,28 +370,37 @@ impl MusicDesk {
                                                     .flex_col()
                                                     .gap_1()
                                                     .child(thumb)
-                                                    .child(
-                                                        div()
-                                                            .h(px(20.))
-                                                            .w_full()
-                                                            .truncate()
-                                                            .font_weight(FontWeight::MEDIUM)
-                                                            .child(c.song.title.clone()),
-                                                    )
-                                                    .child(
-                                                        label(c.song.album.clone())
-                                                            .w_full()
-                                                            .truncate(),
-                                                    )
-                                                    .child(
-                                                        label(format!(
+                                                    .child(ui::overflow_text(
+                                                        ("cover-cand-title", index),
+                                                        c.song.title.clone(),
+                                                        13.,
+                                                        FontWeight::MEDIUM,
+                                                        ui::tokens::text(),
+                                                        None,
+                                                        true,
+                                                    ))
+                                                    .child(ui::overflow_text(
+                                                        ("cover-cand-album", index),
+                                                        c.song.album.clone(),
+                                                        12.,
+                                                        FontWeight::NORMAL,
+                                                        ui::tokens::text_secondary(),
+                                                        None,
+                                                        true,
+                                                    ))
+                                                    .child(ui::overflow_text(
+                                                        ("cover-cand-artist", index),
+                                                        format!(
                                                             "{} · {}",
                                                             c.song.artist,
                                                             c.song.source_label()
-                                                        ))
-                                                        .w_full()
-                                                        .truncate(),
-                                                    )
+                                                        ),
+                                                        12.,
+                                                        FontWeight::NORMAL,
+                                                        ui::tokens::text_tertiary(),
+                                                        None,
+                                                        true,
+                                                    ))
                                                     .on_click(cx.listener(
                                                         move |this, _, window, cx| {
                                                             this.choose_candidate(index, window, cx)
@@ -372,16 +453,17 @@ impl MusicDesk {
                                                 .flex()
                                                 .items_center()
                                                 .gap(px(8.))
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .truncate()
-                                                        .text_size(px(13.))
-                                                        .line_height(px(18.))
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .child(c.song.title.clone()),
-                                                )
+                                                .child(div().flex_1().min_w_0().child(
+                                                    ui::overflow_text(
+                                                        ("tag-cand-title", index),
+                                                        c.song.title.clone(),
+                                                        13.,
+                                                        FontWeight::MEDIUM,
+                                                        ui::tokens::text(),
+                                                        None,
+                                                        true,
+                                                    ),
+                                                ))
                                                 .child(
                                                     div()
                                                         .flex_none()
@@ -395,18 +477,28 @@ impl MusicDesk {
                                                         .child(format!("{:.0}%", c.score * 100.)),
                                                 ),
                                         )
-                                        .child(
-                                            label(format!("{} · {}", c.song.artist, c.song.album))
-                                                .truncate(),
-                                        )
-                                        .child(
-                                            label(format!(
+                                        .child(ui::overflow_text(
+                                            ("tag-cand-artist", index),
+                                            format!("{} · {}", c.song.artist, c.song.album),
+                                            12.,
+                                            FontWeight::NORMAL,
+                                            ui::tokens::text_secondary(),
+                                            None,
+                                            true,
+                                        ))
+                                        .child(ui::overflow_text(
+                                            ("tag-cand-source", index),
+                                            format!(
                                                 "{} · {}",
                                                 c.song.source_label(),
                                                 c.song.duration_text()
-                                            ))
-                                            .truncate(),
-                                        ),
+                                            ),
+                                            11.5,
+                                            FontWeight::NORMAL,
+                                            ui::tokens::text_tertiary(),
+                                            None,
+                                            true,
+                                        )),
                                 )
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.choose_candidate(index, window, cx)
@@ -443,10 +535,14 @@ impl MusicDesk {
                         ),
                     )
                     .child(
-                        ui::button("search-match-candidates", "搜索")
-                            .h(px(34.))
-                            .min_w(px(64.))
-                            .on_click(cx.listener(|this, _, _, cx| this.find_candidates(cx))),
+                        ui::icon_button_primary(
+                            "search-match-candidates",
+                            "search",
+                            "搜索匹配候选",
+                            true,
+                        )
+                        .size(px(34.))
+                        .on_click(cx.listener(|this, _, _, cx| this.find_candidates(cx))),
                     ),
             )
             .child(
@@ -471,7 +567,7 @@ impl MusicDesk {
                             } else {
                                 "暂无候选"
                             },
-                            "可修改歌名和歌手后重新搜索",
+                            "修改关键词后重新搜索",
                         ))
                     }),
             )
@@ -484,7 +580,7 @@ impl MusicDesk {
             .flex_col()
             .gap(px(5.))
             .child(label(MetadataField::LABELS[index]))
-            .child(TextInput::new(input).w_full().h(px(34.)))
+            .child(TextInput::new(input).w_full().min_h(px(34.)))
     }
     fn tag_draft(&self, cx: &mut Context<Self>) -> Div {
         let cover = div()
@@ -593,7 +689,8 @@ impl MusicDesk {
                     .id("tag-draft-scroll")
                     .w(px(self.workspace_width))
                     .min_w_0()
-                    .px(px(20.))
+                    .pl(px(20.))
+                    .pr(px(28.))
                     .py(px(20.))
                     .flex()
                     .flex_col()
@@ -683,19 +780,38 @@ impl MusicDesk {
                                     ),
                             )
                             .child(
-                                ui::icon_text_button(
+                                ui::icon_button(
                                     "edit-lyric-document",
                                     "audio-lines",
-                                    "歌词工作台",
+                                    "打开歌词工作台",
                                 )
                                 .on_click(cx.listener(
                                     |this, _, _, cx| {
                                         *this.scrollers.lyric_layout.borrow_mut() = None;
+                                        this.scrollers.lyric_motion.stop();
+                                        this.lyric_last_followed_line = None;
                                         this.lyric_document = lyrics::Document::parse(
                                             &this.lyrics_input.read(cx).value(),
                                         );
                                         this.lyric_mode = lyrics::Mode::Preview;
                                         this.lyric_editor_open = true;
+                                        if let Some(pos) = this
+                                            .lyric_playback()
+                                            .map(|p| p.sink.get_pos().as_millis() as u64)
+                                        {
+                                            this.audition.set_speed(this.lyric_speed);
+                                            this.sync_audition_lyric_document();
+                                            if this.settings.lyric_follow_playback {
+                                                let line = lyrics::playing_line(
+                                                    &this.lyric_document.lines,
+                                                    pos,
+                                                );
+                                                this.scrollers
+                                                    .lyric_motion
+                                                    .request_snap(line.unwrap_or(0));
+                                                this.lyric_last_followed_line = line;
+                                            }
+                                        }
                                         cx.notify();
                                     },
                                 )),
@@ -781,16 +897,15 @@ impl MusicDesk {
         }
         let incoming = self.draft_metadata(cx);
         let mask = self.draft_field_mask(cx);
+        let year = incoming.year.trim();
         if mask[6]
-            && !incoming.year.is_empty()
-            && (incoming.year.len() != 4 || !incoming.year.bytes().all(|b| b.is_ascii_digit()))
+            && !year.is_empty()
+            && (year.len() != 4 || !year.bytes().all(|b| b.is_ascii_digit()))
         {
             return Some("年份应为四位数字，留空可清除");
         }
-        if mask[7]
-            && !incoming.track_number.trim().is_empty()
-            && incoming.track_number.parse::<u32>().is_err()
-        {
+        let track_number = incoming.track_number.trim();
+        if mask[7] && !track_number.is_empty() && track_number.parse::<u32>().is_err() {
             return Some("音轨序号应为非负整数，留空可清除");
         }
         let changed = MetadataField::ALL.into_iter().enumerate().any(|(i, f)| {
@@ -1014,12 +1129,26 @@ impl MusicDesk {
                             }),
                         ))
                         .child(
-                            ui::button("cover-zoom-fit", format!("{:.0}%", self.cover_zoom * 100.))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.cover_zoom = 1.;
-                                    this.cover_scroll.set_offset(point(px(0.), px(0.)));
-                                    cx.notify();
-                                })),
+                            div()
+                                .px(px(4.))
+                                .text_size(px(12.))
+                                .text_color(ui::tokens::text_secondary())
+                                .child(format!("{:.0}%", self.cover_zoom * 100.)),
+                        )
+                        .child(
+                            ui::icon_button(
+                                "cover-zoom-fit",
+                                "maximize",
+                                format!(
+                                    "恢复 100% 原始尺寸（当前 {:.0}%）",
+                                    self.cover_zoom * 100.
+                                ),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.cover_zoom = 1.;
+                                this.cover_scroll.set_offset(point(px(0.), px(0.)));
+                                cx.notify();
+                            })),
                         )
                         .child(ui::icon_button("cover-zoom-in", "plus", "放大").on_click(
                             cx.listener(|this, _, _, cx| {

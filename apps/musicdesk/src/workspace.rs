@@ -2,7 +2,7 @@
 use crate::*;
 use gpui::{prelude::*, *};
 use gpui_component::{
-    StyledExt, button::Button, input::TextInput, popup_menu::PopupMenuExt, scroll::ScrollbarAxis,
+    StyledExt, input::TextInput, popup_menu::PopupMenuExt, scroll::ScrollbarAxis, tooltip::Tooltip,
 };
 #[derive(Clone, PartialEq, serde::Deserialize, Action)]
 #[action(no_json)]
@@ -58,21 +58,12 @@ pub(crate) fn heading(text: impl Into<SharedString>) -> Div {
         .font_weight(FontWeight::SEMIBOLD)
         .child(text.into())
 }
-pub(crate) fn action(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<Div> {
-    ui::button(id, text)
-}
 pub(crate) fn chip(
     id: impl Into<ElementId>,
     text: impl Into<SharedString>,
     selected: bool,
 ) -> Stateful<Div> {
-    action(id, text)
-        .when(selected, |d| {
-            d.bg(ui::tokens::accent_soft())
-                .text_color(ui::tokens::accent())
-                .border_color(ui::tokens::accent_line())
-        })
-        .when(!selected, |d| d.text_color(muted()))
+    ui::choice_chip(id, text, selected)
 }
 pub(crate) fn empty(glyph: &'static str, title: &'static str, desc: &'static str) -> Div {
     ui::empty_state(glyph, title, desc)
@@ -107,18 +98,34 @@ impl MusicDesk {
         _: Rgba,
         _: Rgba,
     ) -> impl IntoElement {
-        let indices = search_order::ordered_indices(
+        let all_indices = search_order::ordered_indices(
             &self.results,
             &self.settings.download_sources,
             &self.search_source_filter,
             self.settings.search_sort,
             &self.search_query,
         );
+        let unplayable_in_view = all_indices
+            .iter()
+            .filter(|&&idx| self.unplayable_songs.contains(&self.results[idx].key()))
+            .count();
+        let indices: Vec<usize> = if self.hide_unplayable_search {
+            all_indices
+                .into_iter()
+                .filter(|&idx| !self.unplayable_songs.contains(&self.results[idx].key()))
+                .collect()
+        } else {
+            all_indices
+        };
         let count = indices.len();
+        let unhealthy_plugins: Vec<_> = plugins::unhealthy_plugins(3)
+            .into_iter()
+            .filter(|h| !self.dismissed_plugin_warnings.contains(&h.health_key))
+            .collect();
         let panel_open = self
             .selected_search
             .and_then(|index| self.results.get(index))
-            .is_some_and(|song| self.source_enabled(song.platform));
+            .is_some_and(|song| self.song_source_enabled(song));
         let row_width = (self.workspace_width
             - if panel_open {
                 search_panel_width(self.compact_layout)
@@ -133,11 +140,14 @@ impl MusicDesk {
                     .map(|row| {
                         let index = indices[row];
                         let song = &this.results[index];
+                        let song_for_play = song.clone();
+                        let playing_this = this.is_auditioning_key(&song.key());
                         div()
                             .id(("song", index))
                             .h(px(68.))
                             .w(px(row_width))
-                            .px(px(20.))
+                            .pl(px(20.))
+                            .pr(px(26.))
                             .flex()
                             .items_center()
                             .gap(px(12.))
@@ -150,14 +160,42 @@ impl MusicDesk {
                             .hover(|s| s.bg(surface()))
                             .child(
                                 div()
+                                    .id(("song-audition", index))
                                     .size(px(34.))
                                     .flex_none()
                                     .rounded(px(ui::metrics::RADIUS_CONTROL))
-                                    .bg(surface())
+                                    .bg(if playing_this {
+                                        ui::tokens::accent_soft()
+                                    } else {
+                                        surface()
+                                    })
+                                    .border_1()
+                                    .border_color(if playing_this {
+                                        ui::tokens::accent_line()
+                                    } else {
+                                        transparent_black().into()
+                                    })
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .child(ui::icon("music-2", 18., muted())),
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(ui::tokens::accent_soft()))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.audition_search_song(song_for_play.clone(), cx);
+                                    }))
+                                    .child(ui::icon(
+                                        if playing_this { "pause" } else { "play" },
+                                        16.,
+                                        if playing_this {
+                                            ui::tokens::accent()
+                                        } else {
+                                            muted()
+                                        },
+                                    )),
                             )
                             .child(
                                 div()
@@ -166,37 +204,50 @@ impl MusicDesk {
                                     .flex()
                                     .flex_col()
                                     .gap(px(2.))
-                                    .child(
-                                        div()
-                                            .text_size(px(13.))
-                                            .line_height(px(18.))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .line_clamp(2)
-                                            .child(song.title.clone()),
-                                    )
-                                    .child(
-                                        label(format!("{} · {}", song.artist, song.album))
-                                            .truncate(),
-                                    ),
+                                    .child(ui::overflow_text(
+                                        ("search-song-title", index),
+                                        song.title.clone(),
+                                        13.,
+                                        FontWeight::MEDIUM,
+                                        ui::tokens::text(),
+                                        None,
+                                        true,
+                                    ))
+                                    .child(ui::overflow_text(
+                                        ("search-song-meta", index),
+                                        if song.album.trim().is_empty() {
+                                            song.artist.clone()
+                                        } else {
+                                            format!("{} · {}", song.artist, song.album)
+                                        },
+                                        12.,
+                                        FontWeight::NORMAL,
+                                        muted(),
+                                        None,
+                                        true,
+                                    )),
                             )
                             .child(
                                 div()
+                                    .max_w(px(148.))
                                     .flex_none()
                                     .flex()
                                     .flex_col()
                                     .items_end()
                                     .gap_1()
-                                    .child(label(song.source_label()))
+                                    .child(label(song.source_label()).max_w_full().truncate())
                                     .child(label(song.duration_text())),
                             )
                             .on_click(cx.listener(move |this, _, _, cx| {
+                                let Some(song) = this.results.get(index).cloned() else {
+                                    return;
+                                };
                                 this.selected_search = Some(index);
-                                let song = this.results[index].clone();
                                 let quality = this
                                     .quality_by_song
                                     .get(&song.key())
                                     .cloned()
-                                    .unwrap_or_else(|| default_quality(&song).into());
+                                    .unwrap_or_else(|| default_quality(&song));
                                 this.quality_by_song.insert(song.key(), quality);
                                 this.inspect_qualities(song, cx);
                             }))
@@ -223,8 +274,8 @@ impl MusicDesk {
             .flex()
             .flex_col()
             .child(ui::page_header(
-                "寻找下一首好音乐",
-                Some("选择来源并确认音质，再放入下载队列".into()),
+                "音乐搜索",
+                Some("筛选音源并确认音质后加入下载队列".into()),
                 vec![label(format!("{count} 首歌曲")).into_any_element()],
             ))
             .child(
@@ -237,33 +288,157 @@ impl MusicDesk {
                     .gap(px(10.))
                     .child(
                         div()
+                            .w_full()
+                            .min_w_0()
+                            .relative()
+                            .children(ui::layout_probe("search-toolbar"))
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .gap(px(8.))
                             .child(
-                                div().flex_1().max_w(px(520.)).min_w_0().child(
+                                div().flex_1().flex_basis(px(156.)).max_w(px(520.)).min_w_0().child(
                                     TextInput::new(&self.search_input)
                                         .h(px(34.))
                                         .prefix(ui::icon("search", 16., muted())),
                                 ),
                             )
                             .child(
-                                ui::button(
+                                ui::icon_button_primary(
                                     "search-submit",
+                                    "search",
                                     if self.search_busy {
                                         "搜索中…"
                                     } else {
                                         "搜索"
                                     },
+                                    !self.search_busy,
                                 )
-                                .h(px(34.))
-                                .min_w(px(72.))
+                                .size(px(34.))
                                 .when(!self.search_busy, |d| {
                                     d.on_click(cx.listener(|this, _, _, cx| this.search(cx)))
                                 }),
-                            ),
+                            )
+                            .child(self.search_source_filter_button(cx))
+                            .when(unplayable_in_view > 0 || !self.unplayable_songs.is_empty(), |d| {
+                                d.child(
+                                    ui::icon_button_active(
+                                        "search-toggle-unplayable",
+                                        if self.hide_unplayable_search {
+                                            "eye-off"
+                                        } else {
+                                            "eye"
+                                        },
+                                        if self.hide_unplayable_search {
+                                            format!(
+                                                "已隐藏 {unplayable_in_view} 首不可用歌曲（点击显示全部）"
+                                            )
+                                        } else {
+                                            format!(
+                                                "正在显示 {unplayable_in_view} 首不可用歌曲（点击隐藏）"
+                                            )
+                                        },
+                                        self.hide_unplayable_search,
+                                    )
+                                    .size(px(34.))
+                                    .relative()
+                                    .children(ui::layout_probe("search-unavailable-toggle"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.hide_unplayable_search = !this.hide_unplayable_search;
+                                        cx.notify();
+                                    })),
+                                )
+                            }),
                     )
-                    .child(self.search_source_filter_button(cx)),
+                    .children(unhealthy_plugins.into_iter().enumerate().map(|(wi, health)| {
+                        let pid = health.plugin_id.clone();
+                        let sub_code = health.sub_source_code.clone();
+                        let hkey = health.health_key.clone();
+                        let pname = health.plugin_name.clone();
+                        let dismiss_id = health.health_key.clone();
+                        let disable_label = if health.sub_source_code.is_some() {
+                            "禁用此子音源"
+                        } else {
+                            "立即禁用"
+                        };
+                        div()
+                            .id(ElementId::Name(format!("search-unhealthy-plugin-{wi}").into()))
+                            .w_full()
+                            .px(px(12.))
+                            .py(px(8.))
+                            .rounded(px(ui::metrics::RADIUS_CONTROL))
+                            .border_1()
+                            .border_color(ui::tokens::danger())
+                            .bg(theme_rgba(0xd8565614, 0xf0736f1c))
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(200.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(ui::tokens::danger())
+                                            .child(format!(
+                                                "音源「{}」已连续失效 {} 次，建议禁用以节省搜索和下载时间",
+                                                health.plugin_name, health.consecutive_failures
+                                            )),
+                                    )
+                                    .when(!health.last_error.is_empty(), |d| {
+                                        d.child(
+                                            div()
+                                                .text_size(px(11.))
+                                                .text_color(muted())
+                                                .truncate()
+                                                .child(format!("最近错误：{}", health.last_error)),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(
+                                        ui::icon_button_danger(
+                                            ElementId::Name(format!("search-disable-plugin-{wi}").into()),
+                                            "ban",
+                                            disable_label,
+                                        )
+                                        .size(px(26.))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.disable_unhealthy_plugin(
+                                                pid.clone(),
+                                                sub_code.clone(),
+                                                hkey.clone(),
+                                                pname.clone(),
+                                                cx,
+                                            );
+                                        })),
+                                    )
+                                    .child(
+                                        ui::icon_button(
+                                            ElementId::Name(format!("search-dismiss-plugin-{wi}").into()),
+                                            "x",
+                                            "暂不提醒",
+                                        )
+                                        .size(px(26.))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.dismissed_plugin_warnings.insert(dismiss_id.clone());
+                                            cx.notify();
+                                        })),
+                                    ),
+                            )
+                    })),
             )
             .child(
                 div()
@@ -285,20 +460,26 @@ impl MusicDesk {
                                 d.child(empty(
                                     "search",
                                     if self.search_busy {
-                                        "正在聚合搜索…"
+                                        "正在搜索…"
                                     } else {
-                                        "从歌名或歌手开始"
+                                        "输入歌名或歌手搜索"
                                     },
-                                    "选择音乐来源，再挑选喜欢的音质",
+                                    "可在工具栏筛选已导入音源",
                                 ))
                             }),
                     )
                     .when_some(
                         self.selected_search
-                            .and_then(|i| self.results.get(i))
-                            .filter(|s| self.source_enabled(s.platform))
-                            .cloned(),
-                        |d, song| d.child(self.search_detail(song, cx)),
+                            .and_then(|idx| self.results.get(idx).map(|s| (idx, s.clone())))
+                            .filter(|(_, s)| self.song_source_enabled(s)),
+                        |d, (idx, song)| {
+                            d.child(ui::slide_panel(
+                                "search-detail-slide",
+                                true,
+                                idx,
+                                self.search_detail(song, cx),
+                            ))
+                        },
                     ),
             )
             .child(self.status_bar())
@@ -308,7 +489,7 @@ impl MusicDesk {
             .quality_by_song
             .get(&song.key())
             .cloned()
-            .unwrap_or_else(|| default_quality(&song).into());
+            .unwrap_or_else(|| default_quality(&song));
         let preview = self.previews.get(&format!("{}:{quality}", song.key()));
         let ready = matches!(preview, Some(QualityPreview::Ready { .. }));
         let size = match preview {
@@ -338,10 +519,10 @@ impl MusicDesk {
         // Leave a right gutter wide enough for the overlaid scrollbar, so a
         // full-width line never clips on the panel edge.
         let detail_width = panel_width - 56.;
-        let selected_detail = song
-            .qualities()
+        let supported_qualities = crate::plugins::bridge::supported_qualities(&song);
+        let selected_detail = supported_qualities
             .iter()
-            .find(|option| option.id == quality)
+            .find(|option| option.id.as_ref() == quality)
             .map(|option| option.label.to_string())
             .unwrap_or_default();
         let content = div()
@@ -354,20 +535,59 @@ impl MusicDesk {
             .flex_col()
             .gap(px(10.))
             .child(
-                div()
-                    .text_size(px(15.))
-                    .line_height(px(22.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .line_clamp(3)
-                    .child(song.title.clone()),
+                ui::overflow_text(
+                    "search-detail-title",
+                    song.title.clone(),
+                    15.,
+                    FontWeight::SEMIBOLD,
+                    ui::tokens::text(),
+                    None,
+                    true,
+                )
+                .tooltip({
+                    let title = song.title.clone();
+                    let artist = song.artist.clone();
+                    let album = song.album.clone();
+                    let src = song.source_label();
+                    move |_, cx| {
+                        let summary = if album.trim().is_empty() {
+                            format!("{title}\n歌手：{artist}\n来源：{src}")
+                        } else {
+                            format!("{title}\n歌手：{artist}\n专辑：{album}\n来源：{src}")
+                        };
+                        cx.new(|_| Tooltip::new(summary)).into()
+                    }
+                }),
             )
             .child(
                 div()
+                    .w_full()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .gap(px(2.))
-                    .child(label(song.artist.clone()))
-                    .child(label(format!("{} · {}", song.album, song.source_label()))),
+                    .child(ui::overflow_text(
+                        "search-detail-artist",
+                        song.artist.clone(),
+                        12.,
+                        FontWeight::NORMAL,
+                        muted(),
+                        None,
+                        true,
+                    ))
+                    .child(ui::overflow_text(
+                        "search-detail-album",
+                        if song.album.trim().is_empty() {
+                            song.source_label()
+                        } else {
+                            format!("{} · {}", song.album, song.source_label())
+                        },
+                        12.,
+                        FontWeight::NORMAL,
+                        muted(),
+                        None,
+                        true,
+                    )),
             )
             .child(
                 div()
@@ -380,9 +600,8 @@ impl MusicDesk {
             )
             .child(
                 div().flex().flex_wrap().gap(px(8.)).children(
-                    song.qualities()
+                    supported_qualities
                         .iter()
-                        .filter(|q| crate::plugins::bridge::quality_supported(&song, q.id))
                         .filter(|option| {
                             !matches!(
                                 self.previews.get(&format!("{}:{}", song.key(), option.id)),
@@ -398,11 +617,11 @@ impl MusicDesk {
                                 _ => " · 检查中",
                             };
                             let picked = song.clone();
-                            let id = option.id.to_owned();
+                            let id = option.id.as_ref().to_owned();
                             chip(
                                 ElementId::Name(format!("quality-{}", option.id).into()),
                                 format!("{}{suffix}", option.label),
-                                quality == option.id,
+                                quality == option.id.as_ref(),
                             )
                             .when(!available, |d| d.opacity(0.4).cursor_default())
                             .when(available, |d| {
@@ -414,12 +633,13 @@ impl MusicDesk {
                 ),
             )
             .when(
-                song.qualities().iter().all(|q| {
-                    matches!(
-                        self.previews.get(&format!("{}:{}", song.key(), q.id)),
-                        Some(QualityPreview::Unavailable(_))
-                    )
-                }),
+                !supported_qualities.is_empty()
+                    && supported_qualities.iter().all(|q| {
+                        matches!(
+                            self.previews.get(&format!("{}:{}", song.key(), q.id)),
+                            Some(QualityPreview::Unavailable(_))
+                        )
+                    }),
                 |d| d.child(label("当前来源没有可下载的音质")),
             )
             .child(label(if selected_detail.is_empty() {
@@ -428,7 +648,7 @@ impl MusicDesk {
                 format!("{selected_detail} · {size}")
             }))
             .when(
-                song.qualities().iter().any(|q| {
+                supported_qualities.iter().any(|q| {
                     matches!(
                         self.previews.get(&format!("{}:{}", song.key(), q.id)),
                         Some(QualityPreview::Error(_))
@@ -480,7 +700,11 @@ impl MusicDesk {
                     .overflow_hidden()
                     .relative()
                     .children(ui::layout_probe("detail-scroll"))
-                    .child(content.scrollable(ScrollbarAxis::Vertical)),
+                    .child(
+                        content
+                            .pr(px(ui::metrics::SCROLLBAR_GUTTER))
+                            .scrollable(ScrollbarAxis::Vertical),
+                    ),
             )
             .child(
                 div()
@@ -511,30 +735,83 @@ impl MusicDesk {
                                     })),
                             ),
                     )
-                    .child(
-                        ui::primary_button(
-                            "download-selected",
-                            "download",
-                            if ready {
-                                "加入下载队列"
-                            } else {
-                                "等待音质确认"
-                            },
-                        )
-                        .w_full()
-                        .relative()
-                        .children(ui::layout_probe("download-button"))
-                        .flex_none()
-                        .when(!ready, |d| d.opacity(0.4).cursor_default())
-                        .when(ready, |d| {
-                            d.on_click(cx.listener(move |this, _, _, cx| {
-                                this.download_song(song.clone(), quality.clone(), cx)
-                            }))
-                        }),
-                    ),
+                    .child({
+                        let song_audition = song.clone();
+                        let playing_now = self.is_auditioning_key(&song.key());
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                ui::icon_button_active(
+                                    "audition-selected-song",
+                                    if playing_now { "pause" } else { "play" },
+                                    if playing_now {
+                                        "暂停试听"
+                                    } else {
+                                        "试听该歌曲"
+                                    },
+                                    playing_now,
+                                )
+                                .size(px(ui::metrics::PRIMARY_H))
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.audition_search_song(song_audition.clone(), cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                ui::primary_button(
+                                    "download-selected",
+                                    "download",
+                                    if ready {
+                                        "加入下载队列"
+                                    } else {
+                                        "等待音质确认"
+                                    },
+                                )
+                                .flex_1()
+                                .relative()
+                                .children(ui::layout_probe("download-button"))
+                                .when(!ready, |d| d.opacity(0.4).cursor_default())
+                                .when(ready, |d| {
+                                    d.on_click(cx.listener(move |this, _, _, cx| {
+                                        this.download_song(song.clone(), quality.clone(), cx)
+                                    }))
+                                }),
+                            )
+                    }),
             )
     }
     pub(crate) fn render_queue(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let finished_count = self
+            .downloads
+            .iter()
+            .filter(|i| i.done && !i.failed)
+            .count();
+        let clearable_count = self.downloads.iter().filter(|i| i.done).count();
+        let mut header_actions: Vec<AnyElement> = vec![
+            label(format!(
+                "{} 个任务 · {} 个完成",
+                self.downloads.len(),
+                finished_count
+            ))
+            .into_any_element(),
+        ];
+        if clearable_count > 0 {
+            header_actions.push(
+                ui::icon_button("queue-clear-done", "trash-2", "清空已完成 / 失败任务")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.downloads.retain(|item| !item.done);
+                        let msg = format!("已清空 {clearable_count} 条已结束的下载记录");
+                        this.status = msg.clone();
+                        this.show_toast(&msg, false, cx);
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
         div()
             .relative()
             .children(ui::layout_probe("queue"))
@@ -543,19 +820,9 @@ impl MusicDesk {
             .flex()
             .flex_col()
             .child(ui::page_header(
-                "好音乐，即将就绪",
-                Some("下载进度、文件大小与保存位置".into()),
-                vec![
-                    label(format!(
-                        "{} 个任务 · {} 个完成",
-                        self.downloads.len(),
-                        self.downloads
-                            .iter()
-                            .filter(|i| i.done && !i.failed)
-                            .count()
-                    ))
-                    .into_any_element(),
-                ],
+                "下载队列",
+                Some("下载进度、大小与保存位置".into()),
+                header_actions,
             ))
             .child(
                 div()
@@ -567,13 +834,10 @@ impl MusicDesk {
                     .child(
                         div()
                             .id("download-queue-content")
-                            .px(px(ui::metrics::GUTTER))
+                            .pl(px(ui::metrics::GUTTER))
+                            .pr(px(ui::metrics::GUTTER + 6.))
                             .when(self.downloads.is_empty(), |d| {
-                                d.child(empty(
-                                    "download",
-                                    "队列为空",
-                                    "在音乐搜索中选择歌曲并加入下载",
-                                ))
+                                d.child(empty("download", "队列为空", "从搜索页选择歌曲加入下载"))
                             })
                             .children(self.downloads.iter().enumerate().map(|(index, item)| {
                                 let progress = if item.done && !item.failed {
@@ -623,23 +887,32 @@ impl MusicDesk {
                                                     .flex()
                                                     .flex_col()
                                                     .gap(px(2.))
-                                                    .child(
-                                                        div()
-                                                            .text_size(px(13.))
-                                                            .line_height(px(20.))
-                                                            .font_weight(FontWeight::MEDIUM)
-                                                            .truncate()
-                                                            .child(format!(
-                                                                "{} · {}",
-                                                                item.song.title, item.song.artist
-                                                            )),
-                                                    )
-                                                    .child(label(format!(
-                                                        "{} · {} · {}",
-                                                        item.song.source_label(),
-                                                        item.quality,
-                                                        item.status
-                                                    ))),
+                                                    .child(ui::overflow_text(
+                                                        ("queue-song-title", index),
+                                                        format!(
+                                                            "{} · {}",
+                                                            item.song.title, item.song.artist
+                                                        ),
+                                                        13.,
+                                                        FontWeight::MEDIUM,
+                                                        ui::tokens::text(),
+                                                        None,
+                                                        true,
+                                                    ))
+                                                    .child(ui::overflow_text(
+                                                        ("queue-song-status", index),
+                                                        format!(
+                                                            "{} · {} · {}",
+                                                            item.song.source_label(),
+                                                            item.quality,
+                                                            item.status
+                                                        ),
+                                                        12.,
+                                                        FontWeight::NORMAL,
+                                                        muted(),
+                                                        None,
+                                                        true,
+                                                    )),
                                             )
                                             .when(!item.done, |d| {
                                                 d.child(
@@ -757,10 +1030,8 @@ impl MusicDesk {
     pub(crate) fn library_sort_menu(&self) -> impl IntoElement {
         let selected = self.settings.library_sort;
         let descending = self.settings.library_sort_descending;
-        Button::new("library-sort-menu")
-            .icon(gpui_component::Icon::default().path("icons/arrow-down-a-z.svg"))
-            .tooltip("排序方式")
-            .popup_menu(move |mut menu, _, _| {
+        ui::SelectButton::icon_only("library-sort-menu", "arrow-down-a-z", "排序方式").popup_menu(
+            move |mut menu, _, _| {
                 for (index, (mode, name)) in settings::LibrarySort::ALL.into_iter().enumerate() {
                     menu = menu.menu_with_check(
                         name,
@@ -771,7 +1042,8 @@ impl MusicDesk {
                 menu.separator()
                     .menu_with_check("升序", !descending, Box::new(LibraryOrdering { index: 7 }))
                     .menu_with_check("降序", descending, Box::new(LibraryOrdering { index: 8 }))
-            })
+            },
+        )
     }
     /// Inline checklist that only hides sources in the result list; whether a
     /// source is queried at all stays in settings. Stays open while ticking.
@@ -784,58 +1056,194 @@ impl MusicDesk {
             .count();
         let label = format!("来源 {visible}/{}", options.len());
         let open = self.search_source_menu_open;
-        let mut rows: Vec<AnyElement> = Vec::new();
-        rows.push(
-            ui::checkbox("search-filter-all", "全部来源", !filter.any_hidden())
-                .w(px(150.))
-                .on_click(cx.listener(|_, _, window, cx| {
-                    window.dispatch_action(
-                        Box::new(crate::source_filter::ToggleSourceFilter {
-                            scope: 0,
-                            key: String::new(),
-                        }),
-                        cx,
-                    );
-                }))
-                .into_any_element(),
-        );
-        for (index, (key, name)) in options.iter().enumerate() {
-            let key = key.clone();
-            rows.push(
-                ui::checkbox(
-                    ("search-filter-source", index),
-                    name.clone(),
-                    filter.visible(&key),
-                )
-                .w(px(150.))
-                .on_click(cx.listener(move |_, _, window, cx| {
-                    window.dispatch_action(
-                        Box::new(crate::source_filter::ToggleSourceFilter {
-                            scope: 0,
-                            key: key.clone(),
-                        }),
-                        cx,
-                    );
-                }))
-                .into_any_element(),
-            );
+        let all_checked =
+            !options.is_empty() && filter.all_visible(options.iter().map(|(key, _)| key.as_str()));
+        struct PluginFilterGroup {
+            id: String,
+            title: String,
+            items: Vec<(String, String)>,
         }
+        let mut grouped: Vec<PluginFilterGroup> = Vec::new();
+        let mut standalone: Vec<(String, String)> = Vec::new();
+        let summaries = crate::plugins::summaries();
+        for (key, full_name) in &options {
+            if let Some((pid, code)) = crate::plugins::split_sub_source_key(key) {
+                let plugin = summaries.plugins.iter().find(|p| p.id == pid);
+                let plugin_title = plugin
+                    .map(|p| p.display_name().to_owned())
+                    .unwrap_or_else(|| pid.to_owned());
+                let short_label = plugin
+                    .and_then(|p| p.source_entry(code).map(|(_, obj)| obj))
+                    .map(|obj| crate::plugins::sub_source_label(code, Some(obj)))
+                    .unwrap_or_else(|| crate::plugins::sub_source_label(code, None));
+                if let Some(group) = grouped.iter_mut().find(|g| g.id == pid) {
+                    group.items.push((key.clone(), short_label));
+                } else {
+                    grouped.push(PluginFilterGroup {
+                        id: pid.to_owned(),
+                        title: plugin_title,
+                        items: vec![(key.clone(), short_label)],
+                    });
+                }
+            } else {
+                standalone.push((key.clone(), full_name.clone()));
+            }
+        }
+        let mut sections: Vec<ui::SourceFilterSection> = Vec::new();
+        for (gi, group) in grouped.into_iter().enumerate() {
+            let group_title = group.title;
+            let items = group.items;
+            let group_keys: Vec<String> = items.iter().map(|(k, _)| k.clone()).collect();
+            let group_visible = group_keys.iter().filter(|k| filter.visible(k)).count();
+            let group_all = group_visible == group_keys.len();
+            let toggle_keys = group_keys.clone();
+            let header_action = (group_keys.len() > 1).then(|| {
+                ui::icon_button_active(
+                    ("search-filter-group-toggle", gi),
+                    "list-checks",
+                    if group_all {
+                        "取消勾选本组"
+                    } else {
+                        "全选本组"
+                    },
+                    group_all,
+                )
+                .size(px(24.))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if this
+                        .search_source_filter
+                        .all_visible(toggle_keys.iter().map(String::as_str))
+                    {
+                        for k in &toggle_keys {
+                            if this.search_source_filter.visible(k) {
+                                this.search_source_filter.toggle(k);
+                            }
+                        }
+                    } else {
+                        for k in &toggle_keys {
+                            if !this.search_source_filter.visible(k) {
+                                this.search_source_filter.toggle(k);
+                            }
+                        }
+                    }
+                    cx.notify();
+                }))
+                .into_any_element()
+            });
+            let rows = items
+                .into_iter()
+                .enumerate()
+                .map(|(ii, (key, name))| {
+                    let toggle_key = key.clone();
+                    ui::filter_chip(
+                        ("search-filter-source", gi * 64 + ii),
+                        name,
+                        filter.visible(&key),
+                    )
+                    .on_click(cx.listener(move |_, _, window, cx| {
+                        window.dispatch_action(
+                            Box::new(crate::source_filter::ToggleSourceFilter {
+                                scope: 0,
+                                key: toggle_key.clone(),
+                            }),
+                            cx,
+                        );
+                    }))
+                    .into_any_element()
+                })
+                .collect();
+            sections.push(ui::SourceFilterSection {
+                title: group_title,
+                subtitle: Some(format!("{group_visible}/{}", group_keys.len())),
+                header_action,
+                rows,
+            });
+        }
+        if !standalone.is_empty() {
+            let count = standalone.len();
+            let visible_count = standalone.iter().filter(|(k, _)| filter.visible(k)).count();
+            let rows = standalone
+                .into_iter()
+                .enumerate()
+                .map(|(si, (key, name))| {
+                    let toggle_key = key.clone();
+                    ui::filter_chip(("search-filter-standalone", si), name, filter.visible(&key))
+                        .on_click(cx.listener(move |_, _, window, cx| {
+                            window.dispatch_action(
+                                Box::new(crate::source_filter::ToggleSourceFilter {
+                                    scope: 0,
+                                    key: toggle_key.clone(),
+                                }),
+                                cx,
+                            );
+                        }))
+                        .into_any_element()
+                })
+                .collect();
+            sections.push(ui::SourceFilterSection {
+                title: "其他音源".into(),
+                subtitle: Some(format!("{visible_count}/{count}")),
+                header_action: None,
+                rows,
+            });
+        }
+        let select_all_btn = ui::icon_button_active(
+            "search-filter-all",
+            "list-checks",
+            if all_checked {
+                "全部取消勾选"
+            } else {
+                "全部勾选"
+            },
+            all_checked,
+        )
+        .size(px(24.))
+        .on_click(cx.listener(|_, _, window, cx| {
+            window.dispatch_action(
+                Box::new(crate::source_filter::ToggleSourceFilter {
+                    scope: 0,
+                    key: String::new(),
+                }),
+                cx,
+            );
+        }))
+        .into_any_element();
         div()
+            .relative()
             .flex_none()
-            .flex()
-            .flex_col()
-            .gap(px(6.))
             .children(ui::layout_probe("search-source-filter"))
             .child(
-                ui::source_filter_trigger("search-source-filter-button", label, open).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.search_source_menu_open = !this.search_source_menu_open;
-                        cx.notify();
-                    }),
-                ),
+                ui::source_filter_trigger("search-source-filter-button", label, open)
+                    .h(px(34.))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.search_source_menu_open = !open;
+                            cx.notify();
+                        }),
+                    ),
             )
             .when(open, |d| {
-                d.child(div().w(px(330.)).child(ui::source_filter_panel(rows)))
+                let panel = div()
+                    .id("search-source-filter-floating")
+                    .w(px(340.))
+                    .occlude()
+                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                        this.search_source_menu_open = false;
+                        cx.notify();
+                    }))
+                    .child(ui::grouped_source_filter_panel(
+                        "search-filter-scroll",
+                        format!("{visible}/{}", options.len()),
+                        all_checked,
+                        select_all_btn,
+                        sections,
+                    ));
+                d.child(ui::filter_popover(
+                    Corner::TopLeft,
+                    ui::fade_panel("search-source-filter-panel", self.anim.popover_seq, panel),
+                ))
             })
     }
     pub(crate) fn open_library_editor(
@@ -867,7 +1275,6 @@ impl MusicDesk {
         let task = self
             .runtime
             .spawn_blocking(move || library::read_track_summary(&path));
-        let selected = self.selected_paths.iter().next().cloned();
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(track)) = task.await else {
                 let _ = this.update(cx, |this, cx| {
@@ -878,7 +1285,10 @@ impl MusicDesk {
             let _ = this.update_in(cx, |this, window, cx| {
                 let path = track.path.clone();
                 this.insert_library_cache(track.clone());
-                if selected.as_ref() != Some(&path) {
+                if this.page != Page::Library
+                    || !this.selected_paths.contains(&path)
+                    || (find && this.selected_paths.len() != 1)
+                {
                     return;
                 }
                 this.begin_library_editor(track, find, window, cx);
@@ -918,6 +1328,8 @@ pub struct Scrollers {
     pub library: UniformListScrollHandle,
     pub workbench: UniformListScrollHandle,
     pub workbench_flows: UniformListScrollHandle,
+    pub workbench_steps: ScrollHandle,
+    pub workbench_graph: ScrollHandle,
     pub lyrics: ListState,
     pub structure: UniformListScrollHandle,
     pub structure_bar: gpui_component::scroll::ScrollbarState,
@@ -939,6 +1351,8 @@ pub struct Scrollers {
     pub(crate) library_bar: gpui_component::scroll::ScrollbarState,
     pub(crate) workbench_bar: gpui_component::scroll::ScrollbarState,
     pub(crate) workbench_flows_bar: gpui_component::scroll::ScrollbarState,
+    pub(crate) workbench_steps_bar: gpui_component::scroll::ScrollbarState,
+    pub(crate) workbench_graph_bar: gpui_component::scroll::ScrollbarState,
     pub(crate) lyrics_bar: gpui_component::scroll::ScrollbarState,
 }
 
@@ -949,6 +1363,8 @@ impl Default for Scrollers {
             library: Default::default(),
             workbench: Default::default(),
             workbench_flows: Default::default(),
+            workbench_steps: Default::default(),
+            workbench_graph: Default::default(),
             lyrics: ListState::new(0, ListAlignment::Top, px(240.)),
             structure: Default::default(),
             structure_bar: Default::default(),
@@ -970,6 +1386,8 @@ impl Default for Scrollers {
             library_bar: Default::default(),
             workbench_bar: Default::default(),
             workbench_flows_bar: Default::default(),
+            workbench_steps_bar: Default::default(),
+            workbench_graph_bar: Default::default(),
             lyrics_bar: Default::default(),
         }
     }
