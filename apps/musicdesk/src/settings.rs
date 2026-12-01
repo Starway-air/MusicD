@@ -362,7 +362,7 @@ pub fn save_settings(settings: &AppSettings) -> Result<()> {
         .library_folders
         .iter()
         .any(|folder| folder.auto_match);
-    fs::write(path, serde_json::to_vec_pretty(&compatible)?)?;
+    crate::atomic_file::write_atomic(&path, &serde_json::to_vec_pretty(&compatible)?)?;
     Ok(())
 }
 

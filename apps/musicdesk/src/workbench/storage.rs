@@ -20,7 +20,7 @@ impl WorkbenchState {
                     .find(|current| current.id == incoming.id)?;
                 let mut same_content = incoming.clone();
                 same_content.version.clone_from(&current.version);
-                crate::import_version::requires_override(
+                crate::version::requires_override(
                     &incoming.version,
                     &current.version,
                     &same_content != current,
@@ -56,7 +56,7 @@ impl WorkbenchState {
             let version = package_heads
                 .entry(action.id.clone())
                 .or_insert_with(|| action.version.clone());
-            if !crate::import_version::requires_override(&action.version, version, true) {
+            if !crate::version::requires_override(&action.version, version, true) {
                 version.clone_from(&action.version);
             }
         }
@@ -94,11 +94,7 @@ impl WorkbenchState {
                 let mut comparable = flow.clone();
                 comparable.version.clone_from(&current.version);
                 if comparable != *current
-                    || !crate::import_version::requires_override(
-                        &flow.version,
-                        &current.version,
-                        true,
-                    )
+                    || !crate::version::requires_override(&flow.version, &current.version, true)
                 {
                     *current = flow;
                 }
@@ -122,7 +118,7 @@ impl WorkbenchState {
         let mut same_content = incoming.clone();
         same_content.version.clone_from(&head.version);
         (pinned_conflict
-            || crate::import_version::requires_override(
+            || crate::version::requires_override(
                 &incoming.version,
                 &head.version,
                 &same_content != head,
@@ -153,7 +149,7 @@ impl WorkbenchState {
             comparable.version.clone_from(&head.version);
             if !force
                 && &comparable == head
-                && crate::import_version::requires_override(&action.version, &head.version, true)
+                && crate::version::requires_override(&action.version, &head.version, true)
             {
                 return self.install_revision(action, false);
             }

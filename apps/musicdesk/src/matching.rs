@@ -1015,7 +1015,7 @@ fn write_sidecar(path: &Path, lyrics: &str, settings: &AppSettings) -> Result<()
     } else {
         crate::lyrics::embedded_lrc(lyrics)
     };
-    std::fs::write(path, text)?;
+    crate::atomic_file::write_atomic(path, text.as_bytes())?;
     Ok(())
 }
 pub async fn auto_match(

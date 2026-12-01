@@ -88,15 +88,16 @@ pub(crate) async fn import(input: String) -> Result<PluginImport> {
             .iter()
             .filter_map(|incoming| {
                 let current = catalog.plugins.iter().find(|p| p.id == incoming.id)?;
-                crate::import_version::requires_override(&incoming.version, &current.version, true)
-                    .then(|| {
+                crate::version::requires_override(&incoming.version, &current.version, true).then(
+                    || {
                         format!(
                             "{} {} → {}",
                             current.display_name(),
                             current.version,
                             incoming.version
                         )
-                    })
+                    },
+                )
             })
             .collect::<Vec<_>>();
         if !conflicts.is_empty() {

@@ -2844,7 +2844,7 @@ fn save_ai_history_to(
         turns: turns.clone(),
     };
     let json = serde_json::to_vec_pretty(&payload)?;
-    std::fs::write(path, json)?;
+    crate::atomic_file::write_atomic(path, &json)?;
     Ok(())
 }
 

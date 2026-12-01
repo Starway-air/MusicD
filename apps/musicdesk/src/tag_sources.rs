@@ -298,31 +298,54 @@ pub async fn search_all_stream(
 ) -> Result<Vec<Song>> {
     let mut songs = Vec::new();
     let mut success = false;
-    // Query sources in small batches so a burst of requests cannot trip every
-    // source at once, and so a caller that stops early does not leave a dozen
-    // requests in flight.
+    // Keep the same concurrency ceiling as before, but do not make a whole
+    // batch wait for its slowest source: a slow source must not gate the
+    // sources that are still queued behind it.
     let indices = (0..SOURCES.len())
         .filter(|i| *i != 4)
         .filter(|i| settings.tag_sources.enabled(*i))
         .collect::<Vec<_>>();
-    for batch in indices.chunks(SOURCE_BATCH) {
-        let mut jobs = batch
-            .iter()
-            .map(|i| search(*i, keyword))
-            .collect::<futures_util::stream::FuturesUnordered<_>>();
-        while let Some(result) = jobs.next().await {
-            let Ok(rows) = result else { continue };
+    for_each_bounded(
+        indices,
+        SOURCE_BATCH,
+        |index| search(index, keyword),
+        |result| {
+            let Ok(rows) = result else { return };
             if let Some(tx) = &updates {
                 let _ = tx.send(rows.clone());
             }
             success = true;
             songs.extend(rows);
-        }
-    }
+        },
+    )
+    .await;
     if !success {
         bail!("已启用的标签来源暂不可用，请检查网络或来源设置")
     }
     Ok(songs)
+}
+
+/// Runs `make` over `items` with at most `limit` futures in flight, reporting
+/// each result as soon as it finishes.
+///
+/// Fixed-size batches keep the concurrency ceiling but make the slowest item of
+/// a chunk gate every item of the next chunk. A sliding window keeps both
+/// properties callers care about: bounded concurrency and no head-of-line
+/// blocking.
+async fn for_each_bounded<T, Fut, R>(
+    items: Vec<T>,
+    limit: usize,
+    mut make: impl FnMut(T) -> Fut,
+    mut on_result: impl FnMut(R),
+) where
+    Fut: std::future::Future<Output = R>,
+{
+    let mut jobs = futures_util::stream::iter(items)
+        .map(&mut make)
+        .buffer_unordered(limit.max(1));
+    while let Some(result) = jobs.next().await {
+        on_result(result);
+    }
 }
 #[derive(Clone, Default)]
 pub struct Bundle {
@@ -1195,5 +1218,39 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn bounded_fanout_keeps_the_ceiling_without_batching() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let finished = Arc::new(Mutex::new(Vec::new()));
+        let (active_in, peak_in, finished_in) = (active.clone(), peak.clone(), finished.clone());
+        let items = vec![(0u64, 120u64), (1, 5), (2, 5), (3, 5)];
+        for_each_bounded(
+            items,
+            2,
+            move |(id, delay)| {
+                let active = active_in.clone();
+                let peak = peak_in.clone();
+                async move {
+                    let current = active.fetch_add(1, Ordering::SeqCst) + 1;
+                    peak.fetch_max(current, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(delay)).await;
+                    active.fetch_sub(1, Ordering::SeqCst);
+                    id
+                }
+            },
+            move |id| finished_in.lock().unwrap().push(id),
+        )
+        .await;
+        assert!(peak.load(Ordering::SeqCst) <= 2);
+        let finished = finished.lock().unwrap().clone();
+        let position = |id: u64| finished.iter().position(|item| *item == id).unwrap();
+        assert!(position(2) < position(0), "completion order: {finished:?}");
     }
 }

@@ -138,6 +138,8 @@
 
 36. **文本框滚轮与工作台自动排版**。仓库内 `gpui-component 0.3.1` 通过 Cargo 路径覆盖修正输入控件本身。文本框只处理自身仍能滚动的方向，单行、未溢出和边界滚轮继续冒泡。工作台向导、检查器和动作布局预览共用按跨度分配宽度的表单网格。流程图合并显式边与 `$from` 引用，自适应分层且保留手动坐标，已连线和正在连接的兼容高级端口始终可见。`.mdaction.js` 的 JSON 元数据同时支持单行和带 JSDoc 前缀的多行格式。
 37. **Folium 2 音源全管线与 `data:` 协议边界**：Folium `search@1` 同时映射 `search`、`searchSongs` 与 `searchCovers`（参与下载搜索、标签候选、封面候选与来源排序），`songs@1` `getSong` 用于候选详情补全，`lyrics@1` 同时接入在线/直选与跨源歌词排序（`best_lyrics_ranked`）；`folium_client_script` 按 UTF-8 字符边界跳过注释与字符串后再拦截真实 `import`，并在 `host.js` 等待异步 `activate(folium)` 完成后再派发请求；下载器（`data:audio/*`，上限 192 MiB）与封面加载（`data:image/*`，上限 10 MiB）均支持 `data:` URI 解码与原子落盘。
+38. **原子落盘与版本比较单一实现**：设置 JSON、外挂 LRC、AI 历史等本地状态写入必须走 `crate::atomic_file::write_atomic`（同目录临时文件 → `write_all` + `sync_all` → rename，失败清理临时文件并保留旧内容），禁止裸 `fs::write` 覆盖；版本排序只允许 `crate::version`（更新检查 `is_newer`/`is_valid`、导入冲突 `requires_override`），不允许再写第二套 semver 解析。标签来源搜索使用滑动窗口 `tag_sources::for_each_bounded`，保持并发上限的同时不得恢复“整批等待屏障”。
+39. **CI 必须保留 vendor 补丁**：`.cargo/config.toml` 的 `paths = ["vendor/gpui-component"]` 与 `vendor/gpui-component` 必须入库；`windows.yml` 在 checkout 后断言二者存在且路径正确，缺失即失败，避免远端构建出未打补丁的滚动/输入行为。Release 使用 `[profile.release]`（thin LTO、`codegen-units = 1`、`strip = "symbols"`），调整 profile 必须重新记录体积与构建耗时，并保持 Release 零警告。
 
 ## 构建和相称验证
 

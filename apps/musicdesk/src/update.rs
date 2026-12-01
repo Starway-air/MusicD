@@ -4,7 +4,6 @@ use reqwest::{Client, StatusCode, Url};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
-    cmp::Ordering,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -60,69 +59,8 @@ impl Default for UpdateState {
     }
 }
 
-fn version_parts(version: &str) -> Option<([u64; 3], Option<&str>)> {
-    let version = version.trim().trim_start_matches(['v', 'V']);
-    let version = version.split_once('+').map_or(version, |(core, _)| core);
-    let (core, pre) = version
-        .split_once('-')
-        .map_or((version, None), |(core, pre)| (core, Some(pre)));
-    if pre.is_some_and(|pre| {
-        pre.split('.').any(|id| {
-            id.is_empty()
-                || !id
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        })
-    }) {
-        return None;
-    }
-    let mut numbers = [0; 3];
-    let mut count = 0;
-    for (index, part) in core.split('.').enumerate() {
-        if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
-            return None;
-        }
-        *numbers.get_mut(index)? = part.parse().ok()?;
-        count += 1;
-    }
-    (count >= 2).then_some((numbers, pre))
-}
-
 pub fn is_newer(remote: &str, current: &str) -> bool {
-    let Some(((remote_core, remote_pre), (current_core, current_pre))) =
-        version_parts(remote).zip(version_parts(current))
-    else {
-        return false;
-    };
-    match remote_core.cmp(&current_core) {
-        Ordering::Greater => true,
-        Ordering::Less => false,
-        Ordering::Equal => match (remote_pre, current_pre) {
-            (None, Some(_)) => true,
-            (Some(remote), Some(current)) => {
-                let mut lhs = remote.split('.');
-                let mut rhs = current.split('.');
-                loop {
-                    match (lhs.next(), rhs.next()) {
-                        (Some(left), Some(right)) => {
-                            let cmp = match (left.parse::<u64>(), right.parse::<u64>()) {
-                                (Ok(left), Ok(right)) => left.cmp(&right),
-                                (Ok(_), Err(_)) => Ordering::Less,
-                                (Err(_), Ok(_)) => Ordering::Greater,
-                                (Err(_), Err(_)) => left.cmp(right),
-                            };
-                            if cmp != Ordering::Equal {
-                                break cmp == Ordering::Greater;
-                            }
-                        }
-                        (Some(_), None) => break true,
-                        _ => break false,
-                    }
-                }
-            }
-            _ => false,
-        },
-    }
+    crate::version::is_newer(remote, current)
 }
 
 #[derive(Deserialize)]
@@ -194,7 +132,7 @@ pub async fn check_latest(current_version: &str) -> Result<Option<ReleaseInfo>> 
     match response {
         Ok(response) => {
             let manifest: Manifest = response.json().await.context("无法读取更新清单")?;
-            if version_parts(&manifest.version).is_none() {
+            if !crate::version::is_valid(&manifest.version) {
                 bail!("更新清单中的版本号无效");
             }
             if !is_newer(&manifest.version, current_version) {

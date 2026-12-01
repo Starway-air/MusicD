@@ -1,8 +1,8 @@
 use super::format::{PackageSourceKind, ParsedPackage, parse_input_with_options};
 use crate::{
-    import_version::requires_override,
     plugins::{self, Catalog, Kind, Plugin, install},
     settings::settings_path,
+    version::requires_override,
     workbench::{self, CustomAction, WorkbenchState, Workflow},
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};

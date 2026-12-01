@@ -4,6 +4,7 @@
 )]
 
 mod actions;
+mod atomic_file;
 mod audio_analysis;
 mod audition;
 mod calibration;
@@ -14,7 +15,6 @@ mod edit_journal;
 mod extra_sources;
 mod file_actions;
 mod folder_dialog;
-mod import_version;
 mod index;
 mod layout;
 mod library;
@@ -48,6 +48,7 @@ mod tray;
 mod ttml_editor;
 mod ui;
 mod update;
+mod version;
 mod watcher;
 #[cfg(test)]
 #[path = "../../../vendor/gpui-component/src/input/wheel.rs"]

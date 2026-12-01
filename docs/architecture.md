@@ -34,6 +34,7 @@ MusicD 是 Rust 2024 单一 Cargo workspace，应用位于 `apps/musicdesk`，�
 | `sources.rs` | 来源身份与能力策略：`SourceSet<N>`（`Policy { enabled, priority }`），下载 3 项、标签/歌词各 11 项；旧数组由设置加载时一次性迁移。 |
 | `index.rs` | 曲库 SQLite 索引（schema v5）：路径 + (size, mtime) 指纹、元数据 JSON、持久化排序列（`title_key`/`name_lc`/`ext_lc`/`folder` 等）与覆盖索引；`query_path_list` 只返回有序路径，`page` 供首页缓存，FTS 按 `tracks.rowid` 维护。 |
 | `edit_journal.rs` | 歌词撤销/重做的区间操作日志（最小 diff），只在 UTF-8 字符边界替换。 |
+| `atomic_file.rs`, `version.rs` | `atomic_file::write_atomic` 以同目录临时文件 + `sync_all` + rename 替换设置、外挂歌词与 AI 历史等本地状态；`version` 是更新检查（`is_newer`/`is_valid`）与扩展包、插件、流程导入冲突（`requires_override`）共用的唯一版本排序实现。 |
 | `workbench_actions.rs` | 内置步骤执行器注册表（重命名/移动/复制）；动作定义中的声明式实现或脚本决定调用哪个执行器。脚本在 QuickJS 沙箱中计算，返回指令后由宿主校验并落盘。 |
 | `domain.rs`, `provider.rs`, `search_order.rs`, `download.rs` | 搜索与下载领域模型（含 `Cow<'static, str>` 动态音质）、插件来源聚合、排序、队列与自定义多连接分段下载。 |
 | `audition.rs`, `update.rs` | 全局轻量歌曲试听引擎（本地/在线临时缓冲）与参考 `quiet.md` 的 GitHub Releases 更新检查、校验及自替换启动器。 |
@@ -60,7 +61,7 @@ MusicD 是 Rust 2024 单一 Cargo workspace，应用位于 `apps/musicdesk`，�
 
 ### 曲库与标签
 
-曲库扫描配置独立于工作台导入。匹配、下载后补全和手动编辑共用字段映射及写入规则。自动匹配只写选择的字段；空候选不清除现有值；“仅空白”在写入前重新读取文件并逐字段判断。歌词写入音频标签时通过 `lyrics::embedded_lrc` 统一转为通用 `[mm:ss.xx]` LRC 并优先使用 `ItemKey::Lyrics`（ID3v2 回落 `USLT`），内部预览与 sidecar 仍保留 TTML/逐字结构。音频文件和歌词 sidecar 不是一个原子事务。扫描器与 UI 共用同一 `LibraryIndex` 句柄；手动改标签、批量自动匹配、外部拖入及清空全部目录均同步更新或清理 SQLite 索引，`LibraryIndex::page` 按库中持久化值恢复 `writable` 与 `has_cover` 标记。
+曲库扫描配置独立于工作台导入。匹配、下载后补全和手动编辑共用字段映射及写入规则。自动匹配只写选择的字段；空候选不清除现有值；“仅空白”在写入前重新读取文件并逐字段判断。歌词写入音频标签时通过 `lyrics::embedded_lrc` 统一转为通用 `[mm:ss.xx]` LRC 并优先使用 `ItemKey::Lyrics`（ID3v2 回落 `USLT`），内部预览与 sidecar 仍保留 TTML/逐字结构。音频文件和歌词 sidecar 不是一个原子事务，但每个 sidecar 文件自身经 `atomic_file::write_atomic` 整体替换。扫描器与 UI 共用同一 `LibraryIndex` 句柄；手动改标签、批量自动匹配、外部拖入及清空全部目录均同步更新或清理 SQLite 索引，`LibraryIndex::page` 按库中持久化值恢复 `writable` 与 `has_cover` 标记。标签源搜索以滑动窗口（`tag_sources::for_each_bounded`）保持最多 4 个并发请求，单个慢源不再让后续来源等待整批结束。
 
 ### 歌词
 
@@ -96,6 +97,8 @@ MusicD 是 Rust 2024 单一 Cargo workspace，应用位于 `apps/musicdesk`，�
 
 新增设置字段需有默认值和旧配置兼容。Windows 文件选择与 Shell 操作应通过 `folder_dialog` / `file_actions`，避免在 GPUI 事件线程直接调用不兼容的系统接口。异步搜索、候选、封面和文件操作回传时要校验歌曲、路径或查询代次，防止旧结果覆盖新状态。
 
+本地状态写入（设置 JSON、外挂 LRC、AI 历史）统一经 `atomic_file::write_atomic`；`plugins::change_catalog`、`packages` 注册表与扫描 ledger 保留各自已有的临时文件 + rename 实现。版本比较只允许 `version.rs`：更新检查使用 `is_newer`/`is_valid`，导入冲突使用 `requires_override`，禁止新增第二套 semver 解析。Release 构建使用 thin LTO、`codegen-units = 1` 与 `strip = "symbols"`，调整 profile 前后都要记录体积与构建耗时。
+
 GPUI 可滚动容器需先受外层 `flex_1 + min_h_0 + overflow_hidden` 约束。长列表使用虚拟化；封面按需解码并限制并发/缓存，远程封面瞬时失败不得永久缓存为 `None`。不要在 render 线程扫描文件、请求网络、写标签或解码图片/音频。
 
 路径覆盖中的 `gpui-component` 纵向 `Scrollable` 在滚动视口处约束水平溢出，内层用 `w_full + min_w_0` 把可用宽度传给列表和卡片。横向与双向模式保留各自滚动方向及共享滚动条句柄。
@@ -114,6 +117,7 @@ GPUI 可滚动容器需先受外层 `flex_1 + min_h_0 + overflow_hidden` 约束�
 | --- | --- | --- | --- | --- | --- |
 | 2026-11-27 | 正式面向新用户发布时，内置第三方搜索源存在合规与失效风险 | 移除全部内置音乐搜索源，原 ChKSz 转为外置 `plugins/chksz-music-source.js`，无搜索插件时隐藏搜索/空队列/下载设置 | 软件聚焦曲库、标签、歌词与插件宿主，降低打包维护负担与空壳界面困惑 | 新用户需主动导入兼容 LX/ChKSz 插件才能使用搜索与下载 | 已实施 |
 | 2026-12-01 | 界面线程同步打开音频文件与系统设备，关闭音频流还会等待 WASAPI 线程 | 独立音频线程串行管理 `lyrics::Playback`，试听栏和歌词工作台共享控制句柄 | 设备初始化、解码初始化和释放音频流时界面仍可响应 | 音频打开超过 15 秒时提示超时。驱动调用只能等待系统自身返回 | 已实施 |
+| 2026-12-02 | 便携版 Release 未启用 LTO 且保留符号表，分发体积偏大 | `[profile.release]` 使用 thin LTO、`codegen-units = 1`、`strip = "symbols"` | 跨 crate 优化与去符号降低体积，不改变 panic 展开语义与运行时行为 | 全量 Release 构建约 18–19 分钟；调整 profile 需重新记录体积与构建耗时 | 已实施 |
 | 2026-11-27 | 部分社区 LX 音源搜索返回死链或 404/HTML/JSON 假链，反复试听/下载浪费时间 | 解析后前置 `Range: bytes=0-15`（回退 `HEAD`）轻探测 + 搜索首曲轻抽检 + `PluginHealth` 连续失效 ≥ 3 次提醒禁用 | 提前过滤伪装错误页并顺带拿到文件大小，把不可用音源显性化给用户一键禁用 | 每次解析增加一次轻量 HTTP 往返；依赖源站对 Range/HEAD 的基本支持 | 已实施 |
 | 2026-11-27 | 插件参数仅提供原始 JSON 框且吞掉保存错误，用户配置 ChKSz API Key 极易出错且难定位 | 按 `configFields` 渲染原生表单（含密码遮罩）+ `save_plugin_config` 写入后读回校验并脱敏展示具体错误 | 消除手写 JSON 引号门槛，暴露 Windows 凭据库限制（如 2,560 字节 Blob 上限）与真实故障 | 仍保留可折叠高级 JSON 供无 schema 插件使用；不承诺离线验证在线 Key 有效性 | 已实施 |
 | 2026-11-29 | 音源插件、动作与流程格式及导入入口分散，不支持组合包与跟随订阅更新，且表单配置项过多影响日常使用 | 新增 `.mdpkg` 统一格式与 `packages/` 引擎（独立 `packages.json` 追踪归属、订阅冲突与卸载依赖）、顶栏统一导入入口、设置「插件」改名「扩展包」，并在工作台/设置/导入引入可折叠「高级配置」分级 | 统一所有扩展资产的导入、订阅更新与安全卸载，兼容历史与第三方格式，保持主界面简洁并在出错时自动展开高级项 | 历史 `catalog.json` 需通过启动/打开页自动同步迁移；订阅默认不静默覆盖用户本地编辑，需手动决定覆盖或脱离管理 | 已实施 |

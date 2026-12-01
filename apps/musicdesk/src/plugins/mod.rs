@@ -765,17 +765,23 @@ fn invoke_sync(plugin: Plugin, method: &str, argument: Value) -> Result<Value> {
     })
 }
 
-pub async fn invoke(plugin: Plugin, method: &str, mut argument: Value) -> Result<Value> {
-    if argument.get("config").is_some() {
-        argument["config"] = config_for(&plugin);
-    }
-    invoke_with_explicit_config(plugin, method, argument).await
+pub async fn invoke(plugin: Plugin, method: &str, argument: Value) -> Result<Value> {
+    invoke_with(plugin, method, argument, true).await
 }
 
 async fn invoke_with_explicit_config(
     plugin: Plugin,
     method: &str,
     argument: Value,
+) -> Result<Value> {
+    invoke_with(plugin, method, argument, false).await
+}
+
+async fn invoke_with(
+    plugin: Plugin,
+    method: &str,
+    argument: Value,
+    merge_credentials: bool,
 ) -> Result<Value> {
     static LIMIT: OnceLock<std::sync::Arc<tokio::sync::Semaphore>> = OnceLock::new();
     let permit = LIMIT
@@ -786,6 +792,13 @@ async fn invoke_with_explicit_config(
     let method = method.to_string();
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
+        let mut argument = argument;
+        // Keyring reads are blocking Win32 calls. Keep them inside the same
+        // bounded worker slot as the plugin invocation instead of running them
+        // on an async runtime thread.
+        if merge_credentials && argument.get("config").is_some() {
+            argument["config"] = config_for(&plugin);
+        }
         invoke_sync(plugin, &method, argument)
     })
     .await?

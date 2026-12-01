@@ -1,0 +1,30 @@
+# 统一文本换行，避免 Windows 工作区与仓库反复出现“LF 将被替换为 CRLF”的噪声。
+# PowerShell 脚本保持 CRLF；二进制资产显式标记，避免被当作文本改写。
+* text=auto eol=lf
+
+*.ps1 text eol=crlf
+
+*.exe binary
+*.dll binary
+*.pdb binary
+*.zip binary
+*.7z binary
+*.gz binary
+*.mp3 binary
+*.flac binary
+*.m4a binary
+*.ogg binary
+*.wav binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.gif binary
+*.ico binary
+*.ttf binary
+*.otf binary
+*.woff binary
+*.woff2 binary
+*.sqlite binary
+*.sqlite3 binary
+*.db binary

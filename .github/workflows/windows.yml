@@ -15,6 +15,18 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Verify vendored UI patch is tracked
+        shell: pwsh
+        run: |
+          if (-not (Test-Path -LiteralPath '.cargo/config.toml')) {
+            throw '.cargo/config.toml is missing; the gpui-component path override would be lost.'
+          }
+          if (-not (Test-Path -LiteralPath 'vendor/gpui-component/Cargo.toml')) {
+            throw 'vendor/gpui-component is missing; CI would build against the unpatched crate.'
+          }
+          if ((Get-Content -LiteralPath '.cargo/config.toml' -Raw) -notmatch 'vendor/gpui-component') {
+            throw '.cargo/config.toml does not point at vendor/gpui-component.'
+          }
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
