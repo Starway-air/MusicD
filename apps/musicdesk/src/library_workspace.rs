@@ -1588,11 +1588,12 @@ impl MusicDesk {
                             div()
                                 .id("match-report-scroll")
                                 .size_full()
+                                .min_w_0()
                                 .pl(px(16.))
                                 .pr(px(22.))
                                 .py(px(8.))
                                 .scrollable(ScrollbarAxis::Vertical)
-                                .child(div().w_full().flex().flex_col().children(rows)),
+                                .child(div().w_full().min_w_0().flex().flex_col().children(rows)),
                         ),
                     )
                     .child(ui::dialog_footer(

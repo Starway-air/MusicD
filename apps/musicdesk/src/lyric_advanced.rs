@@ -462,40 +462,101 @@ impl MusicDesk {
     pub(crate) fn start_lyric_calibration(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.audition.pause();
         self.focus_handle.focus(window);
-        if self.lyric_calibration.audio.is_some() {
-            self.lyric_calibration.stop();
+        if self.lyric_calibration.is_running() {
+            self.cancel_lyric_calibration();
             self.lyric_calibration.message = "测量已停止，可重新开始。".into();
             cx.notify();
             return;
         }
-        if let Err(e) = self.lyric_calibration.start() {
-            self.status = format!("无法播放校准鼓点：{e}");
-            cx.notify();
-            return;
-        }
+        self.reset_audition_request();
+        let (samples, rate) = self.lyric_calibration.begin_async_start();
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.calibration_cancel = cancel.clone();
+        self.calibration_generation = self.calibration_generation.wrapping_add(1);
+        let generation = self.calibration_generation;
+        let load = match self.audition.open_samples(samples, rate, cancel.clone()) {
+            Ok(load) => load,
+            Err(error) => {
+                let _ = self
+                    .lyric_calibration
+                    .finish_async_start(Err(error.to_string()));
+                self.status = format!("无法播放校准鼓点：{error}");
+                cx.notify();
+                return;
+            }
+        };
+        let task = self.runtime.spawn(async move {
+            match tokio::time::timeout(std::time::Duration::from_secs(15), load).await {
+                Ok(Ok(Ok(playback))) => Ok(playback),
+                Ok(Ok(Err(error))) => Err(format!("{error:#}")),
+                Ok(Err(_)) => Err("音频后台线程已关闭校准通道".into()),
+                Err(_) => {
+                    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                    Err(
+                        "音频输出设备响应超时，请前往「设置 → 通用 → 音频输出设备」切换输出设备"
+                            .into(),
+                    )
+                }
+            }
+        });
         cx.spawn(async move |this, cx| {
+            let result = match task.await {
+                Ok(outcome) => outcome,
+                Err(error) => Err(error.to_string()),
+            };
+            let started = this
+                .update(cx, |this, cx| {
+                    if this.calibration_generation != generation {
+                        return false;
+                    }
+                    if !this.lyric_editor_open
+                        || this.page != Page::Library
+                        || !this.overlay_open(crate::overlays::Overlay::Calibration)
+                    {
+                        this.cancel_lyric_calibration();
+                        return false;
+                    }
+                    match this.lyric_calibration.finish_async_start(result) {
+                        Ok(()) => {
+                            cx.notify();
+                            true
+                        }
+                        Err(error) => {
+                            this.status = format!("无法播放校准鼓点：{error}");
+                            cx.notify();
+                            false
+                        }
+                    }
+                })
+                .unwrap_or(false);
+            if !started {
+                return;
+            }
             loop {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(33))
                     .await;
                 let keep = this
                     .update(cx, |this, cx| {
+                        if this.calibration_generation != generation {
+                            return false;
+                        }
                         if !this.lyric_editor_open
                             || this.page != Page::Library
                             || !this.overlay_open(crate::overlays::Overlay::Calibration)
                         {
-                            this.lyric_calibration.stop();
+                            this.cancel_lyric_calibration();
                             return false;
                         }
-                        let Some(a) = this.lyric_calibration.audio.as_ref() else {
+                        let Some(sink) = this.lyric_calibration.active_sink() else {
                             return false;
                         };
-                        if a.sink.empty() {
-                            this.lyric_calibration.stop();
+                        if sink.empty() {
+                            this.cancel_lyric_calibration();
                             this.lyric_calibration.result = this.lyric_calibration.measure();
                             this.lyric_calibration.message =
                                 if this.lyric_calibration.result.is_some() {
-                                    "测量完成。点击「保存延迟补偿」用于之后的打轴。"
+                                    "测量完成。点击「保存补偿」用于之后的打轴。"
                                 } else {
                                     "有效跟拍不足或波动较大，请重新测量。"
                                 }
@@ -517,10 +578,11 @@ impl MusicDesk {
     }
     pub(crate) fn render_lyric_calibration(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let c = &self.lyric_calibration;
+        let running = c.is_running();
+        let playing = c.active_sink().is_some() && !c.loading;
         let position = c
-            .audio
-            .as_ref()
-            .map(|a| a.sink.get_pos().as_millis() as u64)
+            .active_sink()
+            .map(|sink| sink.get_pos().as_millis() as u64)
             .unwrap_or(0);
         let beat = position.saturating_sub(500) * c.bpm as u64 / 60000;
         div()
@@ -542,7 +604,7 @@ impl MusicDesk {
                         c.bpm == bpm as u32,
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.lyric_calibration.audio.is_none() {
+                        if !this.lyric_calibration.is_running() {
                             this.lyric_calibration.bpm = bpm as u32;
                             this.lyric_calibration.offsets.clear();
                             this.lyric_calibration.result = None;
@@ -570,7 +632,7 @@ impl MusicDesk {
                             )
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
-                                    if this.lyric_calibration.audio.is_none() {
+                                    if !this.lyric_calibration.is_running() {
                                         this.lyric_calibration.judge = judge;
                                         this.lyric_calibration.offsets.clear();
                                         this.lyric_calibration.result = None;
@@ -583,13 +645,15 @@ impl MusicDesk {
                 ),
             )
             .child(div().flex().gap_2().children((0..4).map(|i| {
-                div().h(px(12.)).flex_1().rounded(px(6.)).bg(
-                    if c.audio.is_some() && i == beat % 4 {
+                div()
+                    .h(px(12.))
+                    .flex_1()
+                    .rounded(px(6.))
+                    .bg(if playing && i == beat % 4 {
                         theme_color(0x4b85b2, 0xa0c8eb)
                     } else {
                         surface()
-                    },
-                )
+                    })
             })))
             .child(label(c.message.clone()))
             .child(label(format!(
@@ -609,7 +673,7 @@ impl MusicDesk {
                     .flex_wrap()
                     .gap_2()
                     .child(
-                        if c.audio.is_some() {
+                        if running {
                             ui::icon_button_danger("calibration-start", "square", "停止测量")
                         } else {
                             ui::icon_button_primary("calibration-start", "play", "开始测量", true)
@@ -624,7 +688,7 @@ impl MusicDesk {
                             "calibration-tap",
                             "timer",
                             "随鼓点敲击 · 空格 / G",
-                            c.audio.is_some(),
+                            playing,
                         )
                         .on_mouse_down(
                             MouseButton::Left,
@@ -653,7 +717,7 @@ impl MusicDesk {
                                                 let clamped = next.lyric_input_latency_ms;
                                                 this.settings = next;
                                                 this.lyric_latency = clamped;
-                                                this.lyric_calibration.stop();
+                                                this.cancel_lyric_calibration();
                                                 this.close_overlay(
                                                     crate::overlays::Overlay::Calibration,
                                                     cx,
@@ -676,7 +740,7 @@ impl MusicDesk {
             )))
     }
     pub(crate) fn close_lyric_calibration(&mut self, cx: &mut Context<Self>) {
-        self.lyric_calibration.stop();
+        self.cancel_lyric_calibration();
         self.close_overlay(crate::overlays::Overlay::Calibration, cx);
         cx.notify();
     }

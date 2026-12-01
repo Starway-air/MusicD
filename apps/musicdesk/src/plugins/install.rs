@@ -1,19 +1,29 @@
+pub(crate) use self::{
+    make as make_pub, merge_imported_plugins as merge_imported_plugins_pub,
+    normalize_url as normalize_url_pub, parse as parse_bytes, safe_relative as safe_relative_pub,
+    same_plugin_payload as same_plugin_content_pub, smart_package_name as smart_package_name_pub,
+};
 use super::*;
+use anyhow::ensure;
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     io::{Cursor, Read},
 };
 const LIMIT: usize = 16 * 1024 * 1024;
-pub async fn import(input: String) -> Result<usize> {
-    import_with_policy(input, false).await
+#[cfg(any(debug_assertions, test))]
+pub(crate) enum PluginImport {
+    Installed(usize),
+    Review(PluginImportReview),
 }
 
-pub async fn import_confirmed(input: String) -> Result<usize> {
-    import_with_policy(input, true).await
+#[cfg(any(debug_assertions, test))]
+pub(crate) struct PluginImportReview {
+    pub(crate) conflicts: Vec<String>,
 }
 
-async fn import_with_policy(input: String, allow_downgrade: bool) -> Result<usize> {
+#[cfg(any(debug_assertions, test))]
+pub(crate) async fn import(input: String) -> Result<PluginImport> {
     let input = input.trim_start_matches('\u{feff}').trim().to_string();
     if input.is_empty() {
         bail!("请选择文件或输入订阅地址 / 脚本内容")
@@ -43,7 +53,7 @@ async fn import_with_policy(input: String, allow_downgrade: bool) -> Result<usiz
         input.as_bytes()
     }));
     let mut plugins = if input.starts_with("https://") || input.starts_with("http://") {
-        fetch(&normalize_url(&input), 0).await?
+        fetch_plugins(&normalize_url(&input), 0).await?
     } else if std::path::Path::new(&input).is_file() {
         let path = std::path::PathBuf::from(&input);
         let size = tokio::fs::metadata(&path).await?.len();
@@ -64,34 +74,61 @@ async fn import_with_policy(input: String, allow_downgrade: bool) -> Result<usiz
         p.package_name = package_name.clone();
         validate(p).await?;
     }
-    if !allow_downgrade {
-        let installed = super::catalog();
-        let downgrades = plugins
+    let mut conflicts = Vec::new();
+    let mut count = 0;
+    let saved = change_catalog(|catalog| {
+        plugins.retain(|incoming| {
+            catalog
+                .plugins
+                .iter()
+                .find(|current| current.id == incoming.id)
+                .is_none_or(|current| !same_plugin_content(incoming, current))
+        });
+        conflicts = plugins
             .iter()
             .filter_map(|incoming| {
-                let current = installed.plugins.iter().find(|p| p.id == incoming.id)?;
-                (compare_versions(&incoming.version, &current.version)
-                    == Some(std::cmp::Ordering::Less))
-                .then(|| {
-                    format!(
-                        "{} {} → {}",
-                        current.display_name(),
-                        current.version,
-                        incoming.version
-                    )
-                })
+                let current = catalog.plugins.iter().find(|p| p.id == incoming.id)?;
+                crate::import_version::requires_override(&incoming.version, &current.version, true)
+                    .then(|| {
+                        format!(
+                            "{} {} → {}",
+                            current.display_name(),
+                            current.version,
+                            incoming.version
+                        )
+                    })
             })
             .collect::<Vec<_>>();
-        if !downgrades.is_empty() {
-            bail!("VERSION_DOWNGRADE:{}", downgrades.join("；"));
+        if !conflicts.is_empty() {
+            bail!("来源版本需要确认");
         }
+        count = plugins.len();
+        merge_imported_plugins(catalog, std::mem::take(&mut plugins));
+        Ok(())
+    });
+    if !conflicts.is_empty() {
+        return Ok(PluginImport::Review(PluginImportReview { conflicts }));
     }
-    let count = plugins.len();
-    change(|catalog| merge_imported_plugins(catalog, plugins))?;
-    Ok(count)
+    saved?;
+    Ok(PluginImport::Installed(count))
 }
 
-fn merge_imported_plugins(catalog: &mut Catalog, plugins: Vec<Plugin>) {
+#[cfg(any(debug_assertions, test))]
+fn same_plugin_content(incoming: &Plugin, installed: &Plugin) -> bool {
+    same_plugin_payload(incoming, installed) && incoming.subscription == installed.subscription
+}
+
+pub(crate) fn same_plugin_payload(incoming: &Plugin, installed: &Plugin) -> bool {
+    incoming.version == installed.version
+        && incoming.script == installed.script
+        && incoming.manifest == installed.manifest
+        && incoming.sources == installed.sources
+        && incoming.capabilities == installed.capabilities
+        && incoming.name == installed.name
+        && incoming.kind == installed.kind
+}
+
+pub(crate) fn merge_imported_plugins(catalog: &mut Catalog, plugins: Vec<Plugin>) {
     for mut p in plugins {
         if let Some(old) = catalog.plugins.iter_mut().find(|old| old.id == p.id) {
             p.enabled = old.enabled;
@@ -114,7 +151,7 @@ fn merge_imported_plugins(catalog: &mut Catalog, plugins: Vec<Plugin>) {
     }
 }
 
-fn smart_package_name(raw_name: &str, input: &str, plugins: &[Plugin]) -> String {
+pub(crate) fn smart_package_name(raw_name: &str, input: &str, plugins: &[Plugin]) -> String {
     if plugins.len() == 1 && super::is_generic_package_name(raw_name) {
         let candidate = plugins[0].name.trim();
         if !candidate.is_empty()
@@ -138,24 +175,7 @@ fn smart_package_name(raw_name: &str, input: &str, plugins: &[Plugin]) -> String
     raw_name.to_owned()
 }
 
-fn compare_versions(incoming: &str, installed: &str) -> Option<std::cmp::Ordering> {
-    fn parts(value: &str) -> Option<Vec<u64>> {
-        value
-            .trim()
-            .trim_start_matches(['v', 'V'])
-            .split(['.', '-', '+'])
-            .take_while(|part| !part.is_empty())
-            .map(|part| part.parse().ok())
-            .collect()
-    }
-    let mut incoming = parts(incoming)?;
-    let mut installed = parts(installed)?;
-    let length = incoming.len().max(installed.len());
-    incoming.resize(length, 0);
-    installed.resize(length, 0);
-    Some(incoming.cmp(&installed))
-}
-pub(super) fn normalize_url(url: &str) -> String {
+pub(crate) fn normalize_url(url: &str) -> String {
     if url.trim_end_matches('/') == "https://github.com/Replica0110/Lyrico-Plugins" {
         "https://github.com/Replica0110/Lyrico-Plugins/releases/latest/download/catalog.json".into()
     } else {
@@ -163,27 +183,45 @@ pub(super) fn normalize_url(url: &str) -> String {
     }
 }
 async fn download(url: &str) -> Result<Vec<u8>> {
-    let url = reqwest::Url::parse(url)?;
+    download_bytes(url, LIMIT).await
+}
+
+pub(crate) fn validate_download_url(url: &reqwest::Url) -> Result<()> {
     if !matches!(url.scheme(), "https" | "http")
         || !url.username().is_empty()
         || url.password().is_some()
     {
         bail!("仅支持 HTTP(S) 来源")
     };
+    Ok(())
+}
+
+pub(crate) async fn download_bytes(url: &str, limit: usize) -> Result<Vec<u8>> {
+    let url = reqwest::Url::parse(url)?;
+    validate_download_url(&url)?;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(25))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if let Err(error) = validate_download_url(attempt.url()) {
+                attempt.error(error.to_string())
+            } else if attempt.previous().len() >= 10 {
+                attempt.error("插件下载重定向次数过多")
+            } else {
+                attempt.follow()
+            }
+        }))
         .build()?;
     let mut response = client.get(url).send().await?.error_for_status()?;
     let mut data = Vec::new();
     while let Some(chunk) = response.chunk().await? {
-        if data.len() + chunk.len() > LIMIT {
-            bail!("插件包超过 16 MB")
+        if chunk.len() > limit.saturating_sub(data.len()) {
+            bail!("下载内容超过大小上限（{} 字节）", limit)
         };
         data.extend_from_slice(&chunk)
     }
     Ok(data)
 }
-fn fetch(
+pub(crate) fn fetch_plugins(
     url: &str,
     depth: usize,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<Plugin>>> + Send + '_>> {
@@ -242,8 +280,32 @@ fn fetch(
         }
     })
 }
-async fn parse(data: Vec<u8>, subscription: Option<String>) -> Result<Vec<Plugin>> {
+pub(crate) async fn parse(data: Vec<u8>, subscription: Option<String>) -> Result<Vec<Plugin>> {
     if data.starts_with(b"PK") {
+        let folium = tokio::task::spawn_blocking({
+            let data = data.clone();
+            move || unpack_folium(data)
+        })
+        .await??;
+        if let Some(plugins) = folium {
+            return plugins
+                .into_iter()
+                .map(|(manifest, script)| {
+                    let mut plugin = make(
+                        Kind::FoliumSource,
+                        manifest.clone(),
+                        script,
+                        subscription.clone(),
+                    )?;
+                    plugin.sources = json!({
+                        "localId": manifest["foliumSourceId"],
+                        "moduleId": manifest["foliumModuleId"],
+                        "definition": manifest["foliumSourceDefinition"],
+                    });
+                    Ok(plugin)
+                })
+                .collect();
+        }
         let bundles = tokio::task::spawn_blocking(move || unpack(data)).await??;
         let mut out = Vec::new();
         for (manifest, script) in bundles {
@@ -280,6 +342,158 @@ async fn parse(data: Vec<u8>, subscription: Option<String>) -> Result<Vec<Plugin
         )?])
     }
 }
+
+pub(crate) async fn parse_folium_bytes(data: Vec<u8>) -> Result<Option<Vec<Plugin>>> {
+    let Some(entries) = tokio::task::spawn_blocking(move || unpack_folium(data)).await?? else {
+        return Ok(None);
+    };
+    entries
+        .into_iter()
+        .map(|(manifest, script)| {
+            let mut plugin = make(Kind::FoliumSource, manifest.clone(), script, None)?;
+            plugin.sources = json!({
+                "localId": manifest["foliumSourceId"],
+                "moduleId": manifest["foliumModuleId"],
+                "definition": manifest["foliumSourceDefinition"],
+            });
+            Ok(plugin)
+        })
+        .collect::<Result<Vec<_>>>()
+        .map(Some)
+}
+
+fn unpack_folium(data: Vec<u8>) -> Result<Option<Vec<(Value, String)>>> {
+    let mut zip = zip::ZipArchive::new(Cursor::new(data))?;
+    if zip.len() > 512 {
+        bail!("音源包文件过多")
+    }
+    let mut files = BTreeMap::new();
+    let mut total = 0usize;
+    for index in 0..zip.len() {
+        let mut file = zip.by_index(index)?;
+        if file.is_dir() {
+            continue;
+        }
+        let path = file.enclosed_name().context("音源包路径越界")?;
+        let name = path.to_string_lossy().replace('\\', "/");
+        if file.size() > LIMIT as u64 {
+            bail!("音源包单文件超过 16 MB")
+        }
+        let mut bytes = Vec::new();
+        file.by_ref()
+            .take(LIMIT as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        total = total.saturating_add(bytes.len());
+        if total > LIMIT {
+            bail!("音源包解压大小超过 16 MB")
+        }
+        files.insert(name, bytes);
+    }
+    let Some(manifest_path) = files
+        .keys()
+        .find(|path| path.rsplit('/').next() == Some("mod.json"))
+        .cloned()
+    else {
+        return Ok(None);
+    };
+    let bytes = files.get(&manifest_path).context("缺少 mod.json")?;
+    let manifest: Value = serde_json::from_slice(
+        bytes
+            .strip_prefix(b"\xef\xbb\xbf")
+            .unwrap_or(bytes.as_slice()),
+    )?;
+    if manifest["folium"].as_u64() != Some(2) || !manifest["sources"].is_array() {
+        return Ok(None);
+    }
+    let prefix = manifest_path
+        .strip_suffix("mod.json")
+        .context("mod.json 路径无效")?;
+    let client = manifest["client"]
+        .as_str()
+        .context("Folium 音源缺少 client")?;
+    safe_relative(client)?;
+    let script_bytes = files
+        .get(&format!("{prefix}{client}"))
+        .context("Folium 音源 client 文件不存在")?;
+    let script = std::str::from_utf8(script_bytes)?
+        .trim_start_matches('\u{feff}')
+        .to_owned();
+    let module_id = manifest["id"].as_str().context("Folium 音源缺少 id")?;
+    if module_id.is_empty()
+        || module_id.len() > 100
+        || !module_id
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || "-_.".contains(ch))
+    {
+        bail!("Folium 音源 id 不合法")
+    }
+    let declared = manifest["sources"]
+        .as_array()
+        .context("Folium sources 格式错误")?;
+    if declared.is_empty() || declared.len() > 64 {
+        bail!("Folium 音源数量必须为 1 至 64")
+    }
+    let mut plugins = Vec::with_capacity(declared.len());
+    let mut source_ids = std::collections::HashSet::new();
+    for source in declared {
+        let source_id = source["id"].as_str().context("Folium 音源缺少 id")?;
+        if source_id.is_empty()
+            || source_id.len() > 80
+            || !source_ids.insert(source_id)
+            || !source_id
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || "-_.".contains(ch))
+        {
+            bail!("Folium source id 不合法或重复")
+        }
+        ensure!(
+            format!("folium.{module_id}.{source_id}").len() <= 160,
+            "Folium 音源稳定 ID 过长"
+        );
+        let requirements = source["requires"]
+            .as_array()
+            .context("Folium 音源 requires 格式错误")?;
+        let mut capabilities = Vec::new();
+        for entry in requirements {
+            let requirement = entry.as_str().context("Folium 能力版本格式错误")?;
+            let targets: &[&str] = match requirement {
+                "search@1" => &["search", "searchSongs", "searchCovers"],
+                "songs@1" => &["songs"],
+                "playback.audio@1" => &["musicUrl"],
+                "lyrics@1" => &["getLyrics"],
+                _ => &[],
+            };
+            if targets.is_empty() {
+                bail!("此版本暂不支持 Folium 音源能力：{requirement}")
+            }
+            for target in targets {
+                if !capabilities.iter().any(|cap| cap == target) {
+                    capabilities.push((*target).to_owned());
+                }
+            }
+        }
+        if capabilities.is_empty() {
+            bail!("Folium 音源至少需要声明搜索、歌曲、音频或歌词能力")
+        }
+        let mut plugin_manifest = manifest.clone();
+        plugin_manifest["id"] = json!(format!("folium.{module_id}.{source_id}"));
+        plugin_manifest["name"] = source["name"]
+            .get("zh-CN")
+            .or_else(|| source["name"].get("zh-Hans"))
+            .or_else(|| source["name"].get("en"))
+            .filter(|name| name.is_string())
+            .cloned()
+            .or_else(|| source["name"].as_str().map(|name| json!(name)))
+            .unwrap_or_else(|| json!(module_id));
+        plugin_manifest["versionName"] = manifest["version"].clone();
+        plugin_manifest["capabilities"] = json!(capabilities);
+        plugin_manifest["foliumSourceId"] = json!(source_id);
+        plugin_manifest["foliumModuleId"] = json!(module_id);
+        plugin_manifest["foliumSourceDefinition"] = source.clone();
+        plugins.push((plugin_manifest, script.clone()));
+    }
+    Ok(Some(plugins))
+}
 fn unpack(data: Vec<u8>) -> Result<Vec<(Value, String)>> {
     let mut zip = zip::ZipArchive::new(Cursor::new(data))?;
     if zip.len() > 512 {
@@ -305,55 +519,72 @@ fn unpack(data: Vec<u8>) -> Result<Vec<(Value, String)>> {
         };
         files.insert(name, b);
     }
-    let mut out = Vec::new();
-    for (name, data) in &files {
-        if name.rsplit('/').next() != Some("manifest.json") {
-            continue;
-        };
-        let mut manifest: Value = serde_json::from_slice(data)?;
-        let prefix = name.strip_suffix("manifest.json").unwrap();
-        let mut script = String::new();
-        if let Some(dirs) = manifest["includeDirs"].as_array() {
-            for dir in dirs {
-                let dir = dir.as_str().context("includeDirs")?;
-                safe_relative(dir)?;
-                let include = format!("{prefix}{}/", dir.trim_end_matches('/'));
-                for (name, data) in files
-                    .iter()
-                    .filter(|(name, _)| name.starts_with(&include) && name.ends_with(".js"))
-                {
-                    script.push_str(&format!("\n// {name}\n"));
-                    script.push_str(std::str::from_utf8(data)?.trim_start_matches('\u{feff}'));
-                    script.push('\n');
+    files
+        .keys()
+        .filter(|name| name.rsplit('/').next() == Some("manifest.json"))
+        .map(|name| unpack_lyrico_entries(&files, name, LIMIT))
+        .collect()
+}
+
+pub(crate) fn unpack_lyrico_entries(
+    files: &BTreeMap<String, Vec<u8>>,
+    name: &str,
+    script_limit: usize,
+) -> Result<(Value, String)> {
+    let data = files.get(name).context("缺少 Lyrico 清单")?;
+    let mut manifest: Value =
+        serde_json::from_slice(data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data))?;
+    let prefix = name
+        .strip_suffix("manifest.json")
+        .context("Lyrico 清单路径无效")?;
+    let mut script = String::new();
+    if let Some(dirs) = manifest["includeDirs"].as_array() {
+        for dir in dirs {
+            let dir = dir.as_str().context("includeDirs")?;
+            safe_relative(dir)?;
+            let include = format!("{prefix}{}/", dir.trim_end_matches('/'));
+            for (name, data) in files
+                .iter()
+                .filter(|(name, _)| name.starts_with(&include) && name.ends_with(".js"))
+            {
+                if data.len() + name.len() + 6 > script_limit.saturating_sub(script.len()) {
+                    bail!("Lyrico 合并脚本超过大小上限");
                 }
+                script.push_str(&format!("\n// {name}\n"));
+                script.push_str(std::str::from_utf8(data)?.trim_start_matches('\u{feff}'));
+                script.push('\n');
             }
         }
-        let entry = manifest["entry"].as_str().unwrap_or("source.js");
-        safe_relative(entry)?;
-        script.push_str(
-            std::str::from_utf8(
-                files
-                    .get(&format!("{prefix}{entry}"))
-                    .context("插件入口不存在")?,
-            )?
-            .trim_start_matches('\u{feff}'),
-        );
-        let locale = manifest["i18n"]["resources"]["zh-Hans"]
-            .as_str()
-            .or_else(|| manifest["i18n"]["resources"]["en"].as_str());
-        let strings = locale
-            .and_then(|l| files.get(&format!("{prefix}{l}")))
-            .and_then(|b| serde_json::from_slice::<Value>(b).ok())
-            .unwrap_or(json!({}));
-        if let Some(key) = manifest["name"].as_str().and_then(|n| n.strip_prefix('@')) {
-            manifest["name"] = strings[key].clone()
-        };
-        manifest["strings"] = strings;
-        out.push((manifest, script));
     }
-    Ok(out)
+    let entry = manifest["entry"].as_str().unwrap_or("source.js");
+    safe_relative(entry)?;
+    let source = files
+        .get(&format!("{prefix}{entry}"))
+        .context("插件入口不存在")?;
+    if source.len() > script_limit.saturating_sub(script.len()) {
+        bail!("Lyrico 合并脚本超过大小上限");
+    }
+    script.push_str(std::str::from_utf8(source)?.trim_start_matches('\u{feff}'));
+    let locale = manifest["i18n"]["resources"]["zh-Hans"]
+        .as_str()
+        .or_else(|| manifest["i18n"]["resources"]["en"].as_str());
+    if let Some(locale) = locale {
+        safe_relative(locale)?;
+    }
+    let strings = locale
+        .and_then(|locale| files.get(&format!("{prefix}{locale}")))
+        .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
+        .unwrap_or_else(|| manifest.get("strings").cloned().unwrap_or(json!({})));
+    if let Some(key) = manifest["name"]
+        .as_str()
+        .and_then(|name| name.strip_prefix('@'))
+    {
+        manifest["name"] = strings[key].clone()
+    };
+    manifest["strings"] = strings;
+    Ok((manifest, script))
 }
-fn safe_relative(path: &str) -> Result<()> {
+pub(crate) fn safe_relative(path: &str) -> Result<()> {
     if path.is_empty()
         || path.contains('\\')
         || path.contains(':')
@@ -364,7 +595,7 @@ fn safe_relative(path: &str) -> Result<()> {
     };
     Ok(())
 }
-fn make(
+pub(crate) fn make(
     kind: Kind,
     manifest: Value,
     script: String,
@@ -424,8 +655,26 @@ fn make(
     })
 }
 async fn validate(plugin: &mut Plugin) -> Result<()> {
+    validate_inner(plugin, true).await
+}
+
+pub(crate) async fn validate_plugin(plugin: &mut Plugin) -> Result<()> {
+    validate_inner(plugin, false).await
+}
+
+async fn validate_inner(plugin: &mut Plugin, use_saved_config: bool) -> Result<()> {
     invoke(plugin.clone(), "syntax", json!({})).await?;
-    let result = match invoke(plugin.clone(), "inspect", json!({"config":null})).await {
+    let mut inspect_argument = json!({"config":null});
+    if plugin.kind == Kind::FoliumSource {
+        inspect_argument["sourceId"] = plugin.sources["localId"].clone();
+    }
+    let inspection = if use_saved_config {
+        invoke(plugin.clone(), "inspect", inspect_argument).await
+    } else {
+        inspect_argument["config"] = plugin.config.clone();
+        invoke_with_explicit_config(plugin.clone(), "inspect", inspect_argument).await
+    };
+    let result = match inspection {
         Ok(value) => value,
         Err(error) if plugin.kind == Kind::Lx => {
             plugin.capabilities = vec!["musicUrl".into()];
@@ -449,6 +698,17 @@ async fn validate(plugin: &mut Plugin) -> Result<()> {
                     };
                 }
             }
+        }
+    } else if plugin.kind == Kind::FoliumSource {
+        let expected = plugin.manifest["foliumSourceId"].as_str();
+        let registered = result["registered"]
+            .as_array()
+            .is_some_and(|sources| sources.iter().any(|source| source.as_str() == expected));
+        if !registered {
+            bail!("Folium client 未注册清单中声明的音源")
+        }
+        if result["audioQualityLevels"].is_array() {
+            plugin.sources["audioQualityLevels"] = result["audioQualityLevels"].clone();
         }
     } else if !plugin
         .capabilities
@@ -641,6 +901,7 @@ async fn chksz_credential_search_and_audio_probe_roundtrip() {
         Err(keyring::Error::NoEntry)
     ));
 }
+#[cfg(any(debug_assertions, test))]
 pub async fn update_due(force: bool) -> Result<usize> {
     let ids = catalog()
         .plugins
@@ -670,7 +931,7 @@ pub async fn update_selected(ids: Vec<String>) -> Result<usize> {
     let mut updated = 0;
     for url in urls {
         let result = async {
-            let mut plugins = fetch(&normalize_url(&url), 0).await?;
+            let mut plugins = fetch_plugins(&normalize_url(&url), 0).await?;
             plugins.retain(|p| ids.contains(&p.id));
             for p in &mut plugins {
                 validate(p).await?;
@@ -750,11 +1011,45 @@ fn apply_subscription_update(
 #[cfg(test)]
 mod tests {
     use super::{
-        apply_subscription_update, lx_capabilities, make, merge_imported_plugins, safe_relative,
-        unpack,
+        apply_subscription_update, lx_capabilities, make, merge_imported_plugins, parse,
+        safe_relative, unpack,
     };
     use crate::plugins::{Catalog, Kind, engine::tests::fixture};
     use serde_json::json;
+
+    #[tokio::test]
+    async fn folium_source_zip_keeps_each_declared_source_separate() {
+        use std::io::{Cursor, Write};
+        use zip::write::SimpleFileOptions;
+
+        let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        archive
+            .start_file("sample/mod.json", SimpleFileOptions::default())
+            .unwrap();
+        archive
+            .write_all(
+                br#"{"folium":2,"id":"sample","name":"Sample","version":"2.0.0","client":"client.mjs","sources":[{"id":"one","name":{"zh-CN":"One"},"requires":["search@1","songs@1","playback.audio@1"]},{"id":"two","name":"Two","requires":["lyrics@1"]}]}"#,
+            )
+            .unwrap();
+        archive
+            .start_file("sample/client.mjs", SimpleFileOptions::default())
+            .unwrap();
+        archive
+            .write_all(b"export default function activate(folium) { folium.sources.register({id:'one',capabilities:{'search@1':{searchSongs:()=>[]}}}); }")
+            .unwrap();
+        let bytes = archive.finish().unwrap().into_inner();
+        let plugins = parse(bytes, None).await.unwrap();
+        assert_eq!(plugins.len(), 2);
+        assert_eq!(plugins[0].kind, Kind::FoliumSource);
+        assert_eq!(plugins[0].id, "folium.sample.one");
+        assert_eq!(
+            plugins[0].capabilities,
+            ["search", "searchSongs", "searchCovers", "songs", "musicUrl"]
+        );
+        assert_eq!(plugins[1].id, "folium.sample.two");
+        assert_eq!(plugins[1].capabilities, ["getLyrics"]);
+        assert_eq!(plugins[0].sources["localId"], "one");
+    }
 
     #[test]
     fn reimport_and_subscription_updates_preserve_disabled_sub_sources() {

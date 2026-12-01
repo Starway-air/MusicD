@@ -184,6 +184,9 @@ embedded_icons!(
     "crosshair",
     "file-text",
     "ban",
+    "package",
+    "package-plus",
+    "unlink",
 );
 
 pub struct Assets;
@@ -363,6 +366,8 @@ pub fn icon_button_danger(
         })
 }
 
+pub const WINDOW_CONTROLS_INSET: f32 = 158.;
+
 pub fn window_controls(window: &Window) -> Option<Div> {
     if cfg!(target_os = "macos") {
         return None;
@@ -410,10 +415,12 @@ pub fn window_controls(window: &Window) -> Option<Div> {
             .title_bar()
             .child(
                 div()
+                    .relative()
                     .mx(px(12.))
                     .w(px(1.))
                     .h(px(18.))
-                    .bg(theme_rgba(0x00000010, 0xffffff18)),
+                    .bg(theme_rgba(0x00000010, 0xffffff18))
+                    .children(layout_probe("window-controls-divider")),
             )
             .child(button("window-minimize", WindowControlArea::Min, "minus"))
             .child(button(
@@ -1873,6 +1880,62 @@ pub fn check_toggle(
     checked: bool,
 ) -> Stateful<Div> {
     let title: SharedString = title.into();
+    let checkbox = div()
+        .size(px(15.))
+        .flex_none()
+        .rounded(px(4.))
+        .border_1()
+        .border_color(if checked {
+            tokens::accent()
+        } else {
+            theme_rgba(0x00000038, 0xffffff40)
+        })
+        .bg(if checked {
+            tokens::accent()
+        } else {
+            tokens::canvas()
+        })
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(checked, |d| {
+            d.child(icon("check", 11., tokens::accent_fg()))
+        });
+    if title.is_empty() {
+        return div()
+            .id(id)
+            .flex_none()
+            .size(px(metrics::CONTROL_H_SM))
+            .rounded(px(metrics::RADIUS_CONTROL))
+            .border_1()
+            .border_color(if checked {
+                tokens::accent_line()
+            } else {
+                tokens::border()
+            })
+            .bg(if checked {
+                tokens::accent_soft()
+            } else {
+                tokens::subtle()
+            })
+            .hover(|s| {
+                s.bg(if checked {
+                    tokens::accent_soft()
+                } else {
+                    tokens::inset()
+                })
+                .border_color(if checked {
+                    tokens::accent_line()
+                } else {
+                    theme_rgba(0x00000028, 0xffffff2e)
+                })
+            })
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(checkbox);
+    }
     div()
         .id(id)
         .flex_none()
@@ -1907,29 +1970,7 @@ pub fn check_toggle(
         .flex()
         .items_center()
         .gap(px(7.))
-        .child(
-            div()
-                .size(px(15.))
-                .flex_none()
-                .rounded(px(4.))
-                .border_1()
-                .border_color(if checked {
-                    tokens::accent()
-                } else {
-                    theme_rgba(0x00000038, 0xffffff40)
-                })
-                .bg(if checked {
-                    tokens::accent()
-                } else {
-                    tokens::canvas()
-                })
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(checked, |d| {
-                    d.child(icon("check", 11., tokens::accent_fg()))
-                }),
-        )
+        .child(checkbox)
         .child(
             div()
                 .text_size(px(12.5))
@@ -2570,6 +2611,120 @@ pub fn reorder_tail_drop_zone(
         })
         .on_drop(on_drop)
         .child("拖到此处移至末尾")
+}
+
+/// Collapsible header button for "高级配置" sections across forms and settings.
+pub fn advanced_toggle_row(
+    id: impl Into<ElementId>,
+    title: impl Into<SharedString>,
+    summary: impl Into<SharedString>,
+    customized_count: usize,
+    has_error: bool,
+    expanded: bool,
+) -> Stateful<Div> {
+    let title: SharedString = title.into();
+    let summary: SharedString = summary.into();
+    div()
+        .id(id)
+        .w_full()
+        .px(px(12.))
+        .py(px(9.))
+        .cursor_pointer()
+        .hover(|s| s.bg(tokens::subtle()))
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(px(8.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .min_w_0()
+                .child(icon(
+                    if expanded {
+                        "chevron-down"
+                    } else {
+                        "chevron-right"
+                    },
+                    14.,
+                    tokens::text_secondary(),
+                ))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(tokens::text())
+                        .child(title),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .when(has_error, |d| {
+                    d.child(
+                        div()
+                            .px(px(6.))
+                            .py(px(1.))
+                            .rounded(px(99.))
+                            .bg(theme_rgba(0xd856561a, 0xf0736f24))
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(tokens::danger())
+                            .child("待检查"),
+                    )
+                })
+                .when(!has_error && customized_count > 0, |d| {
+                    d.child(
+                        div()
+                            .px(px(6.))
+                            .py(px(1.))
+                            .rounded(px(99.))
+                            .bg(tokens::accent_soft())
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(tokens::accent())
+                            .child(format!("已自定义 {customized_count} 项")),
+                    )
+                })
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(tokens::text_tertiary())
+                        .child(summary),
+                ),
+        )
+}
+
+/// Framed container wrapping an `advanced_toggle_row` and optional expanded body.
+pub fn advanced_section(header: impl IntoElement, expanded: bool, body: Vec<AnyElement>) -> Div {
+    div()
+        .w_full()
+        .rounded(px(metrics::RADIUS_CARD))
+        .border_1()
+        .border_color(tokens::border_soft())
+        .bg(tokens::raised())
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .child(header)
+        .when(expanded, |d| {
+            d.child(
+                div()
+                    .w_full()
+                    .border_t_1()
+                    .border_color(tokens::border_soft())
+                    .px(px(12.))
+                    .py(px(10.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .children(body),
+            )
+        })
 }
 
 #[cfg(test)]

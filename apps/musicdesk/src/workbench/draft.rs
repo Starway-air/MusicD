@@ -271,8 +271,11 @@ impl crate::MusicDesk {
             fields,
             plan: None,
             row_limit: 1,
+            selecting_tracks: false,
+            output_review: None,
             show_steps: false,
             show_log: false,
+            show_advanced_inputs: false,
             permission_confirmed: false,
             open_choice: None,
             busy: false,
@@ -298,6 +301,13 @@ impl crate::MusicDesk {
                 return;
             }
         };
+        let version = self
+            .workbench_ui
+            .flow_version_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_owned();
         let Some(flow) = self
             .workbench_state
             .workflows
@@ -335,6 +345,7 @@ impl crate::MusicDesk {
             inputs.push(input);
         }
         flow.runtime_inputs = inputs;
+        flow.version = version;
         let updated = flow.clone();
         self.workbench_load_flow_inputs(&updated, window, cx);
         self.workbench_select_step(step_id, window, cx);
@@ -429,12 +440,19 @@ impl crate::MusicDesk {
             .value()
             .trim()
             .to_string();
+        flow.version = self
+            .workbench_ui
+            .flow_version_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_owned();
         flow.parallelism = self
             .workbench_parallelism_input
             .read(cx)
             .value()
             .parse()
-            .context("并行度应为 1 到 32")?;
+            .context("并行度应为 1 到 64")?;
         flow.runtime_inputs = self.workbench_flow_inputs_from_editor(cx)?;
         let revisions = self.workbench_action_revisions();
         for step in &mut flow.steps {
@@ -449,9 +467,9 @@ impl crate::MusicDesk {
                 step.parallelism = if raw.is_empty() {
                     None
                 } else {
-                    let parsed: usize = raw.parse().context("步骤并行度应为 1 到 32")?;
-                    if !(1..=32).contains(&parsed) {
-                        bail!("步骤并行度应为 1 到 32");
+                    let parsed: usize = raw.parse().context("步骤并行度应为 1 到 64")?;
+                    if !(1..=64).contains(&parsed) {
+                        bail!("步骤并行度应为 1 到 64");
                     }
                     Some(parsed)
                 };

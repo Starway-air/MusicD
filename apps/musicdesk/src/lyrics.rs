@@ -130,6 +130,51 @@ pub(crate) fn display_line_state(
 fn line_has_lyrics(line: &Line) -> bool {
     !line.text.trim().is_empty() || line.words.iter().any(|word| !word.text.trim().is_empty())
 }
+
+pub(crate) fn audition_lines(document: &Document) -> Vec<Line> {
+    if document.original_ttml.is_some() {
+        return document.lines.clone();
+    }
+    let mut grouped: Vec<Line> = Vec::with_capacity(document.lines.len());
+    let mut indices = std::collections::HashMap::new();
+    for line in &document.lines {
+        if let Some(start) = line.time_ms
+            && !line.background
+            && line.voice.is_empty()
+            && line_has_lyrics(line)
+        {
+            let index = *indices.entry(start).or_insert(grouped.len());
+            if let Some(primary) = grouped.get_mut(index)
+                && line.words.is_empty()
+                && line.end_ms.is_none()
+                && line.translation.is_empty()
+                && line.romanization.is_empty()
+            {
+                let text = line.text.trim();
+                if [
+                    primary.text.as_str(),
+                    &primary.translation,
+                    &primary.romanization,
+                ]
+                .iter()
+                .any(|previous| previous.trim() == text)
+                {
+                    continue;
+                }
+                if primary.translation.trim().is_empty() {
+                    primary.translation = text.to_owned();
+                    continue;
+                }
+                if primary.romanization.trim().is_empty() {
+                    primary.romanization = text.to_owned();
+                }
+                continue;
+            }
+        }
+        grouped.push(line.clone());
+    }
+    grouped
+}
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Word {
     pub start: u64,
@@ -1286,36 +1331,81 @@ pub fn embedded_lrc(source: &str) -> String {
     }
     doc.render(Output::Lrc)
 }
+pub fn list_output_devices() -> Vec<String> {
+    use rodio::cpal::traits::{DeviceTrait, HostTrait};
+    let Ok(devices) = rodio::cpal::default_host().output_devices() else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    for device in devices {
+        let Ok(name) = device.name() else { continue };
+        let trimmed = name.trim();
+        if !trimmed.is_empty() && !names.iter().any(|existing: &String| existing == trimmed) {
+            names.push(trimmed.to_owned());
+        }
+    }
+    names
+}
+
+fn open_output_stream(device_name: Option<&str>) -> Result<rodio::OutputStream> {
+    use anyhow::Context;
+    let target = device_name.map(str::trim).filter(|name| !name.is_empty());
+    if let Some(target) = target {
+        use rodio::cpal::traits::{DeviceTrait, HostTrait};
+        let devices = rodio::cpal::default_host()
+            .output_devices()
+            .context("无法枚举音频输出设备")?;
+        for device in devices {
+            if let Ok(name) = device.name()
+                && name.trim() == target
+            {
+                return Ok(rodio::OutputStreamBuilder::from_device(device)?.open_stream()?);
+            }
+        }
+        bail!("未找到指定的音频输出设备：{target}");
+    }
+    Ok(rodio::OutputStreamBuilder::open_default_stream()?)
+}
+
 pub struct Playback {
     _stream: rodio::OutputStream,
-    pub sink: rodio::Sink,
+    pub sink: std::sync::Arc<rodio::Sink>,
     pub duration_ms: u64,
 }
 impl Playback {
+    #[cfg(test)]
     pub fn samples(samples: Vec<f32>, rate: u32) -> Result<Self> {
-        let stream = rodio::OutputStreamBuilder::open_default_stream()?;
+        Self::samples_with_device(samples, rate, None)
+    }
+    pub fn samples_with_device(
+        samples: Vec<f32>,
+        rate: u32,
+        device_name: Option<&str>,
+    ) -> Result<Self> {
+        let stream = open_output_stream(device_name)?;
         let sink = rodio::Sink::connect_new(stream.mixer());
         let duration_ms = samples.len() as u64 * 1000 / u64::from(rate.max(1));
         sink.append(rodio::buffer::SamplesBuffer::new(1, rate, samples));
         Ok(Self {
             _stream: stream,
-            sink,
+            sink: sink.into(),
             duration_ms,
         })
     }
-    pub fn open(path: &Path) -> Result<Self> {
-        let stream = rodio::OutputStreamBuilder::open_default_stream()?;
-        let sink = rodio::Sink::connect_new(stream.mixer());
+    pub fn open_with_device(path: &Path, device_name: Option<&str>) -> Result<Self> {
         use rodio::Source;
         let decoder = rodio::Decoder::try_from(File::open(path)?)?;
         let duration_ms = decoder
             .total_duration()
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
+        let stream = open_output_stream(device_name)?;
+        let sink = rodio::Sink::connect_new(stream.mixer());
+        sink.pause();
         sink.append(decoder);
         Ok(Self {
             _stream: stream,
-            sink,
+            sink: sink.into(),
             duration_ms,
         })
     }
@@ -1323,6 +1413,33 @@ impl Playback {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn audition_groups_repeated_timestamps_without_editing_source() {
+        let document = Document::parse(
+            "[00:01.00]原文\n[00:02.00]下一句\n[00:01.00]Translation\n[00:01.00]yuan wen\n[00:02.00]Next",
+        );
+        let display = audition_lines(&document);
+        assert_eq!(document.lines.len(), 5);
+        assert_eq!(display.len(), 2);
+        let (current, active, next) = display_line_state(&display, 1_500).unwrap();
+        assert!(active);
+        assert_eq!(display[current].text, "原文");
+        assert_eq!(display[current].translation, "Translation");
+        assert_eq!(display[current].romanization, "yuan wen");
+        let next = &display[next.unwrap()];
+        assert_eq!(next.text, "下一句");
+        assert_eq!(next.translation, "Next");
+        assert!(next.romanization.is_empty());
+    }
+
+    #[test]
+    fn audition_preserves_ttml_parallel_voices() {
+        let doc = Document::parse(
+            r#"<tt xmlns="http://www.w3.org/ns/ttml"><body><div><p begin="1s" end="2s">Lead</p><p begin="1s" end="3s">Other</p></div></body></tt>"#,
+        );
+        assert_eq!(doc.lines.len(), 2);
+        assert_eq!(audition_lines(&doc), doc.lines);
+    }
     #[test]
     fn preserves_headers_and_multistamp_lines() {
         let d = Document::parse("[ar:Artist]\n[offset:-100]\n[00:01.20][00:03.456]hello");

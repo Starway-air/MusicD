@@ -1,13 +1,112 @@
 /**
  * @musicdesk-action
  * @id user.playlist_select_tracks
- * @name 歌单曲目筛选与勾选
- * @version 1.0.0
+ * @name 歌单曲目预筛选
+ * @version 1.2.0
+ * @target playlist
+ * @category filter
  * @group 歌单采集
- * @description 支持默认全选后按序号范围、关键词或外置 [x] 勾选清单筛选歌单部分曲目，并可选导出可编辑的勾选清单。
- * @inputs [{"id":"tracks","label":"上游曲目列表","kind":"json","required":true,"default_value":null,"placeholder":"连接「歌单链接智能解析」输出的 tracks","choices":[]},{"id":"select_all","label":"默认全选全部曲目","kind":"boolean","required":false,"default_value":"true","placeholder":"开启后默认选中全部曲目，再按排除条件剔除","choices":[]},{"id":"include_indices","label":"仅保留序号（可选）","kind":"text","required":false,"default_value":"","placeholder":"如 1-10, 15, 20-25；留空表示按默认全选","choices":[]},{"id":"exclude_indices","label":"排除序号（可选）","kind":"text","required":false,"default_value":"","placeholder":"如 3, 7-9；适合默认全选后剔除几首","choices":[]},{"id":"include_keywords","label":"仅保留关键词（可选）","kind":"text","required":false,"default_value":"","placeholder":"多个关键词用逗号分隔，匹配歌名/歌手/专辑","choices":[]},{"id":"exclude_keywords","label":"排除关键词（可选）","kind":"text","required":false,"default_value":"","placeholder":"如 伴奏, Instrumental, Live, DJ版","choices":[]},{"id":"checklist_file","label":"读取勾选清单文件（可选）","kind":"file","required":false,"default_value":"","placeholder":"可选 .txt 清单文件（仅下载 [x] 勾选行）","choices":["txt"]},{"id":"export_checklist_path","label":"导出勾选清单路径（可选）","kind":"text","required":false,"default_value":"","placeholder":"填入 .txt 绝对路径可导出带 [x]/[ ] 的勾选清单","choices":[]}]
- * @outputs [{"id":"tracks","label":"已选曲目列表","kind":"json"},{"id":"selected_count","label":"已选数量","kind":"number"},{"id":"excluded_count","label":"排除数量","kind":"number"},{"id":"summary","label":"选择摘要","kind":"text"}]
- * @output_labels {"excluded_count":"排除数量","selected_count":"已选数量","summary":"选择摘要","tracks":"已选曲目列表"}
+ * @description 按可选条件（关键词、序号、勾选清单）对歌单做预筛选，输出候选曲目；运行预览的「筛选歌曲」二级页会把候选曲目逐首列出并默认全选，供手动勾选。
+ * @inputs [
+ *   {
+ *     "id": "tracks",
+ *     "label": "上游曲目列表",
+ *     "kind": "json",
+ *     "required": true,
+ *     "default_value": null,
+ *     "placeholder": "连接「歌单链接智能解析」输出的 tracks",
+ *     "choices": []
+ *   },
+ *   {
+ *     "id": "include_keywords",
+ *     "label": "仅保留关键词（可选）",
+ *     "kind": "text",
+ *     "required": false,
+ *     "default_value": "",
+ *     "placeholder": "多个关键词用逗号分隔，匹配歌名/歌手/专辑；留空不过滤",
+ *     "choices": []
+ *   },
+ *   {
+ *     "id": "exclude_keywords",
+ *     "label": "排除关键词（可选）",
+ *     "kind": "text",
+ *     "required": false,
+ *     "default_value": "",
+ *     "placeholder": "如 伴奏, Instrumental, Live, DJ版；留空不过滤",
+ *     "choices": []
+ *   },
+ *   {
+ *     "id": "include_indices",
+ *     "label": "仅保留序号（可选）",
+ *     "kind": "text",
+ *     "required": false,
+ *     "advanced": true,
+ *     "default_value": "",
+ *     "placeholder": "如 1-10, 15；留空表示全部",
+ *     "choices": []
+ *   },
+ *   {
+ *     "id": "exclude_indices",
+ *     "label": "排除序号（可选）",
+ *     "kind": "text",
+ *     "required": false,
+ *     "advanced": true,
+ *     "default_value": "",
+ *     "placeholder": "如 3, 7-9",
+ *     "choices": []
+ *   },
+ *   {
+ *     "id": "checklist_file",
+ *     "label": "读取勾选清单文件（可选）",
+ *     "kind": "file",
+ *     "required": false,
+ *     "advanced": true,
+ *     "default_value": "",
+ *     "placeholder": "可选 .txt 清单文件（仅保留 [x] 勾选行）",
+ *     "choices": [
+ *       "txt"
+ *     ]
+ *   },
+ *   {
+ *     "id": "export_checklist_path",
+ *     "label": "导出候选清单路径（可选）",
+ *     "kind": "text",
+ *     "required": false,
+ *     "advanced": true,
+ *     "default_value": "",
+ *     "placeholder": "填入 .txt 绝对路径可导出带 [x]/[ ] 的候选清单",
+ *     "choices": []
+ *   }
+ * ]
+ * @outputs [
+ *   {
+ *     "id": "tracks",
+ *     "kind": "json"
+ *   },
+ *   {
+ *     "id": "selected_count",
+ *     "kind": "number"
+ *   },
+ *   {
+ *     "id": "excluded_count",
+ *     "kind": "number"
+ *   },
+ *   {
+ *     "id": "summary",
+ *     "kind": "text"
+ *   },
+ *   {
+ *     "id": "message",
+ *     "kind": "text"
+ *   }
+ * ]
+ * @output_labels {
+ *   "excluded_count": "预筛除数量",
+ *   "message": "预览提示",
+ *   "selected_count": "候选数量",
+ *   "summary": "筛选摘要",
+ *   "tracks": "候选曲目列表"
+ * }
  * @capabilities ["fs_read","fs_write","path"]
  */
 async function run(ctx, item, input) {
@@ -21,21 +120,31 @@ async function run(ctx, item, input) {
     throw new Error("上游未提供任何歌单曲目");
   }
 
-  const normalized = sourceTracks.map((t, i) => ({
-    index: Number(t && t.index) > 0 ? Number(t.index) : i + 1,
-    title: String((t && t.title) || "").trim(),
-    artist: String((t && t.artist) || "").trim(),
-    album: String((t && t.album) || "").trim()
-  })).filter((t) => t.title.length > 0);
+  const normalized = sourceTracks.map((t, i) => {
+    const src = t && typeof t === "object" ? t : {};
+    const position = Number(src.position || src.index) > 0 ? Number(src.position || src.index) : i + 1;
+    return {
+      position,
+      title: String(src.title || "").trim(),
+      artist: String(src.artist || "").trim(),
+      album: String(src.album || "").trim(),
+      id: src.id === undefined || src.id === null || src.id === "" ? null : String(src.id),
+      platform: src.platform ? String(src.platform) : null,
+      duration_seconds: Number(src.duration_seconds || src.durationSeconds) > 0
+        ? Math.round(Number(src.duration_seconds || src.durationSeconds))
+        : null,
+      playlist_title: src.playlist_title ? String(src.playlist_title) : null
+    };
+  }).filter((t) => t.title.length > 0);
 
   const parseIndexExpr = (expr) => {
     const set = new Set();
     const text = String(expr || "").trim();
     if (!text) return set;
-    const parts = text.split(/[,，;\s]+/).filter(Boolean);
+    const parts = text.split(/[,，;；\s]+/).filter(Boolean);
     for (let i = 0; i < parts.length; i++) {
       const part = parts[i].trim();
-      const range = part.match(/^(\d+)\s*(?:-|\.\.)\s*(\d+)$/);
+      const range = part.match(/^(\d+)\s*(?:-|~|\.\.)\s*(\d+)$/);
       if (range) {
         let lo = Number(range[1]);
         let hi = Number(range[2]);
@@ -62,31 +171,27 @@ async function run(ctx, item, input) {
       .map((s) => ctx.utils.normalizeText(s, "lower").trim())
       .filter(Boolean);
 
-  const checklistPath = String(input.checklist_file || "").trim();
-  const exportPath = String(input.export_checklist_path || "").trim();
-  const selectAll = input.select_all !== false;
-  const includeIdxText = String(input.include_indices || "").trim();
-  const excludeIdxText = String(input.exclude_indices || "").trim();
   const includeKws = parseKeywords(input.include_keywords);
   const excludeKws = parseKeywords(input.exclude_keywords);
+  const includeSet = parseIndexExpr(input.include_indices);
+  const excludeSet = parseIndexExpr(input.exclude_indices);
+  const checklistPath = String(input.checklist_file || "").trim();
+  const exportPath = String(input.export_checklist_path || "").trim();
 
-  let selected = [];
-
+  let checkedIndices = null;
+  let checkedKeys = null;
   if (checklistPath) {
     if (!ctx.fs.exists(checklistPath)) {
       throw new Error("勾选清单文件不存在：" + checklistPath);
     }
+    checkedIndices = new Set();
+    checkedKeys = new Set();
     const lines = ctx.fs.readLines(checklistPath, { skipEmpty: true, limit: 5000 });
-    const checkedIndices = new Set();
-    const checkedKeys = new Set();
-
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i].trim();
       if (!line || line.startsWith("#")) continue;
       const m = line.match(/^\[(x|X|√|✔|\s)\]\s*(.+)$/);
-      if (!m) continue;
-      const mark = m[1].trim();
-      if (!mark) continue; // 未勾选 [ ]
+      if (!m || !m[1].trim()) continue;
       const rest = m[2].trim();
       const idxMatch = rest.match(/^(\d+)\s*[.、)\]]\s*(.+)$/);
       if (idxMatch) {
@@ -95,51 +200,33 @@ async function run(ctx, item, input) {
         checkedKeys.add(ctx.utils.normalizeText(rest, "lower"));
       }
     }
-
-    selected = normalized.filter((t) => {
-      if (checkedIndices.has(t.index)) return true;
-      const key = ctx.utils.normalizeText(t.title + (t.artist ? " - " + t.artist : ""), "lower");
-      return checkedKeys.has(key);
-    });
-  } else {
-    const includeSet = parseIndexExpr(includeIdxText);
-    const excludeSet = parseIndexExpr(excludeIdxText);
-
-    if (!selectAll && includeSet.size === 0 && includeKws.length === 0) {
-      throw new Error("已关闭默认全选且未指定保留序号或保留关键词，请在运行参数中启用默认全选或填入筛选条件");
-    }
-
-    selected = normalized.filter((t) => {
-      if (includeSet.size > 0 && !includeSet.has(t.index)) {
-        return false;
-      }
-      if (excludeSet.has(t.index)) {
-        return false;
-      }
-      const haystack = ctx.utils.normalizeText(
-        t.title + " " + t.artist + " " + t.album,
-        "lower"
-      );
-      if (includeKws.length > 0 && !includeKws.some((kw) => haystack.includes(kw))) {
-        return false;
-      }
-      if (excludeKws.length > 0 && excludeKws.some((kw) => haystack.includes(kw))) {
-        return false;
-      }
-      return true;
-    });
   }
 
+  const selected = normalized.filter((t) => {
+    if (checkedIndices) {
+      const key = ctx.utils.normalizeText(t.title + (t.artist ? " - " + t.artist : ""), "lower");
+      if (!checkedIndices.has(t.position) && !checkedKeys.has(key)) return false;
+    }
+    if (includeSet.size > 0 && !includeSet.has(t.position)) return false;
+    if (excludeSet.has(t.position)) return false;
+    if (includeKws.length > 0 || excludeKws.length > 0) {
+      const haystack = ctx.utils.normalizeText(t.title + " " + t.artist + " " + t.album, "lower");
+      if (includeKws.length > 0 && !includeKws.some((kw) => haystack.includes(kw))) return false;
+      if (excludeKws.length > 0 && excludeKws.some((kw) => haystack.includes(kw))) return false;
+    }
+    return true;
+  });
+
   if (exportPath) {
-    const selectedIndices = new Set(selected.map((t) => t.index));
+    const selectedPositions = new Set(selected.map((t) => t.position));
     const header = [
-      "# MusicDesk 歌单勾选清单（将 [x] 改为 [ ] 即可取消下载该曲目）",
+      "# MusicDesk 歌单候选清单（[x] 为预筛选保留项，可改为 [ ] 后作为勾选清单再次导入）",
       "# 生成时间: " + ctx.utils.now().iso8601,
       ""
     ];
     const body = normalized.map((t) => {
-      const box = selectedIndices.has(t.index) ? "[x]" : "[ ]";
-      const pad = String(t.index).padStart(3, "0");
+      const box = selectedPositions.has(t.position) ? "[x]" : "[ ]";
+      const pad = String(t.position).padStart(3, "0");
       const meta = t.title + (t.artist ? " - " + t.artist : "") + (t.album ? " (" + t.album + ")" : "");
       return box + " " + pad + ". " + meta;
     });
@@ -147,32 +234,33 @@ async function run(ctx, item, input) {
   }
 
   if (selected.length === 0) {
-    throw new Error("筛选后没有剩余曲目（原歌单共 " + normalized.length + " 首），请放宽条件或检查勾选清单");
+    throw new Error("预筛选后没有剩余曲目（原歌单共 " + normalized.length + " 首），请清空或放宽筛选条件");
   }
 
   const excludedCount = normalized.length - selected.length;
-  const tracks = selected.map((t) => ({
-    title: t.title,
-    artist: t.artist,
-    album: t.album
-  }));
+  const tracks = selected.map((t) => {
+    const out = { title: t.title, artist: t.artist, album: t.album, position: t.position };
+    if (t.id) out.id = t.id;
+    if (t.platform) out.platform = t.platform;
+    if (t.duration_seconds) out.duration_seconds = t.duration_seconds;
+    if (t.playlist_title) out.playlist_title = t.playlist_title;
+    return out;
+  });
 
-  const preview = selected.slice(0, 10).map((t) =>
-    "[x] " + t.index + ". " + t.title + (t.artist ? " - " + t.artist : "")
-  );
-  if (selected.length > 10) {
-    preview.push("… 其余 " + (selected.length - 10) + " 首已选中");
-  }
+  const filterUsed = Boolean(checklistPath) || includeSet.size > 0 || excludeSet.size > 0
+    || includeKws.length > 0 || excludeKws.length > 0;
+  const summary = filterUsed
+    ? "预筛选保留 " + tracks.length + " / " + normalized.length + " 首（筛除 " + excludedCount + " 首）"
+    : "未设置预筛选条件，候选 " + tracks.length + " 首";
+  const message = summary + "，可在运行预览的「筛选歌曲」中逐首勾选要下载的曲目（默认全选）";
 
-  const summary = "已选中 " + tracks.length + " / " + normalized.length + " 首曲目"
-    + (excludedCount > 0 ? "（已排除 " + excludedCount + " 首）" : "（全选）");
-
-  ctx.log("info", summary + "\n" + preview.join("\n"));
+  ctx.log("info", message);
 
   return {
     tracks,
     selected_count: tracks.length,
     excluded_count: excludedCount,
-    summary
+    summary,
+    message
   };
 }

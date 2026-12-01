@@ -18,7 +18,7 @@ use std::{
     io::ErrorKind,
     path::{Path, PathBuf},
     sync::{
-        Mutex,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
     time::SystemTime,
@@ -151,11 +151,21 @@ impl PathAnchor {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct PlaylistTrack {
     pub(crate) title: String,
     pub(crate) artist: String,
     pub(crate) album: String,
+    #[serde(default)]
+    pub(crate) id: Option<String>,
+    #[serde(default)]
+    pub(crate) platform: Option<String>,
+    #[serde(default, alias = "durationSeconds")]
+    pub(crate) duration_seconds: Option<u64>,
+    #[serde(default)]
+    pub(crate) position: Option<usize>,
+    #[serde(default)]
+    pub(crate) playlist_title: Option<String>,
 }
 
 impl PlaylistTrack {
@@ -170,7 +180,8 @@ impl PlaylistTrack {
             "title": self.title,
             "artist": self.artist,
             "album": self.album,
-            "platform": platform,
+            "platform": platform.filter(|platform| ["netease", "qq", "kugou"].iter().any(|known| known.eq_ignore_ascii_case(platform)))
+                .or(self.platform.as_deref()),
         }));
         super::preview_download_path(directory, &song, quality, settings)
     }
@@ -180,11 +191,54 @@ impl PlaylistTrack {
 pub(crate) struct RunProgress {
     pub(crate) completed: AtomicUsize,
     pub(crate) total: AtomicUsize,
-    pub(crate) cancelled: std::sync::atomic::AtomicBool,
+    pub(crate) cancelled: Arc<std::sync::atomic::AtomicBool>,
     stage: Mutex<String>,
+    output_review: Option<Mutex<Option<Arc<OutputReview>>>>,
 }
 
 impl RunProgress {
+    pub(super) fn interactive() -> Self {
+        Self {
+            output_review: Some(Mutex::new(None)),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn pending_output(&self) -> Option<Arc<OutputReview>> {
+        self.output_review.as_ref()?.lock().ok()?.clone()
+    }
+
+    fn review_output(&self, request: OutputReview) -> Result<Value> {
+        let Some(slot) = &self.output_review else {
+            return Ok(request.original);
+        };
+        let (reply, submitted) = std::sync::mpsc::sync_channel(1);
+        let request = Arc::new(OutputReview {
+            reply: Mutex::new(Some(reply)),
+            ..request
+        });
+        *slot.lock().unwrap_or_else(|error| error.into_inner()) = Some(request);
+        let result = loop {
+            if self.is_cancelled() {
+                break Err(anyhow::anyhow!("已取消输出确认"));
+            }
+            match submitted.recv_timeout(std::time::Duration::from_millis(100)) {
+                Ok(value) => break Ok(value),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(error) => break Err(error.into()),
+            }
+        };
+        *slot.lock().unwrap_or_else(|error| error.into_inner()) = None;
+        result
+    }
+
+    fn child(&self) -> Self {
+        Self {
+            cancelled: Arc::clone(&self.cancelled),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn set_stage(&self, text: impl Into<String>) {
         if let Ok(mut guard) = self.stage.lock() {
             *guard = text.into();
@@ -201,6 +255,58 @@ impl RunProgress {
     pub(crate) fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Relaxed)
     }
+}
+
+pub(super) struct OutputReview {
+    pub(super) step: RunStep,
+    pub(super) original: Value,
+    pub(super) select_tracks: bool,
+    pub(super) excluded_tracks: HashSet<usize>,
+    outputs: Vec<super::ActionOutput>,
+    fixed_fields: HashSet<String>,
+    reply: Mutex<Option<std::sync::mpsc::SyncSender<Value>>>,
+}
+
+impl OutputReview {
+    pub(super) fn submit(&self, value: Value) -> Result<()> {
+        validate_reviewed_output(&self.outputs, &value)?;
+        for key in &self.fixed_fields {
+            if value.get(key) != self.original.get(key) {
+                bail!("输出「{key}」已用于文件或系统预检，不能在运行中修改");
+            }
+        }
+        if self.select_tracks {
+            selected_track_indices(&self.original["tracks"], &value["tracks"])?;
+        }
+        self.reply
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take()
+            .context("该动作已经离开确认阶段")?
+            .send(value)
+            .context("流程已结束")?;
+        Ok(())
+    }
+}
+
+fn validate_reviewed_output(outputs: &[super::ActionOutput], value: &Value) -> Result<()> {
+    let object = value.as_object().context("动作输出必须是 JSON 对象")?;
+    super::validate_declared_action_output(outputs, object)
+}
+
+fn selected_track_indices(original: &Value, selected: &Value) -> Result<Vec<usize>> {
+    let original = original.as_array().context("原始曲目列表无效")?;
+    let selected = selected.as_array().context("确认后的曲目列表无效")?;
+    let mut remaining = original.iter().enumerate();
+    selected
+        .iter()
+        .map(|track| {
+            remaining
+                .find(|(_, item)| *item == track)
+                .map(|(index, _)| index)
+                .context("下载曲目只能从已预检的列表中按原顺序选择")
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -549,6 +655,8 @@ pub(super) struct PlannedOperation {
     pub(super) move_source: bool,
     anchor: PathAnchor,
     step: RunStep,
+    sidecars: Vec<(PathBuf, PathAnchor)>,
+    recalculate: Option<(WorkflowStep, ActionImplementation)>,
 }
 
 pub(super) struct PlannedAutoMatch {
@@ -563,14 +671,21 @@ pub(super) struct PlannedScriptStep {
     pub(super) action: CustomAction,
     pub(super) parameters: Map<String, Value>,
     pub(super) flow_inputs: Map<String, Value>,
+    workflow_step: WorkflowStep,
+}
+
+enum PlannedFileStep {
+    Operation(usize),
+    Match(RunStep, PlannedAutoMatch),
+    Script(Box<PlannedScriptStep>),
+    Filter(WorkflowStep),
 }
 
 pub(super) struct PlannedFile {
     pub(super) source: PathBuf,
     pub(super) target: PathBuf,
     pub(super) operations: Vec<PlannedOperation>,
-    pub(super) auto_matches: Vec<(RunStep, PlannedAutoMatch)>,
-    pub(super) script_steps: Vec<PlannedScriptStep>,
+    execution: Vec<PlannedFileStep>,
     pub(super) filtered_out: bool,
     pub(super) steps: Vec<(String, Option<usize>)>,
     source_anchor: PathAnchor,
@@ -587,6 +702,21 @@ pub(super) struct PlannedDownloadStage {
     pub(super) skip_existing: bool,
     pub(super) size_policy: Option<crate::domain::SizeSelectionPolicy>,
     pub(super) parallelism: Option<usize>,
+    pub(super) filename_template: Option<String>,
+    pub(super) connections: Option<usize>,
+    track_output: Option<(String, String)>,
+}
+
+impl PlannedDownloadStage {
+    fn settings(&self, mut base: crate::settings::AppSettings) -> crate::settings::AppSettings {
+        if let Some(template) = &self.filename_template {
+            base.download_filename_template.clone_from(template);
+        }
+        if let Some(connections) = self.connections {
+            base.download_connections = connections;
+        }
+        base
+    }
 }
 
 #[derive(Default)]
@@ -596,9 +726,13 @@ pub(super) struct RunPlan {
     pub(super) resources: RunResources,
     pub(super) snapshot: Option<(PathBuf, usize)>,
     pub(super) playlist_tracks: Vec<PlaylistTrack>,
+    pub(super) excluded_tracks: HashSet<usize>,
+    pub(super) playlist_row_start: usize,
     pub(super) download_stage: Option<PlannedDownloadStage>,
     pub(super) downstream_steps: Vec<(WorkflowStep, CustomAction)>,
     pub(super) pipeline_scripts: Vec<(WorkflowStep, CustomAction, Value)>,
+    download_followups: Vec<(WorkflowStep, CustomAction)>,
+    input_outputs: HashMap<String, Value>,
     pub(super) flow_inputs: Map<String, Value>,
     pub(super) files_ignored: usize,
     pub(super) operation_count: usize,
@@ -606,6 +740,7 @@ pub(super) struct RunPlan {
     pub(super) file_step_parallelism: Option<usize>,
     system_phase: Vec<SystemPhaseStep>,
     script_programs: HashMap<String, Vec<SystemAction>>,
+    fixed_output_fields: HashMap<String, HashSet<String>>,
 }
 
 fn resolve_step_with_outputs(
@@ -774,6 +909,8 @@ impl RunPlan {
         };
         let mut object_steps = Vec::new();
         let mut has_playlist_or_download = false;
+        let mut playlist_provided = false;
+        let mut playlist_output = None;
         let mut step_outputs: HashMap<String, Value> = HashMap::new();
         for (index, step) in flow.steps.iter().filter(|step| step.enabled).enumerate() {
             let action = resolve_action(step, actions)
@@ -789,6 +926,21 @@ impl RunPlan {
                 return Err(anyhow::anyhow!("{reason}").context(step_info));
             }
             (|| -> Result<()> {
+                if step.review_output && !super::supports_output_review(action) {
+                    bail!("只有带输出的流程级脚本支持运行后确认");
+                }
+                if !matches!(action.implementation, ActionImplementation::Script { .. })
+                    || matches!(action.target, super::ActionTarget::AudioFile | super::ActionTarget::MusicLibrary)
+                {
+                    for (field, value) in &step.parameters {
+                        if matches!(action.implementation, ActionImplementation::DownloadTracks) && field == "tracks" {
+                            continue;
+                        }
+                        if let Some((source, output)) = super::draft::step_output_binding(value) {
+                            plan.fixed_output_fields.entry(source.to_owned()).or_default().insert(output.to_owned());
+                        }
+                    }
+                }
                 if matches!(
                     action.implementation,
                     ActionImplementation::RunProgram | ActionImplementation::PowerOperation
@@ -888,8 +1040,9 @@ impl RunPlan {
                             .iter()
                             .map(|p| Value::String(p.to_string_lossy().into_owned()))
                             .collect();
-                        step_outputs
-                            .insert(step.id.clone(), serde_json::json!({ "files": file_list }));
+                        let output = serde_json::json!({ "files": file_list });
+                        step_outputs.insert(step.id.clone(), output.clone());
+                        plan.input_outputs.insert(step.id.clone(), output);
                         plan.snapshot = Some((directory, sources.len()));
                     }
                     ActionImplementation::ParsePlaylist => {
@@ -914,24 +1067,38 @@ impl RunPlan {
                         if tracks.is_empty() {
                             bail!("未从歌单中解析到任何曲目");
                         }
-                        step_outputs
-                            .insert(step.id.clone(), serde_json::json!({ "tracks": tracks }));
+                        let output = serde_json::json!({ "tracks": tracks });
+                        step_outputs.insert(step.id.clone(), output.clone());
+                        plan.input_outputs.insert(step.id.clone(), output);
                         plan.playlist_tracks = tracks;
+                        playlist_output = Some((step.id.clone(), "tracks".into()));
+                        playlist_provided = true;
                         plan.operation_count += plan.playlist_tracks.len();
                         has_playlist_or_download = true;
                     }
                     ActionImplementation::DownloadTracks => {
+                        if plan.download_stage.is_some() {
+                            bail!("同一流程只支持一个批量下载步骤");
+                        }
                         let resolved =
                             resolve_step_with_outputs(step, action, inputs, &step_outputs)?;
-                        if let Some(bound_tracks) = resolved
+                        if step
                             .parameters
                             .get("tracks")
-                            .and_then(|v| {
-                                serde_json::from_value::<Vec<PlaylistTrack>>(v.clone()).ok()
-                            })
-                            .filter(|items| !items.is_empty())
+                            .and_then(super::draft::step_output_binding)
+                            .is_some()
+                            && !resolved.parameters.contains_key("tracks")
                         {
-                            plan.playlist_tracks = bound_tracks;
+                            bail!("上游没有返回已绑定的曲目列表");
+                        }
+                        if let Some(tracks) = resolved
+                            .parameters
+                            .get("tracks")
+                            .filter(|value| !value.is_null())
+                        {
+                            plan.playlist_tracks = serde_json::from_value(tracks.clone())
+                                .context("下载曲目列表格式无效")?;
+                            playlist_provided = true;
                         }
                         let output_dir = substitute_references_deep(
                             "{param:output_dir}",
@@ -959,7 +1126,7 @@ impl RunPlan {
                             .and_then(Value::as_str)
                             .map(str::trim)
                             .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"))
-                            .map(str::to_ascii_lowercase);
+                            .map(str::to_owned);
                         let allow_downgrade = resolved
                             .parameters
                             .get("allow_downgrade")
@@ -1003,10 +1170,30 @@ impl RunPlan {
                         } else {
                             None
                         };
-                        if plan.playlist_tracks.is_empty() && sources.is_empty() {
+                        if !playlist_provided {
                             bail!("批量下载需要上游「歌单链接解析」提供曲目");
                         }
-                        let naming = crate::settings::load_settings();
+                        let stage = PlannedDownloadStage {
+                            step: step_info.clone(),
+                            output_dir: dir_path,
+                            quality,
+                            platform,
+                            allow_downgrade,
+                            skip_existing,
+                            size_policy,
+                            parallelism: step.parallelism,
+                            filename_template: super::nonempty_string(
+                                resolved.parameters.get("filename_template"),
+                            ),
+                            connections: super::parse_download_connections(
+                                resolved.parameters.get("connections"),
+                            )?,
+                            track_output: step.parameters.get("tracks")
+                                .and_then(super::draft::step_output_binding)
+                                .map(|(source, output)| (source.to_owned(), output.to_owned()))
+                                .or_else(|| (!resolved.parameters.contains_key("tracks")).then(|| playlist_output.clone()).flatten()),
+                        };
+                        let naming = stage.settings(crate::settings::load_settings());
                         let predicted: Vec<Value> = plan
                             .playlist_tracks
                             .iter()
@@ -1014,9 +1201,9 @@ impl RunPlan {
                                 Value::String(
                                     track
                                         .preview_path(
-                                            &dir_path,
-                                            &quality,
-                                            platform.as_deref(),
+                                            &stage.output_dir,
+                                            &stage.quality,
+                                            stage.platform.as_deref(),
                                             &naming,
                                         )
                                         .to_string_lossy()
@@ -1026,18 +1213,23 @@ impl RunPlan {
                             .collect();
                         step_outputs
                             .insert(step.id.clone(), serde_json::json!({ "files": predicted }));
-                        plan.download_stage = Some(PlannedDownloadStage {
-                            step: step_info.clone(),
-                            output_dir: dir_path,
-                            quality,
-                            platform,
-                            allow_downgrade,
-                            skip_existing,
-                            size_policy,
-                            parallelism: step.parallelism,
-                        });
+                        plan.download_stage = Some(stage);
                         plan.operation_count += plan.playlist_tracks.len().max(1);
                         has_playlist_or_download = true;
+                    }
+                    ActionImplementation::Script { .. }
+                        if plan.download_stage.is_some()
+                            && !matches!(
+                                action.target,
+                                super::ActionTarget::AudioFile | super::ActionTarget::MusicLibrary
+                            ) =>
+                    {
+                        if script_requests_program(action) {
+                            bail!("下载结果在预检时尚不可用，请分开运行下载与脚本外部程序步骤");
+                        }
+                        resolve_step(step, action, inputs)?;
+                        plan.download_followups.push((step.clone(), action.clone()));
+                        plan.operation_count += 1;
                     }
                     ActionImplementation::Script { .. }
                         if sources.is_empty()
@@ -1064,15 +1256,17 @@ impl RunPlan {
                         .with_context(|| format!("流程脚本步骤「{}」预览失败", action.name))?;
                         plan.record_script_effects(&step_info, response.effects);
                         let result_val = response.values.into_iter().next().unwrap_or(Value::Null);
-                        if let Some(tracks_val) = result_val.get("tracks")
-                            && let Ok(parsed) =
-                                serde_json::from_value::<Vec<PlaylistTrack>>(tracks_val.clone())
-                            && !parsed.is_empty()
+                        if plan.download_stage.is_none()
+                            && let Some(tracks_val) = result_val.get("tracks")
                         {
-                            plan.playlist_tracks = parsed;
+                            plan.playlist_tracks = serde_json::from_value(tracks_val.clone())
+                                .context("脚本输出的曲目列表格式无效")?;
+                            playlist_output = Some((step.id.clone(), "tracks".into()));
+                            playlist_provided = true;
                             has_playlist_or_download = true;
                         }
                         if let Some(files_val) = result_val.get("files").and_then(Value::as_array) {
+                            plan.fixed_output_fields.entry(step.id.clone()).or_default().insert("files".into());
                             for entry in files_val {
                                 if let Some(p) = entry.as_str() {
                                     let pb = PathBuf::from(p);
@@ -1103,6 +1297,9 @@ impl RunPlan {
                         bail!("动作「{}」未接入执行器（{}）", action.name, action.id);
                     }
                     _ => {
+                        if step.review_output {
+                            bail!("确认输出的脚本此处继承了工作文件范围，请移到文件步骤之前或改为无需工作文件的流程");
+                        }
                         let resolved =
                             resolve_step_with_outputs(step, action, inputs, &step_outputs)?;
                         object_steps.push((resolved, action));
@@ -1121,7 +1318,7 @@ impl RunPlan {
         {
             bail!("流程没有启用的步骤");
         }
-        if plan.download_stage.is_some() {
+        if let Some(stage) = &plan.download_stage {
             if let Some((step, action)) = object_steps
                 .iter()
                 .find(|(_, action)| script_requests_program(action))
@@ -1135,15 +1332,18 @@ impl RunPlan {
                 .iter()
                 .map(|(step, action)| (step.clone(), (*action).clone()))
                 .collect();
+            plan.playlist_row_start = plan.rows.len();
+            let naming = stage.settings(crate::settings::load_settings());
             for track in &plan.playlist_tracks {
-                let target_dir = plan.download_stage.as_ref().map(|stage| {
-                    stage
-                        .output_dir
-                        .join(format!("{} - {}.mp3", track.artist, track.title))
-                });
+                let target = track.preview_path(
+                    &stage.output_dir,
+                    &stage.quality,
+                    stage.platform.as_deref(),
+                    &naming,
+                );
                 plan.rows.push(PreviewRow::success(
                     PathBuf::from(format!("{} - {}", track.artist, track.title)),
-                    target_dir,
+                    Some(target),
                 ));
             }
             return Ok(plan);
@@ -1276,31 +1476,43 @@ impl RunPlan {
                         plan.permissions.push(permission);
                     }
                 }
+                if operation.recalculate.is_some() {
+                    continue;
+                }
                 let key = &operation.anchor.key;
                 if operation.move_source {
                     plan.resources.writes.insert(current_key.clone());
                 }
                 plan.resources.writes.insert(key.clone());
-                if let Some(previous) = targets.get(key) {
-                    for row_index in [*previous, index] {
-                        let row = &mut plan.rows[row_index];
-                        let error = anyhow::anyhow!(
-                            "批次中有多个操作目标相同：{}",
-                            operation.target.display()
-                        )
-                        .context(operation.step.clone());
-                        row.add_error(&row.source.clone(), error);
+                for (target, anchor) in std::iter::once((&operation.target, &operation.anchor))
+                    .chain(
+                        operation
+                            .sidecars
+                            .iter()
+                            .map(|(target, anchor)| (target, anchor)),
+                    )
+                {
+                    let key = &anchor.key;
+                    plan.resources.writes.insert(key.clone());
+                    if let Some(previous) = targets.get(key) {
+                        for row_index in [*previous, index] {
+                            let row = &mut plan.rows[row_index];
+                            let error =
+                                anyhow::anyhow!("批次中有多个操作目标相同：{}", target.display())
+                                    .context(operation.step.clone());
+                            row.add_error(&row.source.clone(), error);
+                        }
+                    } else {
+                        targets.insert(key.clone(), index);
                     }
-                } else {
-                    targets.insert(key.clone(), index);
-                }
-                if let Err(error) = check_target_absent(&operation.target) {
-                    let row = &mut plan.rows[index];
-                    row.add_error(&row.source.clone(), error.context(operation.step.clone()));
+                    if let Err(error) = check_target_absent(target) {
+                        let row = &mut plan.rows[index];
+                        row.add_error(&row.source.clone(), error.context(operation.step.clone()));
+                    }
                 }
                 current_key = key;
             }
-            plan.operation_count += file.operations.len() + file.auto_matches.len();
+            plan.operation_count += file.execution.len();
             plan.files.push(file);
         }
         Ok(plan)
@@ -1322,8 +1534,10 @@ impl RunPlan {
         let source_stamp = FileStamp::read(source)?;
         let mut current = source.to_owned();
         let mut operations = Vec::new();
-        let mut auto_matches = Vec::new();
-        let mut script_steps = Vec::new();
+        let mut execution = Vec::new();
+        let mut metadata_may_change = false;
+        let sidecar_extensions = existing_sidecars(source)?;
+        let mut path_may_change = false;
         let mut filtered_out = false;
         let mut reviewed = Vec::with_capacity(steps.len());
         if !steps.is_empty() {
@@ -1334,7 +1548,9 @@ impl RunPlan {
             for (step_idx, (step, action)) in steps.iter().enumerate() {
                 match &action.implementation {
                     ActionImplementation::FilterAudio => {
-                        if !evaluate_filter_audio(
+                        if metadata_may_change {
+                            execution.push(PlannedFileStep::Filter(step.clone()));
+                        } else if !evaluate_filter_audio(
                             step,
                             &current,
                             &metadata,
@@ -1370,7 +1586,7 @@ impl RunPlan {
                             .get("save_lrc")
                             .and_then(Value::as_bool)
                             .unwrap_or(false);
-                        auto_matches.push((
+                        execution.push(PlannedFileStep::Match(
                             RunStep::new(step, action),
                             PlannedAutoMatch {
                                 scope,
@@ -1379,6 +1595,7 @@ impl RunPlan {
                                 save_lrc,
                             },
                         ));
+                        metadata_may_change = true;
                         reviewed.push((action.name.clone(), None));
                     }
                     ActionImplementation::Script { .. } => {
@@ -1414,24 +1631,24 @@ impl RunPlan {
                             (target != current).then_some(operations.len()),
                         ));
                         if target != current {
-                            operations.push(PlannedOperation {
-                                anchor: PathAnchor::read(&target)
-                                    .with_context(|| RunStep::new(step, action))?,
-                                target: target.clone(),
+                            operations.push(PlannedOperation::new(
+                                target.clone(),
                                 move_source,
-                                step: RunStep::new(step, action),
-                            });
+                                RunStep::new(step, action),
+                                &sidecar_extensions,
+                                None,
+                            )?);
                             current = target;
-                        } else {
-                            // Script did not emit a move/rename/copy instruction; preserve it so
-                            // real execution runs side-effecting host APIs (tags/lyrics/fs) with dry_run = false.
-                            script_steps.push(PlannedScriptStep {
-                                step: RunStep::new(step, action),
-                                action: (*action).clone(),
-                                parameters: step.parameters.clone(),
-                                flow_inputs: inputs.clone(),
-                            });
                         }
+                        execution.push(PlannedFileStep::Script(Box::new(PlannedScriptStep {
+                            step: RunStep::new(step, action),
+                            action: (*action).clone(),
+                            parameters: step.parameters.clone(),
+                            flow_inputs: inputs.clone(),
+                            workflow_step: step.clone(),
+                        })));
+                        metadata_may_change = true;
+                        path_may_change = true;
                     }
                     implementation => {
                         let outcome = crate::workbench_actions::run(
@@ -1446,18 +1663,27 @@ impl RunPlan {
                         )
                         .with_context(|| RunStep::new(step, action))?;
                         let (target, move_source) = (outcome.target, outcome.move_source);
+                        let recalculate = path_may_change
+                            || metadata_may_change
+                                && step.parameters.values().any(|value| {
+                                    value
+                                        .as_str()
+                                        .is_some_and(|template| template.contains('{'))
+                                });
                         reviewed.push((
                             action.name.clone(),
-                            (target != current).then_some(operations.len()),
+                            (target != current || recalculate).then_some(operations.len()),
                         ));
-                        if target != current {
-                            operations.push(PlannedOperation {
-                                anchor: PathAnchor::read(&target)
-                                    .with_context(|| RunStep::new(step, action))?,
-                                target: target.clone(),
+                        if target != current || recalculate {
+                            execution.push(PlannedFileStep::Operation(operations.len()));
+                            operations.push(PlannedOperation::new(
+                                target.clone(),
                                 move_source,
-                                step: RunStep::new(step, action),
-                            });
+                                RunStep::new(step, action),
+                                &sidecar_extensions,
+                                recalculate.then(|| (step.clone(), implementation.clone())),
+                            )?);
+                            path_may_change = recalculate;
                             current = target;
                         }
                     }
@@ -1471,8 +1697,7 @@ impl RunPlan {
             source: source.to_owned(),
             target: current,
             operations,
-            auto_matches,
-            script_steps,
+            execution,
             filtered_out,
             steps: reviewed,
             source_anchor,
@@ -1498,6 +1723,9 @@ impl RunPlan {
                 );
             }
             for operation in &file.operations {
+                if operation.recalculate.is_some() {
+                    continue;
+                }
                 if let Err(error) = operation.check().context(operation.step.clone()) {
                     return Err(RunPreflightError(vec![RunLogEntry::from_error(
                         &file.source,
@@ -1511,7 +1739,11 @@ impl RunPlan {
     }
 
     pub(super) fn executable(&self) -> bool {
-        self.operation_count > 0 && self.rows.iter().all(|row| row.error.is_none())
+        self.operation_count > 0
+            && (self.download_stage.is_none()
+                || self.playlist_tracks.is_empty()
+                || self.excluded_tracks.len() < self.playlist_tracks.len())
+            && self.rows.iter().all(|row| row.error.is_none())
     }
 
     #[cfg(test)]
@@ -1566,7 +1798,7 @@ impl RunPlan {
                     report.rows.push(row);
                 }
                 SystemPhaseStep::Script(step, action) => {
-                    self.execute_pipeline_script(step, action, &mut report, progress);
+                    self.execute_pipeline_script(step, action, &mut report, progress, None);
                 }
             }
             progress.completed.store(index + 1, Ordering::Relaxed);
@@ -1590,17 +1822,87 @@ impl RunPlan {
             bail!("任务已取消");
         }
         if let Some(download_stage) = &self.download_stage {
+            let mut report = ExecutionReport {
+                outputs: self.input_outputs.clone(),
+                ..ExecutionReport::default()
+            };
+            for (step, action, preview) in &self.pipeline_scripts {
+                self.execute_pipeline_script(
+                    step,
+                    action,
+                    &mut report,
+                    progress,
+                    preview.get("tracks"),
+                );
+                if report.failed != 0 {
+                    return Ok(report);
+                }
+            }
+            let tracks_reviewed = progress.output_review.is_some()
+                && download_stage
+                    .track_output
+                    .as_ref()
+                    .is_some_and(|(source, field)| {
+                        field == "tracks"
+                            && self
+                                .pipeline_scripts
+                                .iter()
+                                .any(|(step, _, _)| step.id == *source && step.review_output)
+                            && !self
+                                .fixed_output_fields
+                                .get(source)
+                                .is_some_and(|fields| fields.contains(field))
+                    });
+            let selected = if let Some((source, field)) = &download_stage.track_output {
+                let actual = report
+                    .outputs
+                    .get(source)
+                    .and_then(|value| value.get(field))
+                    .context("上游没有提供下载曲目")?;
+                let tracks: Vec<PlaylistTrack> =
+                    serde_json::from_value(actual.clone()).context("实际下载曲目格式无效")?;
+                selected_track_indices(
+                    &serde_json::to_value(&self.playlist_tracks)?,
+                    &serde_json::to_value(tracks)?,
+                )?
+            } else {
+                (0..self.playlist_tracks.len()).collect()
+            };
+            let selected: HashSet<_> = selected
+                .into_iter()
+                .filter(|index| tracks_reviewed || !self.excluded_tracks.contains(index))
+                .collect();
+            let selected_count = selected.len();
+            let excluded_count = self.playlist_tracks.len() - selected_count;
+            report.skipped = excluded_count;
+            if selected_count == 0 {
+                report.outputs.insert(
+                    download_stage.step.id.clone(),
+                    serde_json::json!({"files": []}),
+                );
+                for (step, action) in &self.download_followups {
+                    if progress.is_cancelled() || report.failed != 0 {
+                        break;
+                    }
+                    self.execute_pipeline_script(step, action, &mut report, progress, None);
+                }
+                return Ok(report);
+            }
             let concurrency = download_stage
                 .parallelism
                 .unwrap_or(flow.parallelism)
-                .clamp(1, 32);
-            progress.set_stage(format!("正在并发批量下载曲目（并发 {concurrency}）…"));
-            let total = self.playlist_tracks.len();
-            progress.total.store(total, Ordering::Relaxed);
-            let app_settings = settings.cloned().unwrap_or_default();
-            let api_key = crate::settings::load_api_key()
-                .context("无法读取 API Key")
-                .context(download_stage.step.clone())?;
+                .clamp(1, 64);
+            let downstream_parallelism = self
+                .downstream_steps
+                .iter()
+                .filter_map(|(step, _)| step.parallelism)
+                .min()
+                .unwrap_or(flow.parallelism)
+                .clamp(1, 64);
+            progress.set_stage(format!("正在下载并处理曲目（下载并发 {concurrency}）…"));
+            progress.total.store(selected_count, Ordering::Relaxed);
+            let app_settings = download_stage.settings(settings.cloned().unwrap_or_default());
+            let api_key = crate::settings::load_api_key().unwrap_or_default();
             let provider = std::sync::Arc::new(
                 crate::provider::ChkszProvider::new(api_key)
                     .context(download_stage.step.clone())?,
@@ -1618,10 +1920,30 @@ impl RunPlan {
                 .context("无法创建下载目录")
                 .context(download_stage.step.clone())?;
 
+            let actions: Arc<Vec<_>> = Arc::new(
+                self.downstream_steps
+                    .iter()
+                    .map(|(_, action)| action.clone())
+                    .collect(),
+            );
+            let downstream_flow = Arc::new(Workflow {
+                steps: self
+                    .downstream_steps
+                    .iter()
+                    .map(|(step, _)| step.clone())
+                    .collect(),
+                work_files: Some(WorkFilePolicy::Required),
+                ..flow.clone()
+            });
+            let inputs = Arc::new(self.flow_inputs.clone());
+            let settings = Arc::new(app_settings);
+            let seen = Mutex::new(HashSet::new());
+
             let outcomes = block_on_runtime(async {
                 use futures_util::stream::{self, StreamExt};
-                let mut indexed: Vec<(usize, crate::domain::DownloadOutcome)> =
+                let mut indexed: Vec<_> =
                     stream::iter(self.playlist_tracks.iter().cloned().enumerate())
+                        .filter(|(index, _)| std::future::ready(selected.contains(index)))
                         .map(|(idx, track)| {
                             let provider = provider.clone();
                             let downloader = downloader.clone();
@@ -1666,9 +1988,7 @@ impl RunPlan {
                                 let outcome = super::download_one_track(
                                     &provider,
                                     &downloader,
-                                    &track.title,
-                                    &track.artist,
-                                    &track.album,
+                                    &track,
                                     None,
                                     &output_dir,
                                     &quality,
@@ -1679,28 +1999,93 @@ impl RunPlan {
                                     &progress.cancelled,
                                 )
                                 .await;
-                                progress.completed.fetch_add(1, Ordering::Relaxed);
                                 (idx, outcome)
                             }
                         })
                         .buffer_unordered(concurrency)
+                        .map(|(index, outcome)| {
+                            let file = outcome
+                                .path
+                                .as_ref()
+                                .filter(|_| {
+                                    outcome.ok && !actions.is_empty() && !progress.is_cancelled()
+                                })
+                                .filter(|path| {
+                                    seen.lock()
+                                        .unwrap_or_else(|error| error.into_inner())
+                                        .insert(path_key(path))
+                                })
+                                .cloned();
+                            let flow = Arc::clone(&downstream_flow);
+                            let actions = Arc::clone(&actions);
+                            let inputs = Arc::clone(&inputs);
+                            let settings = Arc::clone(&settings);
+                            let provider = Arc::clone(&provider);
+                            let child_progress = progress.child();
+                            async move {
+                                let downstream = if let Some(file) = file {
+                                    let result = tokio::task::spawn_blocking(move || {
+                                        let plan = Self::prepare(&[file], &flow, &actions, &inputs);
+                                        plan.check_errors()?;
+                                        if !plan.executable() {
+                                            return Ok(ExecutionReport {
+                                                skipped: 1,
+                                                rows: plan.rows,
+                                                ..ExecutionReport::default()
+                                            });
+                                        }
+                                        plan.check_execution_grant(None)?;
+                                        plan.check_paths()?;
+                                        let rows = plan
+                                            .files
+                                            .iter()
+                                            .map(|file| {
+                                                file.execute_ordered(
+                                                    &settings,
+                                                    Some(&provider),
+                                                    &child_progress,
+                                                    &plan.script_programs,
+                                                )
+                                            })
+                                            .collect::<Vec<_>>();
+                                        let failed =
+                                            rows.iter().filter(|row| row.error.is_some()).count();
+                                        Ok(ExecutionReport {
+                                            succeeded: rows.len() - failed,
+                                            failed,
+                                            rows,
+                                            ..ExecutionReport::default()
+                                        })
+                                    })
+                                    .await
+                                    .context("曲目后续处理任务异常")
+                                    .and_then(|report| report);
+                                    Some(result.unwrap_or_else(ExecutionReport::failure))
+                                } else {
+                                    None
+                                };
+                                progress.completed.fetch_add(1, Ordering::Relaxed);
+                                (index, outcome, downstream)
+                            }
+                        })
+                        .buffer_unordered(downstream_parallelism)
                         .collect()
                         .await;
-                indexed.sort_unstable_by_key(|(idx, _)| *idx);
-                Ok(indexed.into_iter().map(|(_, o)| o).collect::<Vec<_>>())
+                indexed.sort_unstable_by_key(|(index, _, _)| *index);
+                Ok(indexed)
             })?;
 
-            let mut downloaded_paths = Vec::new();
             let mut rows = Vec::with_capacity(outcomes.len());
-            let mut skipped = 0usize;
-            let mut succeeded = 0usize;
-            for (track, outcome) in self.playlist_tracks.iter().zip(outcomes) {
+            let mut downloaded_paths = Vec::with_capacity(outcomes.len());
+            let mut skipped = report.skipped;
+            let mut succeeded = report.succeeded;
+            for (index, outcome, downstream) in outcomes {
+                let track = &self.playlist_tracks[index];
                 let song_label = PathBuf::from(format!("{} - {}", track.artist, track.title));
                 if outcome.ok {
                     if let Some(path) = outcome.path.clone() {
                         skipped += usize::from(outcome.reused);
                         succeeded += usize::from(!outcome.reused);
-                        downloaded_paths.push(path.clone());
                         let mut row = PreviewRow::success(song_label, Some(path.clone()));
                         let size_text = outcome
                             .actual_bytes
@@ -1724,6 +2109,27 @@ impl RunPlan {
                             &path,
                             tier_text,
                         ));
+                        if let Some(downstream) = downstream {
+                            for next in downstream.rows {
+                                if next.target.is_some() {
+                                    row.target = next.target;
+                                }
+                                if next.error.is_some() {
+                                    row.error = next.error;
+                                }
+                                row.log.extend(next.log);
+                            }
+                            if row.error.is_some() {
+                                succeeded -= usize::from(!outcome.reused);
+                                skipped -= usize::from(outcome.reused);
+                            }
+                        }
+                        if row.error.is_none()
+                            && let Some(path) = &row.target
+                            && path.is_file()
+                        {
+                            downloaded_paths.push(path.clone());
+                        }
                         rows.push(row);
                     }
                 } else if outcome.skipped {
@@ -1751,83 +2157,26 @@ impl RunPlan {
                 }
             }
             let failed = rows.iter().filter(|row| row.error.is_some()).count();
-            let mut report = ExecutionReport {
-                succeeded,
-                skipped,
-                rows,
-                failed,
-                ..ExecutionReport::default()
-            };
-            if !self.downstream_steps.is_empty() && !progress.is_cancelled() {
-                if downloaded_paths.is_empty() {
-                    let mut skip_row = PreviewRow::success(PathBuf::from("下游步骤"), None);
-                    skip_row.log.push(RunLogEntry {
-                        step: self
-                            .downstream_steps
-                            .first()
-                            .map(|(s, a)| RunStep::new(s, a)),
-                        path: download_stage.output_dir.clone(),
-                        message: "上游无可用文件，已跳过下游步骤".into(),
-                        failed: false,
-                    });
-                    report.skipped += 1;
-                    report.rows.push(skip_row);
-                    return Ok(report);
+            report.succeeded = succeeded;
+            report.skipped = skipped;
+            report.failed = failed;
+            report.outputs.insert(
+                download_stage.step.id.clone(),
+                serde_json::json!({"files": downloaded_paths}),
+            );
+            report.rows.extend(rows);
+            for (step, action) in &self.download_followups {
+                if progress.is_cancelled() || report.failed != 0 {
+                    break;
                 }
-                progress.set_stage("正在并发执行下游文件处理…");
-                let actions: Vec<CustomAction> = self
-                    .downstream_steps
-                    .iter()
-                    .map(|(_, a)| a.clone())
-                    .collect();
-                let downstream_flow = Workflow {
-                    steps: self
-                        .downstream_steps
-                        .iter()
-                        .map(|(s, _)| s.clone())
-                        .collect(),
-                    work_files: Some(WorkFilePolicy::Required),
-                    ..flow.clone()
-                };
-                let sub_plan = Self::prepare(
-                    &downloaded_paths,
-                    &downstream_flow,
-                    &actions,
-                    &self.flow_inputs,
-                );
-                if sub_plan.executable() {
-                    let sub_report = sub_plan
-                        .execute_with_progress(
-                            &downstream_flow,
-                            progress,
-                            Some(&app_settings),
-                            None,
-                        )
-                        .unwrap_or_else(ExecutionReport::failure);
-                    report.succeeded += sub_report.succeeded;
-                    report.skipped += sub_report.skipped;
-                    report.failed += sub_report.failed;
-                    report.rows.extend(sub_report.rows);
-                } else {
-                    report.rows.extend(
-                        sub_plan
-                            .rows
-                            .into_iter()
-                            .filter(|row| {
-                                if row.error.is_some() {
-                                    report.failed += 1;
-                                    true
-                                } else {
-                                    false
-                                }
-                            })
-                            .collect::<Vec<_>>(),
-                    );
-                }
+                self.execute_pipeline_script(step, action, &mut report, progress, None);
             }
             return Ok(report);
         }
-        let mut report = ExecutionReport::default();
+        let mut report = ExecutionReport {
+            outputs: self.input_outputs.clone(),
+            ..ExecutionReport::default()
+        };
         if !self.pipeline_scripts.is_empty() {
             progress.set_stage("正在执行脚本流程…");
             progress
@@ -1839,7 +2188,7 @@ impl RunPlan {
                     break;
                 }
                 progress.completed.store(idx, Ordering::Relaxed);
-                self.execute_pipeline_script(step, action, &mut report, progress);
+                self.execute_pipeline_script(step, action, &mut report, progress, None);
                 progress.completed.store(idx + 1, Ordering::Relaxed);
             }
             if self.files.is_empty() {
@@ -1877,7 +2226,11 @@ impl RunPlan {
         progress.total.store(self.files.len(), Ordering::Relaxed);
         let parallelism = effective_parallelism.min(self.files.len().max(1));
         let app_settings = settings.cloned().unwrap_or_default();
-        let needs_match = self.files.iter().any(|f| !f.auto_matches.is_empty());
+        let needs_match = self.files.iter().any(|file| {
+            file.execution
+                .iter()
+                .any(|step| matches!(step, PlannedFileStep::Match(..)))
+        });
         let shared_provider = if needs_match {
             let api_key = crate::settings::load_api_key().unwrap_or_default();
             crate::provider::ChkszProvider::new(api_key)
@@ -1901,151 +2254,24 @@ impl RunPlan {
                         let Some(file) = self.files.get(index) else {
                             break;
                         };
-                        let row =
-                            file.execute_non_script(&app_settings, shared_provider.as_deref());
+                        let row = file.execute_ordered(
+                            &app_settings,
+                            shared_provider.as_deref(),
+                            progress,
+                            &self.script_programs,
+                        );
                         output
                             .lock()
                             .unwrap_or_else(|error| error.into_inner())
                             .push((index, row));
-                        if file.script_steps.is_empty() {
-                            progress.completed.fetch_add(1, Ordering::Relaxed);
-                        }
+                        progress.completed.fetch_add(1, Ordering::Relaxed);
                     }
                 });
             }
         });
         let mut output = output.into_inner().unwrap_or_default();
         output.sort_unstable_by_key(|(index, _)| *index);
-        let mut rows: Vec<_> = output.into_iter().map(|(_, row)| row).collect();
-
-        // Execute per-file script steps in batched chunks per step (reusing resident QuickJS
-        // workers across files instead of spawning a new child process for every single file).
-        let max_script_steps = self
-            .files
-            .iter()
-            .map(|f| f.script_steps.len())
-            .max()
-            .unwrap_or(0);
-        for script_idx in 0..max_script_steps {
-            if progress.is_cancelled() {
-                break;
-            }
-            let targets: Vec<usize> = self
-                .files
-                .iter()
-                .enumerate()
-                .filter(|(i, f)| {
-                    f.script_steps.len() > script_idx
-                        && rows.get(*i).is_some_and(|r| r.error.is_none())
-                })
-                .map(|(i, _)| i)
-                .collect();
-            if targets.is_empty() {
-                continue;
-            }
-            let sample_script = &self.files[targets[0]].script_steps[script_idx];
-            let chunk_workers = effective_parallelism.clamp(1, 16).min(targets.len());
-            let chunk_size = targets.len().div_ceil(chunk_workers);
-            let chunks: Vec<&[usize]> = targets.chunks(chunk_size).collect();
-            let chunk_results =
-                Mutex::new(Vec::<(usize, Result<Vec<String>, anyhow::Error>)>::new());
-            let rows_ref = &rows;
-            let files_ref = &self.files;
-            let script_programs_ref = &self.script_programs;
-            let chunk_results_ref = &chunk_results;
-            std::thread::scope(|scope| {
-                for chunk in chunks {
-                    scope.spawn(move || {
-                        if progress.is_cancelled() {
-                            return;
-                        }
-                        let items: Vec<Value> = chunk
-                            .iter()
-                            .map(|&file_idx| {
-                                let current = rows_ref[file_idx]
-                                    .target
-                                    .as_deref()
-                                    .unwrap_or(&files_ref[file_idx].source);
-                                let (metadata, duration_seconds, size_bytes) =
-                                    track_context(current);
-                                let script = &files_ref[file_idx].script_steps[script_idx];
-                                serde_json::json!({
-                                    "path": current.to_string_lossy(),
-                                    "file_name": current.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(),
-                                    "stem": current.file_stem().map(|n| n.to_string_lossy()).unwrap_or_default(),
-                                    "extension": current.extension().map(|n| n.to_string_lossy()).unwrap_or_default(),
-                                    "title": metadata.title,
-                                    "artist": metadata.artist,
-                                    "album": metadata.album,
-                                    "duration_seconds": duration_seconds,
-                                    "size_bytes": size_bytes,
-                                    "inputs": script.flow_inputs,
-                                })
-                            })
-                            .collect();
-                        let res = super::run_action_batch(
-                            &sample_script.action,
-                            items,
-                            Value::Object(sample_script.parameters.clone()),
-                            Some((
-                                progress,
-                                script_programs_ref
-                                    .get(&sample_script.step.id)
-                                    .cloned()
-                                    .unwrap_or_default(),
-                            )),
-                        );
-                        let mut guard = chunk_results_ref
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner());
-                        match res {
-                            Ok(response) => {
-                                for (pos, &file_idx) in chunk.iter().enumerate() {
-                                    let logs = if pos == 0 {
-                                        response.logs.clone()
-                                    } else {
-                                        Vec::new()
-                                    };
-                                    guard.push((file_idx, Ok(logs)));
-                                }
-                            }
-                            Err(err) => {
-                                let msg = format!("{err:#}");
-                                for &file_idx in chunk {
-                                    guard.push((file_idx, Err(anyhow::anyhow!("{msg}"))));
-                                }
-                            }
-                        }
-                    });
-                }
-            });
-            for (file_idx, res) in chunk_results.into_inner().unwrap_or_default() {
-                let script = &self.files[file_idx].script_steps[script_idx];
-                let current = rows[file_idx]
-                    .target
-                    .clone()
-                    .unwrap_or_else(|| self.files[file_idx].source.clone());
-                match res {
-                    Ok(logs) => {
-                        rows[file_idx].log.push(RunLogEntry::for_step(
-                            &script.step,
-                            &current,
-                            "脚本执行完成".into(),
-                        ));
-                        rows[file_idx].log.extend(
-                            logs.into_iter()
-                                .map(|m| RunLogEntry::for_step(&script.step, &current, m)),
-                        );
-                    }
-                    Err(err) => {
-                        rows[file_idx].add_error(&current, err.context(script.step.clone()));
-                    }
-                }
-                if script_idx + 1 == self.files[file_idx].script_steps.len() {
-                    progress.completed.fetch_add(1, Ordering::Relaxed);
-                }
-            }
-        }
+        let rows: Vec<_> = output.into_iter().map(|(_, row)| row).collect();
 
         let failed = rows.iter().filter(|row| row.error.is_some()).count();
         let unchanged = rows
@@ -2069,6 +2295,7 @@ impl RunPlan {
         action: &CustomAction,
         report: &mut ExecutionReport,
         progress: &RunProgress,
+        expected_tracks: Option<&Value>,
     ) {
         let info = RunStep::new(step, action);
         let item = serde_json::json!({"inputs": self.flow_inputs, "step_id": step.id, "upstream": report.outputs});
@@ -2088,10 +2315,45 @@ impl RunPlan {
                     )),
                 )
             })
+            .and_then(|mut response| {
+                let original = response.values.pop().unwrap_or(Value::Null);
+                if expected_tracks.is_some() && original.get("tracks") != expected_tracks {
+                    bail!("实际返回的曲目与预览不同，请重新预览");
+                }
+                let value = if step.review_output {
+                    let fixed_fields = self
+                        .fixed_output_fields
+                        .get(&step.id)
+                        .cloned()
+                        .unwrap_or_default();
+                    let select_tracks = self
+                        .download_stage
+                        .as_ref()
+                        .and_then(|stage| stage.track_output.as_ref())
+                        .is_some_and(|(source, field)| {
+                            source == &step.id && field == "tracks" && !fixed_fields.contains(field)
+                        });
+                    progress.review_output(OutputReview {
+                        step: info.clone(),
+                        original,
+                        select_tracks,
+                        excluded_tracks: if select_tracks {
+                            self.excluded_tracks.clone()
+                        } else {
+                            HashSet::new()
+                        },
+                        outputs: action.outputs.clone(),
+                        fixed_fields,
+                        reply: Mutex::new(None),
+                    })?
+                } else {
+                    original
+                };
+                Ok((response, value))
+            })
             .context(info.clone())
         {
-            Ok(response) => {
-                let value = response.values.into_iter().next().unwrap_or(Value::Null);
+            Ok((response, value)) => {
                 let message = value
                     .get("message")
                     .and_then(Value::as_str)
@@ -2118,10 +2380,105 @@ impl RunPlan {
 }
 
 impl PlannedOperation {
+    fn new(
+        target: PathBuf,
+        move_source: bool,
+        step: RunStep,
+        sidecar_extensions: &[&str],
+        recalculate: Option<(WorkflowStep, ActionImplementation)>,
+    ) -> Result<Self> {
+        let anchor = PathAnchor::read(&target).with_context(|| step.clone())?;
+        let sidecars = sidecar_extensions
+            .iter()
+            .map(|extension| {
+                let sidecar = target.with_extension(extension);
+                let anchor = PathAnchor::read(&sidecar)?;
+                Ok((sidecar, anchor))
+            })
+            .collect::<Result<_>>()
+            .with_context(|| step.clone())?;
+        Ok(Self {
+            target,
+            move_source,
+            anchor,
+            step,
+            sidecars,
+            recalculate,
+        })
+    }
+
     fn check(&self) -> Result<()> {
         self.anchor.check(&self.target)?;
-        check_target_absent(&self.target)
+        check_target_absent(&self.target)?;
+        for (target, anchor) in &self.sidecars {
+            anchor.check(target)?;
+            check_target_absent(target)?;
+        }
+        Ok(())
     }
+
+    fn apply(&self, current: &Path) -> Result<()> {
+        self.check()?;
+        if let Some(parent) = self.target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        self.check()?;
+        let extensions = existing_sidecars(current)?;
+        let sidecars: Vec<_> = extensions
+            .iter()
+            .map(|extension| {
+                (
+                    current.with_extension(extension),
+                    self.target.with_extension(extension),
+                )
+            })
+            .filter(|(source, target)| path_key(source) != path_key(target))
+            .collect();
+        for (_, target) in &sidecars {
+            check_target_absent(target)?;
+        }
+        let mut created = Vec::with_capacity(sidecars.len() + 1);
+        let result = (|| -> Result<()> {
+            copy_create_new(current, &self.target)?;
+            created.push(&self.target);
+            for (source, target) in &sidecars {
+                copy_create_new(source, target)?;
+                created.push(target);
+            }
+            if self.move_source {
+                fs::remove_file(current)?;
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            for target in created {
+                let _ = fs::remove_file(target);
+            }
+            return Err(error);
+        }
+        if self.move_source {
+            for (source, _) in sidecars {
+                fs::remove_file(&source).with_context(|| {
+                    format!("音频和歌词已移动，无法清理原歌词：{}", source.display())
+                })?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn existing_sidecars(source: &Path) -> Result<Vec<&'static str>> {
+    let mut result = Vec::new();
+    for extension in ["lrc", "ttml"] {
+        let sidecar = source.with_extension(extension);
+        match fs::symlink_metadata(&sidecar) {
+            Ok(metadata) if metadata.is_file() && !is_link(&metadata) => result.push(extension),
+            Ok(_) => bail!("外挂歌词不是普通文件：{}", sidecar.display()),
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(result)
 }
 
 impl PlannedFile {
@@ -2133,70 +2490,176 @@ impl PlannedFile {
         Ok(())
     }
 
-    fn execute_non_script(
+    fn execute_ordered(
         &self,
         settings: &crate::settings::AppSettings,
         shared_provider: Option<&crate::provider::ChkszProvider>,
+        progress: &RunProgress,
+        script_programs: &HashMap<String, Vec<SystemAction>>,
     ) -> PreviewRow {
-        let mut current = self.source.as_path();
+        let mut current = self.source.clone();
         let mut applied = 0;
         let mut row = PreviewRow::success(self.source.clone(), None);
         let result: Result<()> = (|| {
             self.check_source()?;
-            for operation in &self.operations {
-                (|| -> Result<()> {
-                    operation.check()?;
-                    if let Some(parent) = operation.target.parent() {
-                        fs::create_dir_all(parent)?;
+            for step in &self.execution {
+                if progress.is_cancelled() {
+                    bail!("任务已取消");
+                }
+                match step {
+                    PlannedFileStep::Operation(index) => {
+                        let operation = &self.operations[*index];
+                        let actual = operation
+                            .recalculate
+                            .as_ref()
+                            .map(|(step, implementation)| {
+                                let (metadata, duration_seconds, size_bytes) =
+                                    track_context(&current);
+                                let outcome = crate::workbench_actions::run(
+                                    &crate::workbench_actions::StepContext {
+                                        current: &current,
+                                        step,
+                                        metadata: &metadata,
+                                        duration_seconds,
+                                        size_bytes,
+                                    },
+                                    implementation,
+                                )?;
+                                PlannedOperation::new(
+                                    outcome.target,
+                                    outcome.move_source,
+                                    operation.step.clone(),
+                                    &[],
+                                    None,
+                                )
+                            })
+                            .transpose()
+                            .with_context(|| operation.step.clone())?;
+                        let operation = actual.as_ref().unwrap_or(operation);
+                        if operation.target != current {
+                            operation
+                                .apply(&current)
+                                .with_context(|| operation.step.clone())?;
+                            current.clone_from(&operation.target);
+                            row.log.push(RunLogEntry::for_step(
+                                &operation.step,
+                                &current,
+                                "已写入目标文件".into(),
+                            ));
+                        }
                     }
-                    operation.check()?;
-                    copy_create_new(current, &operation.target)?;
-                    if operation.move_source
-                        && let Err(error) = fs::remove_file(current)
-                    {
-                        fs::remove_file(&operation.target).with_context(|| {
-                            format!(
-                                "无法删除源文件（{error}），也无法清理副本 {}",
-                                operation.target.display()
-                            )
-                        })?;
-                        return Err(error.into());
+                    PlannedFileStep::Match(step, matched) => {
+                        let detail = execute_auto_match_detailed(
+                            &current,
+                            matched,
+                            settings,
+                            shared_provider,
+                        )
+                        .with_context(|| step.clone())?;
+                        row.log.push(RunLogEntry::for_step(
+                            step,
+                            &current,
+                            format_auto_match_summary(&detail),
+                        ));
                     }
-                    Ok(())
-                })()
-                .context(operation.step.clone())?;
-                current = &operation.target;
-                row.log.push(RunLogEntry::for_step(
-                    &operation.step,
-                    current,
-                    "已写入目标文件".into(),
-                ));
-                applied += 1;
-            }
-            for (step, matched) in &self.auto_matches {
-                let detail =
-                    execute_auto_match_detailed(current, matched, settings, shared_provider)
-                        .context(step.clone())?;
-                row.log.push(RunLogEntry::for_step(
-                    step,
-                    current,
-                    format_auto_match_summary(&detail),
-                ));
+                    PlannedFileStep::Filter(step) => {
+                        let (metadata, duration_seconds, size_bytes) = track_context(&current);
+                        if !evaluate_filter_audio(
+                            step,
+                            &current,
+                            &metadata,
+                            duration_seconds,
+                            size_bytes,
+                        ) {
+                            break;
+                        }
+                    }
+                    PlannedFileStep::Script(script) => {
+                        let target = script
+                            .execute(&current, progress, script_programs, &mut row)
+                            .with_context(|| script.step.clone())?;
+                        current = target;
+                    }
+                }
                 applied += 1;
             }
             Ok(())
         })();
-        row.target = Some(current.to_owned());
+        row.target = Some(current.clone());
         if let Err(error) = result {
             row.add_error(
-                current,
-                error.context(format!(
-                    "已完成 {applied}/{} 步",
-                    self.operations.len() + self.auto_matches.len() + self.script_steps.len()
-                )),
+                &current,
+                error.context(format!("已完成 {applied}/{} 步", self.execution.len())),
             );
         }
         row
+    }
+}
+
+impl PlannedScriptStep {
+    fn execute(
+        &self,
+        current: &Path,
+        progress: &RunProgress,
+        programs: &HashMap<String, Vec<SystemAction>>,
+        row: &mut PreviewRow,
+    ) -> Result<PathBuf> {
+        let (metadata, duration_seconds, size_bytes) = track_context(current);
+        let item = serde_json::json!({
+            "path": current.to_string_lossy(),
+            "file_name": current.file_name().map(|name| name.to_string_lossy()).unwrap_or_default(),
+            "stem": current.file_stem().map(|name| name.to_string_lossy()).unwrap_or_default(),
+            "extension": current.extension().map(|name| name.to_string_lossy()).unwrap_or_default(),
+            "title": metadata.title,
+            "artist": metadata.artist,
+            "album": metadata.album,
+            "duration_seconds": duration_seconds,
+            "size_bytes": size_bytes,
+            "inputs": self.flow_inputs,
+        });
+        let response = super::run_action_batch(
+            &self.action,
+            vec![item],
+            Value::Object(self.parameters.clone()),
+            Some((
+                progress,
+                programs.get(&self.step.id).cloned().unwrap_or_default(),
+            )),
+        )?;
+        let value = response.values.first().context("脚本未返回执行结果")?;
+        let (mut target, move_source) = resolve_script_value(
+            &self.action,
+            &self.workflow_step,
+            &self.flow_inputs,
+            current,
+            &metadata,
+            duration_seconds,
+            size_bytes,
+            value,
+        )?;
+        if target != current {
+            PlannedOperation::new(target.clone(), move_source, self.step.clone(), &[], None)?
+                .apply(current)?;
+        } else if value.get("moved").and_then(Value::as_bool) == Some(true)
+            && let Some(destination) = value.get("destination").and_then(Value::as_str)
+            && !current.exists()
+        {
+            let moved = super::validate_script_abs_path(destination)?;
+            FileStamp::read(&moved).context("脚本报告的归档文件不可用")?;
+            target = moved;
+        }
+        row.log.push(RunLogEntry::for_step(
+            &self.step,
+            &target,
+            "脚本执行完成".into(),
+        ));
+        row.log.extend(
+            response
+                .logs
+                .into_iter()
+                .map(|message| RunLogEntry::for_step(&self.step, &target, message)),
+        );
+        Ok(target)
     }
 }
 
@@ -2421,6 +2884,73 @@ pub(super) fn execute_auto_match_detailed(
     ))
 }
 
+pub(super) const PLAYLIST_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+fn playlist_platform(url: &reqwest::Url) -> Option<&'static str> {
+    let host = url.host_str()?;
+    if host == "163.com"
+        || host.ends_with(".163.com")
+        || host == "163cn.tv"
+        || host.ends_with(".163cn.tv")
+    {
+        Some("netease")
+    } else if host == "y.qq.com" || host.ends_with(".y.qq.com") || host == "url.cn" {
+        Some("qq")
+    } else {
+        None
+    }
+}
+
+fn playlist_url(text: &str) -> Result<reqwest::Url> {
+    let begin = text
+        .find("https://")
+        .or_else(|| text.find("http://"))
+        .context("歌单链接格式无效")?;
+    let candidate = text[begin..]
+        .split(|ch: char| ch.is_whitespace() || "<>《》，。；）【】\"'".contains(ch))
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(['.', ',', ')']);
+    let url = reqwest::Url::parse(candidate).context("歌单链接格式无效")?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        bail!("仅支持无凭据的 HTTP/HTTPS 歌单链接");
+    }
+    Ok(url)
+}
+
+fn playlist_url_id(url: &reqwest::Url) -> Option<String> {
+    fn numeric(value: &str) -> bool {
+        !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit())
+    }
+    if let Some(value) = url.query_pairs().find_map(|(key, value)| {
+        (matches!(key.as_ref(), "id" | "disstid") && numeric(&value)).then(|| value.into_owned())
+    }) {
+        return Some(value);
+    }
+    if let Some(fragment) = url.fragment().filter(|fragment| fragment.starts_with('/'))
+        && let Ok(mut fragment_url) = url.join(fragment)
+    {
+        fragment_url.set_fragment(None);
+        return playlist_url_id(&fragment_url);
+    }
+    let segments = url.path_segments()?.collect::<Vec<_>>();
+    segments.windows(2).find_map(|pair| {
+        (matches!(pair[0], "playlist" | "playsquare") && numeric(pair[1]))
+            .then(|| pair[1].to_owned())
+    })
+}
+
+fn playlist_track_id(value: &Value) -> Option<String> {
+    value
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .or_else(|| value.as_u64().filter(|id| *id > 0).map(|id| id.to_string()))
+}
+
 pub(super) fn parse_playlist_items(url_or_path: &str, limit: usize) -> Result<Vec<PlaylistTrack>> {
     let trimmed = url_or_path.trim();
     if trimmed.is_empty() {
@@ -2433,21 +2963,41 @@ pub(super) fn parse_playlist_items(url_or_path: &str, limit: usize) -> Result<Ve
             bail!("本地歌单文件超过 4 MiB 上限");
         }
         let content = fs::read_to_string(local_path)?;
-        return Ok(parse_playlist_text(&content, limit));
+        let mut tracks = parse_playlist_text(&content, limit);
+        for track in &mut tracks {
+            track.playlist_title = local_path
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned());
+        }
+        return Ok(tracks);
     }
-    let parsed_url = reqwest::Url::parse(trimmed).context("歌单链接格式无效")?;
-    let host = parsed_url
-        .host_str()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
+    let mut parsed_url = playlist_url(trimmed)?;
+    let platform = playlist_platform(&parsed_url);
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
-        .user_agent("MusicDesk/1.0")
+        .user_agent(PLAYLIST_USER_AGENT)
+        .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+            if attempt.previous().len() >= 8
+                || platform.is_some() && playlist_platform(attempt.url()) != platform
+            {
+                attempt.error("歌单重定向超出支持范围")
+            } else {
+                attempt.follow()
+            }
+        }))
         .build()?;
     block_on_runtime(async {
-        if host == "163.com" || host.ends_with(".163.com") {
-            let id = extract_query_or_digits(trimmed, "id")
-                .context("无法从网易云歌单链接提取歌单 ID")?;
+        if platform.is_some() && playlist_url_id(&parsed_url).is_none() {
+            parsed_url = client
+                .get(parsed_url)
+                .send()
+                .await?
+                .error_for_status()?
+                .url()
+                .clone();
+        }
+        if platform == Some("netease") {
+            let id = playlist_url_id(&parsed_url).context("无法从网易云歌单链接提取歌单 ID")?;
             let api = format!("https://music.163.com/api/v6/playlist/detail?id={id}&n={limit}");
             let body: Value = client
                 .get(&api)
@@ -2461,10 +3011,14 @@ pub(super) fn parse_playlist_items(url_or_path: &str, limit: usize) -> Result<Ve
                 .or_else(|| body["result"]["tracks"].as_array())
                 .cloned()
                 .unwrap_or_default();
+            let playlist_title = body["playlist"]["name"]
+                .as_str()
+                .or_else(|| body["result"]["name"].as_str());
             return Ok(tracks
                 .into_iter()
                 .take(limit)
-                .filter_map(|item| {
+                .enumerate()
+                .filter_map(|(index, item)| {
                     let title = item["name"].as_str()?.trim().to_string();
                     let artist = item["ar"]
                         .as_array()
@@ -2485,14 +3039,20 @@ pub(super) fn parse_playlist_items(url_or_path: &str, limit: usize) -> Result<Ve
                         title,
                         artist,
                         album,
+                        id: playlist_track_id(&item["id"]),
+                        platform: Some("netease".into()),
+                        duration_seconds: item["dt"]
+                            .as_u64()
+                            .or_else(|| item["duration"].as_u64())
+                            .map(|ms| ms / 1000),
+                        position: Some(index + 1),
+                        playlist_title: playlist_title.map(str::to_owned),
                     })
                 })
                 .collect());
         }
-        if host == "y.qq.com" || host.ends_with(".y.qq.com") {
-            let id = extract_query_or_digits(trimmed, "id")
-                .or_else(|| extract_query_or_digits(trimmed, "disstid"))
-                .context("无法从 QQ 音乐歌单链接提取歌单 ID")?;
+        if platform == Some("qq") {
+            let id = playlist_url_id(&parsed_url).context("无法从 QQ 音乐歌单链接提取歌单 ID")?;
             let api = format!(
                 "https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg?type=1&json=1&utf8=1&onlysong=0&disstid={id}&format=json"
             );
@@ -2508,10 +3068,12 @@ pub(super) fn parse_playlist_items(url_or_path: &str, limit: usize) -> Result<Ve
                 .as_array()
                 .cloned()
                 .unwrap_or_default();
+            let playlist_title = body["cdlist"][0]["dissname"].as_str();
             return Ok(tracks
                 .into_iter()
                 .take(limit)
-                .filter_map(|item| {
+                .enumerate()
+                .filter_map(|(index, item)| {
                     let title = item["songname"].as_str()?.trim().to_string();
                     let artist = item["singer"]
                         .as_array()
@@ -2527,12 +3089,18 @@ pub(super) fn parse_playlist_items(url_or_path: &str, limit: usize) -> Result<Ve
                         title,
                         artist,
                         album,
+                        id: playlist_track_id(&item["songmid"])
+                            .or_else(|| playlist_track_id(&item["songid"])),
+                        platform: Some("qq".into()),
+                        duration_seconds: item["interval"].as_u64(),
+                        position: Some(index + 1),
+                        playlist_title: playlist_title.map(str::to_owned),
                     })
                 })
                 .collect());
         }
         let text = client
-            .get(trimmed)
+            .get(parsed_url)
             .send()
             .await?
             .error_for_status()?
@@ -2587,6 +3155,8 @@ pub(super) fn parse_playlist_text(text: &str, limit: usize) -> Vec<PlaylistTrack
                 title,
                 artist,
                 album: String::new(),
+                position: Some(tracks.len() + 1),
+                ..PlaylistTrack::default()
             });
         }
         if tracks.len() >= limit {
@@ -2616,6 +3186,11 @@ fn parse_m3u_lines(text: &str, limit: usize) -> Vec<PlaylistTrack> {
                     title,
                     artist,
                     album: String::new(),
+                    duration_seconds: info
+                        .split_once(',')
+                        .and_then(|(duration, _)| duration.parse().ok()),
+                    position: Some(tracks.len() + 1),
+                    ..PlaylistTrack::default()
                 });
             }
             if tracks.len() >= limit {
@@ -2624,26 +3199,6 @@ fn parse_m3u_lines(text: &str, limit: usize) -> Vec<PlaylistTrack> {
         }
     }
     tracks
-}
-
-fn extract_query_or_digits(url: &str, key: &str) -> Option<String> {
-    if let Ok(parsed) = reqwest::Url::parse(url) {
-        for (k, v) in parsed.query_pairs() {
-            if k == key && v.chars().all(|c| c.is_ascii_digit()) && !v.is_empty() {
-                return Some(v.into_owned());
-            }
-        }
-        if let Some(last) = parsed.path_segments().and_then(|mut s| s.next_back())
-            && last.chars().all(|c| c.is_ascii_digit())
-            && !last.is_empty()
-        {
-            return Some(last.to_string());
-        }
-    }
-    url.split(|c: char| !c.is_ascii_digit())
-        .filter(|s| s.len() >= 5)
-        .max_by_key(|s| s.len())
-        .map(str::to_string)
 }
 
 fn check_target_absent(path: &Path) -> Result<()> {
@@ -2667,6 +3222,66 @@ mod tests {
         fs,
         path::{Path, PathBuf},
     };
+
+    #[test]
+    fn runtime_output_waits_for_valid_confirmation_and_binds_edited_value() {
+        let action = builtin_action_definition("musicdesk.parse_playlist").unwrap();
+        let step = step("musicdesk.parse_playlist", "url", "unused");
+        let original = json!({"tracks": [
+            {"title":"One", "artist":"", "album":""},
+            {"title":"Two", "artist":"", "album":""}
+        ]});
+        let progress = super::RunProgress::interactive();
+        std::thread::scope(|threads| {
+            let worker = threads.spawn(|| {
+                progress.review_output(super::OutputReview {
+                    step: super::RunStep::new(&step, &action),
+                    original: original.clone(),
+                    select_tracks: true,
+                    excluded_tracks: HashSet::new(),
+                    outputs: action.outputs.clone(),
+                    fixed_fields: HashSet::new(),
+                    reply: std::sync::Mutex::new(None),
+                })
+            });
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            let request = loop {
+                if let Some(request) = progress.pending_output() {
+                    break request;
+                }
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::yield_now();
+            };
+            assert!(request.submit(json!({"tracks":"invalid"})).is_err());
+            assert!(
+                request
+                    .submit(json!({"tracks": [original["tracks"][1], original["tracks"][0]]}))
+                    .is_err()
+            );
+            assert!(!worker.is_finished());
+            let edited = json!({"tracks":[original["tracks"][1].clone()]});
+            request.submit(edited.clone()).unwrap();
+            let returned = worker.join().unwrap().unwrap();
+            assert_eq!(returned, edited);
+            let download = builtin_action_definition("musicdesk.download_tracks").unwrap();
+            let mut downstream = crate::workbench::step_from_action(&download);
+            downstream
+                .parameters
+                .insert("output_dir".into(), json!(std::env::temp_dir()));
+            downstream.parameters.insert(
+                "tracks".into(),
+                json!({"$from":{"step":step.id,"output":"tracks"}}),
+            );
+            let bound = super::resolve_step_with_outputs(
+                &downstream,
+                &download,
+                &Map::new(),
+                &[(step.id.clone(), returned)].into(),
+            )
+            .unwrap();
+            assert_eq!(bound.parameters["tracks"], edited["tracks"]);
+        });
+    }
 
     #[test]
     fn script_process_preview_requires_grant_and_changed_arguments_invalidate_it() {
@@ -2902,6 +3517,172 @@ In Too Deep
             .filter_map(builtin_action_definition)
             .collect::<Vec<_>>();
         RunPlan::prepare(files, flow, &actions, &Map::new())
+    }
+
+    #[test]
+    fn playlist_share_text_uses_only_recognized_id_locations() {
+        let short = super::playlist_url(
+            "分享《歌单》https://c6.y.qq.com/base/fcgi-bin/u?__=T123456Z @QQ音乐",
+        )
+        .unwrap();
+        assert_eq!(super::playlist_platform(&short), Some("qq"));
+        assert_eq!(super::playlist_url_id(&short), None);
+        let qq = super::playlist_url("https://y.qq.com/n/ryqq_v2/playlist/9814458750。").unwrap();
+        assert_eq!(super::playlist_url_id(&qq).as_deref(), Some("9814458750"));
+        let netease = super::playlist_url("https://music.163.com/#/playlist?id=271533").unwrap();
+        assert_eq!(super::playlist_url_id(&netease).as_deref(), Some("271533"));
+    }
+
+    #[test]
+    fn explicit_empty_tracks_never_download_the_earlier_playlist() {
+        let fixture = Fixture::create();
+        let playlist = fixture.file("songs.txt");
+        fs::write(&playlist, "一首歌 - 歌手").unwrap();
+        let output = fixture.path("downloads");
+        let mut download = step(
+            "musicdesk.download_tracks",
+            "output_dir",
+            output.to_str().unwrap(),
+        );
+        download
+            .parameters
+            .insert("quality".into(), "lossless".into());
+        download
+            .parameters
+            .insert("tracks".into(), serde_json::json!([]));
+        let flow = Workflow {
+            work_files: Some(WorkFilePolicy::None),
+            steps: vec![
+                step(
+                    "musicdesk.parse_playlist",
+                    "url",
+                    playlist.to_str().unwrap(),
+                ),
+                download,
+            ],
+            ..Workflow::default()
+        };
+        let reviewed = plan(&[], &flow);
+        assert!(reviewed.executable(), "{:?}", reviewed.rows);
+        assert!(reviewed.playlist_tracks.is_empty());
+        let report = reviewed.execute(&flow).unwrap();
+        assert_eq!(report.succeeded + report.failed, 0);
+        assert!(!output.exists());
+    }
+
+    #[test]
+    fn playlist_review_uses_step_naming_and_disables_execution_when_all_excluded() {
+        let fixture = Fixture::create();
+        let output = fixture.path("downloads");
+        let mut download = step(
+            "musicdesk.download_tracks",
+            "output_dir",
+            output.to_str().unwrap(),
+        );
+        download
+            .parameters
+            .insert("quality".into(), "lossless".into());
+        download.parameters.insert(
+            "tracks".into(),
+            serde_json::json!([{"title":"曲目","artist":"歌手","album":"专辑"}]),
+        );
+        download
+            .parameters
+            .insert("filename_template".into(), "选曲-{title}.{format}".into());
+        download.parameters.insert("connections".into(), 16.into());
+        let flow = Workflow {
+            work_files: Some(WorkFilePolicy::None),
+            steps: vec![download],
+            ..Workflow::default()
+        };
+        let mut reviewed = plan(&[], &flow);
+        assert!(reviewed.executable(), "{:?}", reviewed.rows);
+        assert_eq!(
+            reviewed.download_stage.as_ref().unwrap().connections,
+            Some(16)
+        );
+        let preview = reviewed.rows[reviewed.playlist_row_start]
+            .target
+            .as_ref()
+            .unwrap();
+        assert_eq!(preview.file_stem().unwrap(), "选曲-曲目");
+        reviewed.excluded_tracks.insert(0);
+        assert!(!reviewed.executable());
+    }
+
+    #[test]
+    fn rename_moves_sidecars_and_blocks_occupied_lyric_targets() {
+        let fixture = Fixture::create();
+        let audio = fixture.file("old.mp3");
+        let lrc = fixture.file("old.lrc");
+        let ttml = fixture.file("old.ttml");
+        let conflict = fixture.file("new.lrc");
+        let flow = Workflow {
+            steps: vec![step("musicdesk.rename_file", "pattern", "new.mp3")],
+            ..Workflow::default()
+        };
+        let blocked = plan(std::slice::from_ref(&audio), &flow);
+        assert!(!blocked.executable());
+        assert!(audio.exists() && lrc.exists() && ttml.exists());
+        fs::remove_file(conflict).unwrap();
+        let report = plan(std::slice::from_ref(&audio), &flow)
+            .execute(&flow)
+            .unwrap();
+        assert_eq!((report.succeeded, report.failed), (1, 0));
+        assert!(!audio.exists() && !lrc.exists() && !ttml.exists());
+        for leaf in ["new.mp3", "new.lrc", "new.ttml"] {
+            assert_eq!(fs::read(fixture.path(leaf)).unwrap(), b"fixture");
+        }
+    }
+
+    #[test]
+    fn match_runs_before_rename_and_the_rename_reads_live_tags() {
+        let fixture = Fixture::create();
+        let audio = fixture.path("old.mp3");
+        fs::write(&audio, include_bytes!("../../tests/fixtures/tone.mp3")).unwrap();
+        let mut matching = step("musicdesk.auto_match", "scope", "tags_only");
+        matching
+            .parameters
+            .insert("overwrite".into(), "blank_only".into());
+        let flow = Workflow {
+            steps: vec![
+                matching,
+                step("musicdesk.rename_file", "pattern", "{title}-done.mp3"),
+            ],
+            ..Workflow::default()
+        };
+        let reviewed = plan(std::slice::from_ref(&audio), &flow);
+        assert!(reviewed.executable(), "{:?}", reviewed.rows);
+        let file = &reviewed.files[0];
+        crate::library::write_selected_fields(
+            &audio,
+            &crate::library::TrackMetadata {
+                title: "更新的标题".into(),
+                ..Default::default()
+            },
+            &[crate::library::MetadataField::Title],
+        )
+        .unwrap();
+        let reviewed = plan(std::slice::from_ref(&audio), &flow);
+        let settings = crate::settings::AppSettings {
+            match_fields: [false; 22],
+            ..Default::default()
+        };
+        let report = reviewed
+            .execute_with_progress(&flow, &super::RunProgress::default(), Some(&settings), None)
+            .unwrap();
+        assert_eq!(report.failed, 0, "{:?}", report.log_entries());
+        let entries = report.log_entries();
+        assert_eq!(
+            entries[0].step.as_ref().unwrap().action_id,
+            "musicdesk.auto_match"
+        );
+        assert_eq!(
+            entries[1].step.as_ref().unwrap().action_id,
+            "musicdesk.rename_file"
+        );
+        assert_ne!(file.target, fixture.path("更新的标题-done.mp3"));
+        assert!(fixture.path("更新的标题-done.mp3").is_file());
     }
 
     #[test]

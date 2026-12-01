@@ -317,7 +317,7 @@ impl crate::MusicDesk {
         cx.notify();
     }
 
-    pub(super) fn open_workflow(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_workflow(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(flow) = self
             .workbench_state
             .workflows
@@ -410,6 +410,7 @@ impl crate::MusicDesk {
                             let run = id.clone();
                             let remove = id.clone();
                             let is_selected = this.workbench_selected.as_ref() == Some(&id);
+                            let owner_pkg = crate::packages::owner_of_workflow(&id);
                             div()
                                 .id(SharedString::from(format!("workbench-flow-{id}")))
                                 .children(ui::layout_probe("workbench-flow-item"))
@@ -432,10 +433,45 @@ impl crate::MusicDesk {
                                         .flex_col()
                                         .child(
                                             div()
-                                                .text_size(px(13.))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_ellipsis()
-                                                .child(row.name.clone()),
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(6.))
+                                                .min_w_0()
+                                                .child(
+                                                    div()
+                                                        .text_size(px(13.))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .truncate()
+                                                        .child(row.name.clone()),
+                                                )
+                                                .when_some(owner_pkg, |d, (pkg_id, pkg_name)| {
+                                                    d.child(
+                                                        div()
+                                                            .id(("flow-owner", index))
+                                                            .flex_none()
+                                                            .px(px(6.))
+                                                            .py(px(1.))
+                                                            .rounded(px(99.))
+                                                            .bg(ui::tokens::accent_soft())
+                                                            .text_size(px(10.))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(ui::tokens::accent())
+                                                            .cursor_pointer()
+                                                            .on_mouse_down(
+                                                                MouseButton::Left,
+                                                                |_, _, cx| cx.stop_propagation(),
+                                                            )
+                                                            .on_click(cx.listener(
+                                                                move |this, _, window, cx| {
+                                                                    cx.stop_propagation();
+                                                                    this.open_package_by_id(
+                                                                        &pkg_id, window, cx,
+                                                                    );
+                                                                },
+                                                            ))
+                                                            .child(format!("来自：{pkg_name}")),
+                                                    )
+                                                }),
                                         )
                                         .child(
                                             div()
@@ -483,11 +519,15 @@ impl crate::MusicDesk {
                                                     cx.stop_propagation();
                                                     let mut next = this.workbench_state.clone();
                                                     next.workflows.retain(|f| f.id != remove);
-                                                    if this.workbench_apply_candidate(next, cx)
-                                                        && this.workbench_selected.as_ref()
+                                                    if this.workbench_apply_candidate(next, cx) {
+                                                        crate::packages::on_workflow_deleted(
+                                                            &remove,
+                                                        );
+                                                        if this.workbench_selected.as_ref()
                                                             == Some(&remove)
-                                                    {
-                                                        this.workbench_selected = None;
+                                                        {
+                                                            this.workbench_selected = None;
+                                                        }
                                                     }
                                                     cx.notify();
                                                 }),
@@ -619,6 +659,7 @@ impl crate::MusicDesk {
                 .flex()
                 .items_center()
                 .gap_1()
+                .child(Self::bulk_export_button("workbench-bulk-export", cx))
                 .child(
                     ui::icon_button("workbench-new-flow", "plus", "新建空白流程").on_click(
                         cx.listener(|this, _, window, cx| this.workbench_add_flow(window, cx)),
@@ -656,9 +697,10 @@ impl crate::MusicDesk {
                     ),
                 )
                 .child(
-                    ui::icon_button("workbench-import-flow", "file-input", "导入流程").on_click(
-                        cx.listener(|this, _, window, cx| this.workbench_import_flow(window, cx)),
-                    ),
+                    ui::icon_button("workbench-import-flow", "file-input", "导入流程 / 扩展包")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.workbench_import_flow(window, cx)
+                        })),
                 )
                 .child(
                     ui::icon_button("workbench-export-flow", "file-output", "导出所选流程")
@@ -905,10 +947,13 @@ impl crate::MusicDesk {
                     .id("wb-history-scroll")
                     .size_full()
                     .scrollable(ScrollbarAxis::Vertical)
+                    .w_full()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .px(px(ui::metrics::GUTTER))
+                    .pl(px(ui::metrics::GUTTER))
+                    .pr(px(ui::metrics::GUTTER + ui::metrics::SCROLLBAR_GUTTER))
                     .py_3()
                     .children(entries.iter().enumerate().map(|(idx, entry)| {
                         let expanded = self.workbench_ui.expanded_run == Some(idx);
@@ -922,6 +967,7 @@ impl crate::MusicDesk {
                         div()
                             .id(("wb-history-row", idx))
                             .w_full()
+                            .min_w_0()
                             .p_3()
                             .rounded(px(ui::metrics::RADIUS_CARD))
                             .bg(ui::tokens::raised())
@@ -935,7 +981,6 @@ impl crate::MusicDesk {
                                     .flex()
                                     .items_center()
                                     .justify_between()
-                                    .flex_wrap()
                                     .gap_2()
                                     .child(
                                         div()
@@ -946,6 +991,8 @@ impl crate::MusicDesk {
                                             .gap_1()
                                             .child(
                                                 div()
+                                                    .w_full()
+                                                    .truncate()
                                                     .text_size(px(13.))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .child(entry.workflow_name.clone()),
@@ -954,6 +1001,7 @@ impl crate::MusicDesk {
                                     )
                                     .child(
                                         div()
+                                            .flex_none()
                                             .flex()
                                             .items_center()
                                             .gap_3()

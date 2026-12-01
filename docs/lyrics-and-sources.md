@@ -16,12 +16,18 @@
 
 | 来源类别 | 能力与限制 |
 | --- | --- |
-| 下载 | 软件不内置音乐搜索源，完全由用户导入的兼容 LX `musicUrl`（含 `pdone/lx-music-source` 社区音源）与外置 `plugins/chksz-music-source.js` 等插件提供；支持按子音源（标准 `wy`/`tx`/`kg`/`kw`/`mg` 及任意自定义子音源）独立开关、排序、搜索筛选与容错解析，解析时前置 `Range: bytes=0-15`/`HEAD` 轻探测过滤死链与假页面，单子音源连续失效 ≥ 3 次提醒并支持仅禁用该子音源。 |
-| 标签 | 内置元数据来源与兼容 Lyrico `searchSongs` 的插件；可用字段取决于来源响应。 |
-| 歌词 | 内置来源与兼容 Lyrico `getLyrics` 的插件；按全局格式、翻译和音译偏好选择结果；对 LX/本地/酷狗歌曲不误用 JSON 或空 ID 跳过搜索，按清洗后检索词及 `song_match_score` 从每个来源前 3 条匹配候选中依次尝试有效同步歌词。 |
-| 封面 | 内置来源与兼容 Lyrico `searchCovers` 的插件；图片大小、格式和解码受限额控制；LX 歌曲优先提取 JSON 原生 ID，支持无专辑曲目按 `song_match_score` 兜底并在损坏图片后继续重试后续候选图链。 |
+| 下载 | 软件不内置音乐搜索源，完全由用户导入的兼容 LX `musicUrl`（含 `pdone/lx-music-source` 社区音源）、Folium 2 `playback.audio@1`（支持 HTTP(S) 与 `data:audio/*` 落盘）与外置 `plugins/chksz-music-source.js` 等插件提供；支持按子音源（标准 `wy`/`tx`/`kg`/`kw`/`mg` 及任意自定义子音源）独立开关、排序、搜索筛选与容错解析，解析时前置 `Range: bytes=0-15`/`HEAD` 轻探测过滤死链与假页面并回填文件大小，单子音源/音源连续失效 ≥ 3 次提醒并支持仅禁用该失效项。 |
+| 标签 | 内置元数据来源与兼容 Lyrico `searchSongs`、Folium 2 `search@1`/`songs@1`（`getSong` 详情补全）的插件；可用字段取决于来源响应。 |
+| 歌词 | 内置来源与兼容 Lyrico `getLyrics`、Folium 2 `lyrics@1` 的插件；按全局格式、翻译和音译偏好选择结果；对 LX/本地/酷狗歌曲不误用 JSON 或空 ID 跳过搜索，按清洗后检索词及 `song_match_score` 从每个来源前 3 条匹配候选中依次尝试有效同步歌词。 |
+| 封面 | 内置来源与兼容 Lyrico `searchCovers`、Folium 2 `search@1` 的插件（兼容 HTTP(S) 与 10 MiB 内 `data:image/*` 封面）；图片大小、格式和解码受限额控制；LX 歌曲优先提取 JSON 原生 ID，支持无专辑曲目按 `song_match_score` 兜底并在损坏图片后继续重试后续候选图链。 |
 
-插件安装、订阅、启停、智能命名/原地重命名和更新在“设置 → 插件”管理；能力开关和优先级在相应来源页管理。插件按稳定 ID 区分，同名来源不等于同一插件，导入 `latest.js`/`index.js` 等通用名脚本时自动以 `@name` 或上级目录作为显示包名，重导更新保留原 `package_id`/`package_name`（旧通用名允许自动升级）与能力策略。声明 `configFields` 的插件在详情页渲染原生表单（密码字段默认遮罩，保留可折叠高级 JSON），保存走 `save_plugin_config` 写入系统凭据库并读回校验、失败展示脱敏具体错误。更新失败保留旧版本及原策略；非订阅插件保存参数时不强校验更新间隔；插件元数据返回的日期字符串仅提取前 4 位数字作为 `year`，完整日期保留在 `release_date`；标签/歌词/封面手动候选筛选统一按 11 源 `plugins::song_source_key` 与封面开关 `plugins::builtin_cover_enabled` 匹配（不与下载源混用）；远程封面瞬时网络失败不得永久缓存为不可用。QuickJS 在独立 `--musicdesk-plugin-host` worker 运行，提供受限宿主 API，不提供完整 Node/browser 环境或 OS 级安全隔离。具体插件数据与凭据约定见 [architecture.md](architecture.md)。
+Folium 2 当前只接入音源类 ZIP，不运行普通 UI 模组。已实现 `search@1`（同步映射 `search`/`searchSongs`/`searchCovers`）、`songs@1`、`playback.audio@1` 和 `lyrics@1`；清单要求其他能力时，导入会明确失败，不会把未实现能力伪装成可用。音源 `client.mjs` 由隔离 QuickJS worker 执行，支持异步 `activate(folium)` 与多种 `export default` 形式，并在跳过注释与字符串字面量后拒绝代码级 ESM `import` 语句。
+
+插件安装、订阅、启停、智能命名和更新在「设置 → 扩展包」管理，能力开关和优先级在相应来源页管理。插件按稳定 ID 区分，导入 `latest.js`/`index.js` 等通用名脚本时自动以 `@name` 或上级目录作为显示包名，重导更新保留原 `package_id`/`package_name`（旧通用名允许自动升级）与能力策略。声明 `configFields` 的插件在详情页渲染原生表单（密码字段默认遮罩，标记为 `advanced: true` 的字段与原始 JSON 收入高级配置），参数通过 `save_plugin_config` 写入系统凭据库并读回校验。保存失败会显示脱敏的具体原因。
+
+单插件包在插件详情修改订阅地址、自动更新开关或间隔时同步保存到扩展包注册表。共享订阅在扩展包详情管理。更新失败保留旧版本及原策略。删除被流程显式引用的来源插件时，弹窗先列出流程和步骤数，经确认后才清理来源、凭据和包内归属。
+
+插件元数据返回的日期字符串仅提取前 4 位数字作为 `year`，完整日期保留在 `release_date`。标签、歌词和封面手动候选筛选按 11 源 `plugins::song_source_key` 与封面开关 `plugins::builtin_cover_enabled` 匹配。远程封面瞬时网络失败不缓存为永久不可用。QuickJS 在独立 `--musicdesk-plugin-host` worker 运行，仅提供受限宿主 API。数据、凭据与运行边界见 [architecture.md](architecture.md)。
 
 ## 歌词工作台
 

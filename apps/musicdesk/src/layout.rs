@@ -497,7 +497,11 @@ impl MusicDesk {
             .items_center()
             .gap(px(12.))
             .pl(px(18.))
-            .pr(px(if cfg!(target_os = "macos") { 18. } else { 180. }))
+            .pr(px(if cfg!(target_os = "macos") {
+                18.
+            } else {
+                ui::WINDOW_CONTROLS_INSET
+            }))
             .title_bar()
             .when(!self.settings.sidebar_open, |d| {
                 d.child(self.header_navigation(cx))
@@ -533,15 +537,54 @@ impl MusicDesk {
                 },
             )
             .child(div().flex_1())
-            .when(
-                self.page != Page::Settings && !self.settings.sidebar_open,
-                |d| {
-                    d.child(
-                        ui::icon_button("open-settings-header", "settings", "设置")
-                            .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx))),
+            .child({
+                let attention = crate::packages::count_pending_attention();
+                let tip = if attention > 0 {
+                    format!("导入扩展包 / 订阅（{attention} 项订阅待处理）")
+                } else {
+                    "导入扩展包 / 订阅".into()
+                };
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .when(
+                        self.page != Page::Settings && !self.settings.sidebar_open,
+                        |d| {
+                            d.child(
+                                ui::icon_button("open-settings-header", "settings", "设置")
+                                    .relative()
+                                    .children(ui::layout_probe("open-settings-header"))
+                                    .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx))),
+                            )
+                        },
                     )
-                },
-            )
+                    .child(
+                        Self::bulk_export_button("header-bulk-export", cx)
+                            .relative()
+                            .children(ui::layout_probe("header-bulk-export")),
+                    )
+                    .child(
+                        ui::icon_button("header-unified-import", "package-plus", tip)
+                            .relative()
+                            .children(ui::layout_probe("header-unified-import"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_unified_import(window, cx);
+                            }))
+                            .when(attention > 0, |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .top(px(4.))
+                                        .right(px(4.))
+                                        .size(px(6.))
+                                        .rounded_full()
+                                        .bg(ui::tokens::accent()),
+                                )
+                            }),
+                    )
+            })
     }
 
     fn workspace_sidebar(&self, cx: &mut Context<Self>) -> Div {

@@ -30,6 +30,8 @@ jobs:
             Select-Object -First 1
           if (-not $fxc) { throw "Windows SDK x64 fxc.exe was not found." }
           Add-Content $env:GITHUB_ENV "GPUI_FXC_PATH=$($fxc.FullName)"
+      - name: Run clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Run tests
         run: cargo test --workspace --locked
       - name: Build Windows application

@@ -193,7 +193,7 @@ impl InputValidation {
     }
 }
 
-fn compare_numbers(left: &Number, right: &Number) -> std::cmp::Ordering {
+pub(super) fn compare_numbers(left: &Number, right: &Number) -> std::cmp::Ordering {
     let integer = |number: &Number| {
         number
             .as_i64()
@@ -326,6 +326,7 @@ mod tests {
             label: "示例".into(),
             kind,
             required: true,
+            advanced: false,
             validation: Some(validation),
             default_value: None,
             placeholder: None,

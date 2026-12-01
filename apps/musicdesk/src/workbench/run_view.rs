@@ -1,6 +1,7 @@
 use super::*;
 use crate::MusicDesk;
 use gpui_component::{Selectable, input::TextInput};
+use serde_json::Value;
 
 fn subtitle(text: impl Into<SharedString>) -> Div {
     div()
@@ -24,6 +25,74 @@ fn file_name(path: &Path) -> String {
         .unwrap_or_else(|| "流程检查".into())
 }
 
+fn copy_error_button(id: impl Into<ElementId>, detail: String) -> impl IntoElement {
+    ui::icon_text_button(id, "copy", "复制错误详情").on_click(move |_, _, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string(detail.clone()));
+    })
+}
+
+fn row_error_details(row: &PreviewRow) -> Option<String> {
+    let error = row.error.as_ref()?;
+    let entries = row
+        .log
+        .iter()
+        .filter(|entry| entry.failed)
+        .map(run_plan::RunLogEntry::detail)
+        .collect::<Vec<_>>();
+    Some(if entries.is_empty() {
+        format!("{}\n{error}", row.source.display())
+    } else {
+        entries.join("\n\n")
+    })
+}
+
+pub(super) struct OutputReviewEditor {
+    request: Arc<run_plan::OutputReview>,
+    input: Option<Entity<InputState>>,
+    excluded: HashSet<usize>,
+    error: Option<String>,
+    submitted: bool,
+}
+
+impl RunDialog {
+    pub(super) fn update_output_review(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<MusicDesk>,
+    ) {
+        if let Some(request) = self.progress.pending_output() {
+            if self
+                .output_review
+                .as_ref()
+                .is_some_and(|editor| Arc::ptr_eq(&editor.request, &request))
+            {
+                return;
+            }
+            self.row_limit = 100;
+            let cancelled = self.progress.is_cancelled();
+            if cancelled {
+                return;
+            }
+            let input = (!request.select_tracks).then(|| {
+                let input = ui::wrapped_input(window, cx, 4, 10, "JSON 输出");
+                let text = serde_json::to_string_pretty(&request.original).unwrap_or_default();
+                input.update(cx, |input, cx| input.set_value(text, window, cx));
+                input
+            });
+            let excluded = request.excluded_tracks.clone();
+            self.output_review = Some(OutputReviewEditor {
+                request,
+                input,
+                excluded,
+                error: None,
+                submitted: false,
+            });
+        } else {
+            self.output_review = None;
+        }
+    }
+}
+
 impl MusicDesk {
     pub(super) fn render_run_dialog(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(dialog) = self.workbench_run_dialog.as_ref() else {
@@ -44,9 +113,23 @@ impl MusicDesk {
         };
         let mut body = div().w_full().flex().flex_col().gap_3();
         if let Some(error) = &dialog.error {
-            body = body.child(subtitle(error.clone()).text_color(ui::tokens::danger()));
+            body = body.child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .child(
+                        subtitle(error.clone())
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(ui::tokens::danger()),
+                    )
+                    .child(copy_error_button("run-dialog-copy-error", error.clone())),
+            );
         }
-        body = if dialog.busy {
+        body = if let Some(editor) = &dialog.output_review {
+            body.child(self.run_output_review_view(dialog, editor, cx))
+        } else if dialog.busy {
             if dialog.executing {
                 let completed = dialog
                     .progress
@@ -99,12 +182,17 @@ impl MusicDesk {
         } else if let Some(report) = &dialog.report {
             body.child(self.run_result_view(dialog, report, cx))
         } else if let Some(plan) = &dialog.plan {
-            body.child(self.run_review_view(dialog, plan, cx))
+            if dialog.selecting_tracks {
+                body.child(self.run_playlist_selection(dialog, plan, cx))
+            } else {
+                body.child(self.run_review_view(dialog, plan, cx))
+            }
         } else {
             body.child(self.run_input_view(dialog, cx))
         };
         let can_run = !sample
             && !dialog.busy
+            && !dialog.selecting_tracks
             && dialog.plan.as_ref().is_some_and(|plan| {
                 plan.executable() && (!plan.high_risk() || dialog.permission_confirmed)
             });
@@ -120,7 +208,19 @@ impl MusicDesk {
             .items_center()
             .justify_end()
             .gap_2();
-        if !dialog.busy && dialog.report.is_none() {
+        if dialog.selecting_tracks {
+            footer = footer.child(
+                ui::primary_button("playlist-selection-done", "check", "返回操作预览").on_click(
+                    cx.listener(|this, _, _, cx| {
+                        if let Some(dialog) = this.workbench_run_dialog.as_mut() {
+                            dialog.selecting_tracks = false;
+                            dialog.row_limit = 100;
+                        }
+                        cx.notify();
+                    }),
+                ),
+            );
+        } else if !dialog.busy && dialog.report.is_none() {
             if dialog.plan.is_some() {
                 footer = footer.child(ui::button("workbench-run-edit-input", "调整输入").on_click(
                     cx.listener(|this, _, _, cx| {
@@ -142,8 +242,8 @@ impl MusicDesk {
                             .child(
                                 ui::primary_button_state("run-execute", "play", "执行", can_run)
                                     .when(can_run, |button| {
-                                        button.on_click(cx.listener(|this, _, _, cx| {
-                                            this.workbench_execute_from_dialog(cx)
+                                        button.on_click(cx.listener(|this, _, window, cx| {
+                                            this.workbench_execute_from_dialog(window, cx)
                                         }))
                                     }),
                             ),
@@ -169,7 +269,9 @@ impl MusicDesk {
                 if !sample {
                     footer = footer.child(
                         ui::primary_button("run-direct", "play", "直接执行（自动预检）").on_click(
-                            cx.listener(|this, _, _, cx| this.workbench_execute_from_dialog(cx)),
+                            cx.listener(|this, _, window, cx| {
+                                this.workbench_execute_from_dialog(window, cx)
+                            }),
                         ),
                     );
                 }
@@ -200,6 +302,17 @@ impl MusicDesk {
                     }))
                 }),
             );
+            if !cancelled
+                && dialog
+                    .output_review
+                    .as_ref()
+                    .is_some_and(|editor| !editor.submitted)
+            {
+                footer = footer.child(
+                    ui::primary_button("workbench-submit-output", "check", "提交并继续")
+                        .on_click(cx.listener(|this, _, _, cx| this.workbench_submit_output(cx))),
+                );
+            }
         } else if dialog.report.is_some() {
             if dialog
                 .report
@@ -291,15 +404,43 @@ impl MusicDesk {
             .child(toolbar)
             .child(progress)
             .child(
-                div().w_full().flex_1().min_h_0().overflow_hidden().child(
-                    div()
-                        .id(("run-view-scroll", stage))
-                        .size_full()
-                        .scrollable(ScrollbarAxis::Vertical)
-                        .child(div().w_full().pl_4().pr(px(24.)).py_4().child(body)),
-                ),
+                div()
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .children(ui::layout_probe("workbench-run-scroll"))
+                    .child(
+                        div()
+                            .id((
+                                "run-view-scroll",
+                                if dialog.selecting_tracks {
+                                    3
+                                } else if dialog.output_review.is_some() {
+                                    4
+                                } else {
+                                    stage
+                                },
+                            ))
+                            .size_full()
+                            .scrollable(ScrollbarAxis::Vertical)
+                            .child(
+                                div()
+                                    .w_full()
+                                    .pl_4()
+                                    .pr(px(ui::metrics::SCROLLBAR_GUTTER + 6.))
+                                    .py_4()
+                                    .child(body),
+                            ),
+                    ),
             )
-            .child(footer);
+            .child(
+                div()
+                    .w_full()
+                    .flex_none()
+                    .children(ui::layout_probe("workbench-run-footer"))
+                    .child(footer),
+            );
         ui::modal_scrim("workbench-run-surface")
             .p(px(16.))
             .on_mouse_down(
@@ -312,6 +453,115 @@ impl MusicDesk {
             )
             .child(ui::dialog_entrance("workbench-run-modal-anim", panel))
             .into_any_element()
+    }
+
+    fn workbench_submit_output(&mut self, cx: &mut Context<Self>) {
+        let Some(dialog) = self.workbench_run_dialog.as_mut() else {
+            return;
+        };
+        let Some(editor) = dialog.output_review.as_mut() else {
+            return;
+        };
+        let value = if let Some(input) = &editor.input {
+            serde_json::from_str(input.read(cx).value().as_str()).context("JSON 格式无效")
+        } else {
+            let mut value = editor.request.original.clone();
+            if let Some(tracks) = value.get_mut("tracks").and_then(Value::as_array_mut) {
+                let mut index = 0;
+                tracks.retain(|_| {
+                    let selected = !editor.excluded.contains(&index);
+                    index += 1;
+                    selected
+                });
+            }
+            Ok(value)
+        };
+        match value.and_then(|value| editor.request.submit(value)) {
+            Ok(()) => {
+                editor.error = None;
+                editor.submitted = true;
+            }
+            Err(error) => editor.error = Some(format!("{error:#}")),
+        }
+        cx.notify();
+    }
+
+    fn run_output_review_view(
+        &self,
+        dialog: &RunDialog,
+        editor: &OutputReviewEditor,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut view = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(section(format!(
+                "确认「{}」的输出",
+                editor.request.step.name
+            )))
+            .when_some(editor.error.clone(), |view, error| {
+                view.child(subtitle(error).text_color(ui::tokens::danger()))
+            });
+        if editor.submitted {
+            return view.child(subtitle("正在继续执行…"));
+        }
+        if let Some(input) = &editor.input {
+            view.child(subtitle("编辑实际输出，提交后交给后续动作。"))
+                .child(TextInput::new(input).w_full())
+        } else if let Some(tracks) = editor.request.original["tracks"].as_array() {
+            let total = tracks.len();
+            view = view
+                .child(subtitle(format!(
+                    "请选择交给后续动作的曲目 · 已选 {} / {total}",
+                    total - editor.excluded.len()
+                )))
+                .child(div().flex().flex_wrap().gap_2().children(
+                    [(true, "全选"), (false, "取消全选")].map(|(select, title)| {
+                        ui::button(("review-tracks-select-all", usize::from(select)), title)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(editor) = this
+                                    .workbench_run_dialog
+                                    .as_mut()
+                                    .and_then(|dialog| dialog.output_review.as_mut())
+                                {
+                                    editor.excluded = if select {
+                                        HashSet::new()
+                                    } else {
+                                        (0..total).collect()
+                                    };
+                                }
+                                cx.notify();
+                            }))
+                    }),
+                ));
+            for (index, track) in tracks.iter().take(dialog.row_limit).enumerate() {
+                let title = track["title"].as_str().unwrap_or("未命名曲目");
+                let artist = track["artist"].as_str().unwrap_or_default();
+                view = view.child(
+                    ui::check_toggle(
+                        ("review-track", index),
+                        format!("{}. {title} · {artist}", index + 1),
+                        !editor.excluded.contains(&index),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(editor) = this
+                            .workbench_run_dialog
+                            .as_mut()
+                            .and_then(|dialog| dialog.output_review.as_mut())
+                            && !editor.excluded.insert(index)
+                        {
+                            editor.excluded.remove(&index);
+                        }
+                        cx.notify();
+                    })),
+                );
+            }
+            self.run_more(view, dialog, total, cx)
+        } else {
+            view
+        }
     }
 
     fn run_input_view(&self, dialog: &RunDialog, cx: &mut Context<Self>) -> Div {
@@ -352,35 +602,185 @@ impl MusicDesk {
             }));
         }
         let revisions = self.workbench_action_revisions();
+        let mut general_params = Vec::new();
+        let mut advanced_params = Vec::new();
         for (index, param) in dialog.flow.runtime_inputs.iter().enumerate() {
-            if let Some(field) = dialog.fields.get(&param.id) {
-                let error = super::run_input_value(
-                    dialog,
-                    param,
-                    field.read(cx).value().as_ref(),
-                    &revisions,
-                )
-                .err()
-                .map(|error| format!("{error:#}"));
-                view = view.child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(subtitle(format!(
-                            "{}{}",
-                            param.label,
-                            if param.required { " *" } else { "" }
-                        )))
-                        .child(super::validation_field(
-                            self.run_field(dialog, param, index, field, cx),
-                            error,
-                        )),
-                );
+            if super::is_advanced_input(param) {
+                advanced_params.push((index, param));
+            } else {
+                general_params.push((index, param));
             }
         }
+        let available_width = (self.workspace_width + self.sidebar_actual_width - 32.).min(780.)
+            - 22.
+            - ui::metrics::SCROLLBAR_GUTTER;
+        let mut wide_inputs = std::collections::HashSet::new();
+        if let Some(action) = &dialog.sample_action {
+            let usage = super::action_source::script_input_usage(action);
+            wide_inputs.extend(
+                action
+                    .inputs
+                    .iter()
+                    .filter(|input| usage.is_wide(&input.id))
+                    .map(|input| input.id.as_str()),
+            );
+        } else {
+            for step in &dialog.flow.steps {
+                let bindings: Vec<_> = step
+                    .parameters
+                    .iter()
+                    .filter_map(|(id, value)| {
+                        super::draft::runtime_binding(value).map(|runtime_id| (id, runtime_id))
+                    })
+                    .collect();
+                if !bindings.is_empty()
+                    && let Some(action) = super::resolve_action(step, &revisions)
+                {
+                    let usage = super::action_source::script_input_usage(action);
+                    wide_inputs.extend(
+                        bindings
+                            .into_iter()
+                            .filter(|(id, _)| usage.is_wide(id))
+                            .map(|(_, runtime_id)| runtime_id),
+                    );
+                }
+            }
+        }
+        let render_params = |params: &[(usize, &ActionInput)], width, cx: &mut Context<Self>| {
+            let (_, rows) = super::action_source::adaptive_layout(
+                params
+                    .iter()
+                    .map(|(_, param)| (*param, wide_inputs.contains(param.id.as_str()))),
+                width,
+            );
+            super::action_source::adaptive_rows(rows, |position| {
+                let (index, param) = params[position];
+                self.run_param_row(dialog, &revisions, index, param, cx)
+                    .unwrap_or_else(|| div().into_any_element())
+            })
+        };
+        if !general_params.is_empty() {
+            view = view.child(section("一般配置")).children(render_params(
+                &general_params,
+                available_width,
+                cx,
+            ));
+        }
+        if !advanced_params.is_empty() {
+            let mut adv_customized = 0usize;
+            let mut adv_has_error = false;
+            for (_, param) in &advanced_params {
+                if let Some(field) = dialog.fields.get(&param.id) {
+                    let raw = field.read(cx).value().to_string();
+                    match super::run_input_value(dialog, param, &raw, &revisions) {
+                        Ok(val) => {
+                            if super::value_differs_from_default(param, val.as_ref()) {
+                                adv_customized += 1;
+                            }
+                        }
+                        Err(_) => {
+                            adv_has_error = true;
+                            adv_customized += 1;
+                        }
+                    }
+                }
+            }
+            let expanded = dialog.show_advanced_inputs || adv_has_error;
+            let summary = if expanded {
+                format!("共 {} 项 · 点击收起", advanced_params.len())
+            } else {
+                format!("共 {} 项 · 默认值已生效", advanced_params.len())
+            };
+            let mut adv_body: Vec<AnyElement> = Vec::new();
+            if expanded {
+                adv_body.extend(render_params(&advanced_params, available_width - 24., cx));
+                if adv_customized > 0 {
+                    let reset_defaults: Vec<(String, String)> = advanced_params
+                        .iter()
+                        .map(|(_, param)| {
+                            let text = super::action_input_default(param)
+                                .as_ref()
+                                .map(super::value_to_input_text)
+                                .unwrap_or_default();
+                            (param.id.clone(), text)
+                        })
+                        .collect();
+                    adv_body.push(
+                        div()
+                            .w_full()
+                            .flex()
+                            .justify_end()
+                            .child(ui::button("run-advanced-reset", "恢复默认").on_click(
+                                cx.listener(move |this, _, window, cx| {
+                                    if let Some(dialog) = this.workbench_run_dialog.as_ref() {
+                                        for (id, default_text) in &reset_defaults {
+                                            if let Some(field) = dialog.fields.get(id) {
+                                                let text = default_text.clone();
+                                                field.update(cx, |input, cx| {
+                                                    input.set_value(text, window, cx)
+                                                });
+                                            }
+                                        }
+                                    }
+                                    cx.notify();
+                                }),
+                            ))
+                            .into_any_element(),
+                    );
+                }
+            }
+            view = view.child(ui::advanced_section(
+                ui::advanced_toggle_row(
+                    "run-advanced-toggle",
+                    "高级配置",
+                    summary,
+                    adv_customized,
+                    adv_has_error,
+                    expanded,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(dialog) = this.workbench_run_dialog.as_mut() {
+                        dialog.show_advanced_inputs = !dialog.show_advanced_inputs;
+                    }
+                    cx.notify();
+                })),
+                expanded,
+                adv_body,
+            ));
+        }
         view
+    }
+
+    fn run_param_row(
+        &self,
+        dialog: &RunDialog,
+        revisions: &[CustomAction],
+        index: usize,
+        param: &ActionInput,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let field = dialog.fields.get(&param.id)?;
+        let error =
+            super::run_input_value(dialog, param, field.read(cx).value().as_ref(), revisions)
+                .err()
+                .map(|error| format!("{error:#}"));
+        Some(
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(subtitle(format!(
+                    "{}{}",
+                    param.label,
+                    if param.required { " *" } else { "" }
+                )))
+                .child(super::validation_field(
+                    self.run_field(dialog, param, index, field, cx),
+                    error,
+                ))
+                .into_any_element(),
+        )
     }
 
     fn run_field(
@@ -676,10 +1076,31 @@ impl MusicDesk {
                 )));
             }
             if !plan.playlist_tracks.is_empty() {
-                list = list.child(subtitle(format!(
-                    "歌单解析 · 共 {} 首曲目",
-                    plan.playlist_tracks.len()
-                )));
+                let total = plan.playlist_tracks.len();
+                if plan.download_stage.is_some() {
+                    list = list.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(subtitle(format!(
+                                "下载曲目 · 已选 {} / {total}",
+                                total - plan.excluded_tracks.len()
+                            )))
+                            .child(ui::button("playlist-open-selection", "筛选歌曲").on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    if let Some(dialog) = this.workbench_run_dialog.as_mut() {
+                                        dialog.selecting_tracks = true;
+                                        dialog.row_limit = 100;
+                                    }
+                                    cx.notify();
+                                }),
+                            )),
+                    );
+                } else {
+                    list = list.child(subtitle(format!("歌单解析 · 共 {total} 首曲目")));
+                }
             }
             if let Some(stage) = &plan.download_stage {
                 let size_hint = stage
@@ -759,8 +1180,18 @@ impl MusicDesk {
         } else {
             HashMap::new()
         };
-        for (index, row) in plan.rows.iter().take(dialog.row_limit).enumerate() {
+        let rows = if plan.download_stage.is_some() {
+            &plan.rows[..plan.playlist_row_start.min(plan.rows.len())]
+        } else {
+            &plan.rows
+        };
+        for (index, row) in rows.iter().take(dialog.row_limit).enumerate() {
             let mut card = run_row(row, false);
+            let mut actions = div().flex().gap_2();
+            if let Some(detail) = row_error_details(row) {
+                actions =
+                    actions.child(copy_error_button(("run-preview-copy-error", index), detail));
+            }
             if dialog.sample_action.is_none()
                 && let Some(step) = row
                     .log
@@ -769,7 +1200,7 @@ impl MusicDesk {
             {
                 let flow_id = dialog.flow.id.clone();
                 let step_id = step.id.clone();
-                card = card.child(
+                actions = actions.child(
                     ui::icon_button(
                         ("run-preview-goto-step", index),
                         "crosshair",
@@ -781,6 +1212,9 @@ impl MusicDesk {
                         this.workbench_focus_issue_step(&step_id, window, cx);
                     })),
                 );
+            }
+            if row.error.is_some() {
+                card = card.child(actions);
             }
             if let Some(file) = files.get(&row.source) {
                 let mut previous = &file.source;
@@ -809,7 +1243,98 @@ impl MusicDesk {
             }
             list = list.child(card);
         }
-        self.run_more(list, dialog, plan.rows.len(), cx)
+        self.run_more(list, dialog, rows.len(), cx)
+    }
+
+    fn run_playlist_selection(
+        &self,
+        dialog: &RunDialog,
+        plan: &RunPlan,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let total = plan.playlist_tracks.len();
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(section("筛选歌曲"))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(subtitle(format!(
+                        "已选 {} / {total}",
+                        total - plan.excluded_tracks.len()
+                    )))
+                    .children(
+                        [(true, "全选"), (false, "取消全选")].map(|(select, label)| {
+                            ui::button(("playlist-select-all", usize::from(select)), label)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(plan) = this
+                                        .workbench_run_dialog
+                                        .as_mut()
+                                        .and_then(|dialog| dialog.plan.as_mut())
+                                    {
+                                        if select {
+                                            plan.excluded_tracks.clear();
+                                        } else {
+                                            plan.excluded_tracks =
+                                                (0..plan.playlist_tracks.len()).collect();
+                                        }
+                                    }
+                                    cx.notify();
+                                }))
+                        }),
+                    ),
+            );
+        for (index, track) in plan
+            .playlist_tracks
+            .iter()
+            .take(dialog.row_limit)
+            .enumerate()
+        {
+            let checked = !plan.excluded_tracks.contains(&index);
+            let title = format!("{}. {} · {}", index + 1, track.title, track.artist);
+            list = list.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .child(
+                        ui::check_toggle(("playlist-track", index), "下载", checked).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                if let Some(plan) = this
+                                    .workbench_run_dialog
+                                    .as_mut()
+                                    .and_then(|dialog| dialog.plan.as_mut())
+                                {
+                                    if checked {
+                                        plan.excluded_tracks.insert(index);
+                                    } else {
+                                        plan.excluded_tracks.remove(&index);
+                                    }
+                                }
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .child(
+                        div().flex_1().min_w_0().child(subtitle(title)).children(
+                            plan.rows
+                                .get(plan.playlist_row_start + index)
+                                .and_then(|row| row.target.as_ref())
+                                .map(|path| {
+                                    subtitle(path.display().to_string())
+                                        .text_color(ui::tokens::text_tertiary())
+                                }),
+                        ),
+                    ),
+            );
+        }
+        self.run_more(list, dialog, total, cx)
     }
 
     fn run_result_view(
@@ -864,14 +1389,20 @@ impl MusicDesk {
                 cx,
             ));
         }
-        for row in report
+        for (index, row) in report
             .rows
             .iter()
             .filter(|row| row.error.is_some())
             .chain(report.rows.iter().filter(|row| row.error.is_none()))
             .take(dialog.row_limit)
+            .enumerate()
         {
-            view = view.child(run_row(row, true));
+            view = view.child(run_row(row, true).when_some(
+                row_error_details(row),
+                |card, detail| {
+                    card.child(copy_error_button(("run-result-copy-error", index), detail))
+                },
+            ));
         }
         self.run_more(view, dialog, report.rows.len(), cx)
     }
@@ -1029,6 +1560,12 @@ impl MusicDesk {
                                                     ui::tokens::text_secondary()
                                                 },
                                             ))
+                                            .when(entry.failed, |row| {
+                                                row.child(copy_error_button(
+                                                    ("run-log-copy-error", index),
+                                                    entry.detail(),
+                                                ))
+                                            })
                                             .when_some(available_step, |row, step_id| {
                                                 let flow_id = workflow_id.to_owned();
                                                 row.child(

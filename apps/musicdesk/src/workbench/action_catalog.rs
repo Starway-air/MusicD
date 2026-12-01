@@ -51,6 +51,9 @@ fn field(title: &str, input: impl IntoElement) -> Div {
 
 fn badge(text: impl Into<SharedString>, accent: bool, danger: bool) -> Div {
     div()
+        .max_w_full()
+        .min_w_0()
+        .truncate()
         .px_2()
         .py(px(1.))
         .rounded(px(6.))
@@ -231,10 +234,14 @@ impl MusicDesk {
         let selected_count = self.workbench_ui.action_selected_ids.len();
 
         let mut rows = div()
+            .relative()
+            .w_full()
+            .min_w_0()
             .flex()
             .flex_col()
             .gap_2()
-            .px(px(ui::metrics::GUTTER))
+            .pl(px(ui::metrics::GUTTER))
+            .pr(px(ui::metrics::GUTTER + ui::metrics::SCROLLBAR_GUTTER))
             .py_2()
             .children(ui::layout_probe("workbench-action-list"));
 
@@ -244,6 +251,7 @@ impl MusicDesk {
             let id_right = id.clone();
             let id_edit = id.clone();
             let is_builtin = builtin_action_definition(&id).is_some();
+            let owner_pkg = crate::packages::owner_of_action(&id);
             let status_text = action_execution_status(action);
             let executable = action_block_reason(action).is_none();
             let selected = self.workbench_ui.action_selected_ids.contains(&id);
@@ -321,6 +329,9 @@ impl MusicDesk {
                                     .gap_2()
                                     .child(
                                         div()
+                                            .min_w_0()
+                                            .max_w_full()
+                                            .truncate()
                                             .text_sm()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(ui::tokens::text())
@@ -334,18 +345,52 @@ impl MusicDesk {
                                     .when(!action.group.trim().is_empty(), |row| {
                                         row.child(badge(action.group.clone(), true, false))
                                     })
+                                    .when_some(owner_pkg, |row, (pkg_id, pkg_name)| {
+                                        row.child(
+                                            div()
+                                                .id(("action-owner", index))
+                                                .flex_none()
+                                                .max_w_full()
+                                                .truncate()
+                                                .px(px(6.))
+                                                .py(px(1.))
+                                                .rounded(px(99.))
+                                                .bg(ui::tokens::accent_soft())
+                                                .text_size(px(10.5))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(ui::tokens::accent())
+                                                .cursor_pointer()
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation()
+                                                })
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        cx.stop_propagation();
+                                                        this.open_package_by_id(
+                                                            &pkg_id, window, cx,
+                                                        );
+                                                    },
+                                                ))
+                                                .child(format!("来自：{pkg_name}")),
+                                        )
+                                    })
                                     .child(badge(status_text, executable, !executable))
                                     .child(badge(io_summary, false, false))
                                     .child(badge(format!("v{}", action.version), false, false)),
                             )
-                            .child(label(if action.description.is_empty() {
-                                action.id.clone()
-                            } else {
-                                format!("{} · {}", action.id, action.description)
-                            })),
+                            .child(
+                                label(if action.description.is_empty() {
+                                    action.id.clone()
+                                } else {
+                                    format!("{} · {}", action.id, action.description)
+                                })
+                                .w_full()
+                                .truncate(),
+                            ),
                     )
                     .child(
                         div()
+                            .flex_none()
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(
                                 ui::icon_button(("catalog-edit", index), "pencil", "编辑动作")
@@ -653,7 +698,7 @@ impl MusicDesk {
                         ui::icon_button(
                             "catalog-import",
                             "file-input",
-                            "导入动作 (.mdaction.js / .mdactions.json)",
+                            "导入动作 / 扩展包 (.mdpkg / .mdaction.js / .mdactions.json)",
                         )
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.workbench_import_action(window, cx)
@@ -1102,17 +1147,18 @@ impl MusicDesk {
                 .min_h_0()
                 .overflow_hidden()
                 .children(ui::layout_probe("workbench-action-editor"))
+                .children(ui::layout_probe("workbench-action-scroll"))
                 .child(
                     div()
                         .size_full()
                         .scrollable(ScrollbarAxis::Vertical)
-                        .children(ui::layout_probe("workbench-action-scroll"))
                         .child(ui::fade_panel(
                             "wb-action-tab-content",
                             self.anim.action_tab_seq,
                             div()
                                 .w_full()
                                 .p(px(ui::metrics::GUTTER))
+                                .pr(px(ui::metrics::GUTTER + ui::metrics::SCROLLBAR_GUTTER))
                                 .child(left_content),
                         )),
                 )
@@ -1259,6 +1305,16 @@ impl MusicDesk {
                     .py_2()
                     .border_t_1()
                     .border_color(ui::tokens::border_soft())
+                    .child(
+                        ui::icon_button(
+                            "designer-script-layout",
+                            "list-start",
+                            "按脚本整理排版：按使用顺序排列参数并整理源码",
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.workbench_format_action(window, cx)
+                        })),
+                    )
                     .when(can_reset, |footer| {
                         footer.child(
                             ui::icon_button("designer-reset", "refresh-cw", "恢复出厂默认定义")
@@ -1415,19 +1471,70 @@ impl MusicDesk {
                     })),
             );
 
-        if let Some(action) = current {
+        let draft = self.action_from_designer(cx).ok();
+        if let Some(action) = draft.as_ref().or(current) {
             body = body.child(self.designer_adaptive_preview_card(action));
         }
         body.into_any_element()
     }
 
     fn designer_adaptive_preview_card(&self, action: &CustomAction) -> Div {
-        let preview_w = if self.workbench_ui.action_source_split && self.workspace_width >= 1060. {
-            (self.workspace_width * 0.50).max(360.)
+        let preview_w = if self.workbench_ui.action_source_split && self.workspace_width >= 1000. {
+            let max_src = (self.workspace_width - 320.).clamp(300., 760.);
+            self.workspace_width - self.workbench_ui.action_source_width.clamp(300., max_src) - 8.
         } else {
-            (self.workspace_width - 80.).max(320.)
+            self.workspace_width
+        } - (2. * ui::metrics::GUTTER + ui::metrics::SCROLLBAR_GUTTER + 26.);
+        let usage = action_source::script_input_usage(action);
+        let render_group = |advanced| {
+            let inputs: Vec<_> = action
+                .inputs
+                .iter()
+                .filter(|input| super::is_advanced_input(input) == advanced)
+                .collect();
+            let (_, rows) = action_source::adaptive_layout(
+                inputs
+                    .iter()
+                    .map(|input| (*input, usage.is_wide(&input.id))),
+                preview_w - if advanced { 24. } else { 0. },
+            );
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .when(!inputs.is_empty(), |group| {
+                    group.child(label(if advanced {
+                        "高级配置"
+                    } else {
+                        "一般配置"
+                    }))
+                })
+                .children(action_source::adaptive_rows(rows, |index| {
+                    let input = inputs[index];
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .p_2()
+                        .rounded(px(ui::metrics::RADIUS_CONTROL))
+                        .bg(ui::tokens::raised())
+                        .border_1()
+                        .border_color(ui::tokens::border_soft())
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .text_size(px(12.))
+                                .child(input.label.clone()),
+                        )
+                        .child(badge(input_kind_label(input.kind), false, false))
+                        .into_any_element()
+                }))
         };
-        let (cols, rows) = action_source::compute_adaptive_layout(&action.inputs, preview_w);
         div()
             .w_full()
             .p_3()
@@ -1440,50 +1547,15 @@ impl MusicDesk {
             .gap_2()
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("自适应表单布局预览"),
-                    )
-                    .child(label(format!(
-                        "按当前宽度自动排布为 {} 列 · {} 行",
-                        cols,
-                        rows.len()
-                    ))),
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("自适应表单布局预览"),
             )
-            .children(rows.into_iter().map(|row| {
-                div()
-                    .w_full()
-                    .flex()
-                    .gap_2()
-                    .children(row.into_iter().map(|cell| {
-                        let input = &action.inputs[cell.index];
-                        div()
-                            .flex_grow()
-                            .flex_basis(px(0.))
-                            .when(cell.span > 1, |d| d.flex_grow())
-                            .p_2()
-                            .rounded(px(ui::metrics::RADIUS_CONTROL))
-                            .bg(ui::tokens::raised())
-                            .border_1()
-                            .border_color(ui::tokens::border_soft())
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .truncate()
-                                    .child(input.label.clone()),
-                            )
-                            .child(badge(input_kind_label(input.kind), false, false))
-                    }))
-            }))
+            .when(action.inputs.is_empty(), |card| {
+                card.child(label("此动作没有参数"))
+            })
+            .child(render_group(false))
+            .child(render_group(true))
     }
 
     fn designer_source_panel(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1882,6 +1954,7 @@ impl MusicDesk {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .gap_2()
                             .child(badge(format!("参数 #{}", index + 1), true, false))
@@ -1900,6 +1973,57 @@ impl MusicDesk {
                                     },
                                 )),
                             )
+                            .child(
+                                ui::check_toggle(
+                                    ("designer-advanced", index),
+                                    "高级项",
+                                    input.advanced,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        this.workbench_toggle_action_input_advanced(index, cx);
+                                        this.workbench_sync_to_source(window, cx);
+                                    },
+                                )),
+                            )
+                            .when(index > 0, |row| {
+                                row.child(
+                                    ui::icon_button(
+                                        ("designer-param-up", index),
+                                        "chevron-up",
+                                        "上移参数",
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, window, cx| {
+                                            this.workbench_move_action_input(
+                                                index,
+                                                index - 1,
+                                                window,
+                                                cx,
+                                            );
+                                        },
+                                    )),
+                                )
+                            })
+                            .when(index + 1 < self.workbench_action_input_rows.len(), |row| {
+                                row.child(
+                                    ui::icon_button(
+                                        ("designer-param-down", index),
+                                        "chevron-down",
+                                        "下移参数",
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, window, cx| {
+                                            this.workbench_move_action_input(
+                                                index,
+                                                index + 1,
+                                                window,
+                                                cx,
+                                            );
+                                        },
+                                    )),
+                                )
+                            })
                             .child(
                                 ui::icon_button(("designer-remove", index), "trash-2", "移除参数")
                                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -1984,7 +2108,78 @@ impl MusicDesk {
                                 TextInput::new(&input.placeholder).w_full(),
                             ))),
                     )
-                    .child(Self::render_validation_rules(input, index, cx)),
+                    .when(
+                        kind == InputKind::Number
+                            || super::input_validation::supports_text_rules(kind),
+                        |card| {
+                            let rules = &input.validation;
+                            let mut custom_rules = 0usize;
+                            if !rules.min.read(cx).value().trim().is_empty() {
+                                custom_rules += 1;
+                            }
+                            if !rules.max.read(cx).value().trim().is_empty() {
+                                custom_rules += 1;
+                            }
+                            if kind == InputKind::Number && rules.integer_only {
+                                custom_rules += 1;
+                            }
+                            if super::input_validation::supports_text_rules(kind)
+                                && rules.format != super::input_validation::FormatChoice::Any
+                            {
+                                custom_rules += 1;
+                            }
+                            if !rules.message.read(cx).value().trim().is_empty() {
+                                custom_rules += 1;
+                            }
+                            let has_err = input
+                                .to_input(cx)
+                                .and_then(|inp| super::validate_input_definition(&inp))
+                                .is_err();
+                            let expanded = self
+                                .workbench_ui
+                                .action_param_validation_expanded
+                                .contains(&index)
+                                || has_err;
+                            let body = if expanded {
+                                vec![
+                                    Self::render_validation_rules(input, index, cx)
+                                        .into_any_element(),
+                                ]
+                            } else {
+                                Vec::new()
+                            };
+                            card.child(ui::advanced_section(
+                                ui::advanced_toggle_row(
+                                    ("designer-validation-adv", index),
+                                    "输入校验规则（高级）",
+                                    if expanded {
+                                        "收起"
+                                    } else {
+                                        "展开自定义校验"
+                                    },
+                                    custom_rules,
+                                    has_err,
+                                    expanded,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        if !this
+                                            .workbench_ui
+                                            .action_param_validation_expanded
+                                            .remove(&index)
+                                        {
+                                            this.workbench_ui
+                                                .action_param_validation_expanded
+                                                .insert(index);
+                                        }
+                                        cx.notify();
+                                    },
+                                )),
+                                expanded,
+                                body,
+                            ))
+                        },
+                    ),
             );
         }
 

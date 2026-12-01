@@ -377,7 +377,7 @@ impl ChkszProvider {
             actual_quality: quality_id.to_owned(),
             ..Default::default()
         };
-        if song.provider_id == "lx" {
+        if matches!(song.provider_id, "lx" | "folium") {
             let (descriptor, metadata) =
                 crate::plugins::bridge::resolve_with_metadata(song, quality_id).await?;
             if metadata.is_object() {

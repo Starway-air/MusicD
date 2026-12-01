@@ -857,13 +857,21 @@ pub(crate) struct AdaptiveFieldCell {
     pub span: usize,
 }
 
-pub(crate) fn compute_adaptive_layout(
+#[cfg(test)]
+fn compute_adaptive_layout(
     inputs: &[ActionInput],
     available_width: f32,
 ) -> (usize, Vec<Vec<AdaptiveFieldCell>>) {
-    let columns = if available_width >= 860. {
+    adaptive_layout(inputs.iter().map(|input| (input, false)), available_width)
+}
+
+pub(super) fn adaptive_layout<'a>(
+    inputs: impl IntoIterator<Item = (&'a ActionInput, bool)>,
+    available_width: f32,
+) -> (usize, Vec<Vec<AdaptiveFieldCell>>) {
+    let columns = if available_width >= 750. {
         3
-    } else if available_width >= 520. {
+    } else if available_width >= 490. {
         2
     } else {
         1
@@ -872,28 +880,51 @@ pub(crate) fn compute_adaptive_layout(
     let mut current_row: Vec<AdaptiveFieldCell> = Vec::new();
     let mut used = 0usize;
 
-    for (index, input) in inputs.iter().enumerate() {
-        let span = if columns == 1 {
-            1
-        } else {
-            let is_long_text = input.kind == InputKind::Text
-                && (input
-                    .placeholder
-                    .as_ref()
-                    .is_some_and(|p| p.chars().count() > 26)
-                    || input
-                        .default_value
-                        .as_ref()
-                        .is_some_and(|d| d.chars().count() > 24)
-                    || input.id.contains("pattern")
-                    || input.id.contains("template"));
-            match input.kind {
-                InputKind::Boolean | InputKind::Number | InputKind::Choice => 1,
-                InputKind::Text if !is_long_text => 1,
-                _ => columns,
-            }
+    let fill = |row: &mut Vec<AdaptiveFieldCell>, unused: usize| {
+        if let Some(cell) = row.iter_mut().max_by_key(|cell| cell.span) {
+            cell.span += unused;
+        }
+    };
+    for (index, (input, wide_context)) in inputs.into_iter().enumerate() {
+        let text_width = |text: &str| {
+            text.chars()
+                .map(|ch| if ch.is_ascii() { 1 } else { 2 })
+                .sum::<usize>()
         };
+        let long_text = [input.placeholder.as_deref(), input.default_value.as_deref()]
+            .into_iter()
+            .flatten()
+            .any(|text| text_width(text) > 32 || text.contains(['\r', '\n']));
+        let semantic = input.id.to_ascii_lowercase();
+        let structured = [
+            "pattern", "template", "path", "regex", "regexp", "目录", "路径", "正则", "模板",
+        ]
+        .into_iter()
+        .any(|hint| semantic.contains(hint) || input.label.contains(hint));
+        let choices_width = input
+            .choices
+            .iter()
+            .map(|choice| text_width(choice) + 5)
+            .sum::<usize>();
+        let preferred = match input.kind.canonical() {
+            InputKind::Json | InputKind::Arguments => columns,
+            InputKind::MultiChoice if choices_width > 60 || input.choices.len() > 6 => columns,
+            InputKind::MultiChoice | InputKind::File | InputKind::Folder => 2,
+            InputKind::Choice
+                if input.choices.len() > 8
+                    || choices_width > 85
+                    || input.choices.iter().any(|choice| text_width(choice) > 28) =>
+            {
+                2
+            }
+            InputKind::Text if long_text && structured => columns,
+            InputKind::Text if long_text || structured => 2,
+            _ if wide_context || text_width(&input.label) > 30 => 2,
+            _ => 1,
+        };
+        let span = preferred.min(columns);
         if used + span > columns && !current_row.is_empty() {
+            fill(&mut current_row, columns - used);
             rows.push(std::mem::take(&mut current_row));
             used = 0;
         }
@@ -905,9 +936,36 @@ pub(crate) fn compute_adaptive_layout(
         }
     }
     if !current_row.is_empty() {
+        fill(&mut current_row, columns - used);
         rows.push(current_row);
     }
     (columns, rows)
+}
+
+pub(super) fn adaptive_rows(
+    rows: Vec<Vec<AdaptiveFieldCell>>,
+    mut field: impl FnMut(usize) -> gpui::AnyElement,
+) -> Vec<gpui::AnyElement> {
+    use gpui::{IntoElement, ParentElement, Styled, div, px};
+
+    rows.into_iter()
+        .map(|row| {
+            div()
+                .w_full()
+                .flex()
+                .gap_2()
+                .children(row.into_iter().map(|cell| {
+                    let mut slot = div()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .flex_basis(px((cell.span - 1) as f32 * 8.));
+                    slot.style().flex_grow = Some(cell.span as f32);
+                    slot.child(field(cell.index))
+                }))
+                .into_any_element()
+        })
+        .collect()
 }
 
 /// Generates the runnable JS function body corresponding to a built-in or custom action.
@@ -955,32 +1013,48 @@ pub(crate) fn effective_script_body(action: &CustomAction) -> String {
     }
 }
 
+pub(super) fn script_input_usage(action: &CustomAction) -> super::script_layout::Usage {
+    let body = effective_script_body(action);
+    if body.len() > super::ACTION_SOURCE_LIMIT {
+        return Default::default();
+    }
+    super::script_layout::analyze(&body).unwrap_or_default()
+}
+
+fn metadata_json<T: serde::Serialize + ?Sized>(value: &T) -> String {
+    let compact = serde_json::to_string(value).unwrap_or_else(|_| "null".into());
+    let json = if compact.chars().count() > 70 {
+        serde_json::to_string_pretty(value).unwrap_or(compact)
+    } else {
+        compact
+    };
+    json.replace("*/", "*\\u002f").replace('\n', "\n * ")
+}
+
 /// Renders a complete single-file `.mdaction.js` representation whose metadata
 /// stays 1:1 synchronized with the UI editor.
 pub(crate) fn render_action_source(action: &CustomAction) -> String {
-    let inputs_json = serde_json::to_string(&action.inputs)
-        .unwrap_or_else(|_| "[]".into())
-        .replace("*/", "*\\u002f");
-    let outputs_json = serde_json::to_string(&action.outputs).unwrap_or_else(|_| "[]".into());
-    let caps_json = serde_json::to_string(action.required_capabilities.as_deref().unwrap_or(&[]))
-        .unwrap_or_else(|_| "[]".into());
-    let output_labels_json =
-        serde_json::to_string(&action.output_labels).unwrap_or_else(|_| "{}".into());
-    let desc = action.description.replace(['\r', '\n'], " ");
+    let inputs_json = metadata_json(&action.inputs);
+    let outputs_json = metadata_json(&action.outputs);
+    let caps_json = metadata_json(action.required_capabilities.as_deref().unwrap_or(&[]));
+    let output_labels_json = metadata_json(&action.output_labels);
+    let comment_text = |text: &str| text.replace(['\r', '\n'], " ").replace("*/", "*\\u002f");
+    let desc = comment_text(&action.description);
     let group_line = if action.group.trim().is_empty() {
         String::new()
     } else {
-        format!(
-            " * @group {}\n",
-            action.group.trim().replace(['\r', '\n'], " ")
-        )
+        format!(" * @group {}\n", comment_text(action.group.trim()))
     };
     let body = effective_script_body(action);
+    let target = serde_json::to_value(action.target).unwrap_or_default();
+    let category = serde_json::to_value(action.category).unwrap_or_default();
     format!(
-        "/**\n * @musicdesk-action\n * @id {}\n * @name {}\n * @version {}\n{} * @description {}\n * @inputs {}\n * @outputs {}\n * @output_labels {}\n * @capabilities {}\n */\n{}\n",
-        action.id.trim(),
-        action.name.trim(),
-        action.version.trim(),
+        "/**\n * @musicdesk-action\n * @id {}\n * @name {}\n * @version {}\n * @target {}\n * @category {}\n{} * @description {}\n * @inputs {}\n * @outputs {}\n * @output_labels {}\n * @capabilities {}\n */\n{}\n",
+        comment_text(action.id.trim()),
+        comment_text(action.name.trim()),
+        comment_text(action.version.trim()),
+        target.as_str().unwrap_or("audio_file"),
+        category.as_str().unwrap_or("object_action"),
         group_line,
         desc.trim(),
         inputs_json,
@@ -1023,46 +1097,80 @@ pub(crate) fn parse_action_source(
         implementation: ActionImplementation::Unsupported,
     });
 
-    let mut body_start = 0usize;
+    let mut header_range = None;
     if let Some(comment_start) = trimmed.find("/**")
         && let Some(comment_end_rel) = trimmed[comment_start..].find("*/")
     {
         let comment_end = comment_start + comment_end_rel;
         let header = &trimmed[comment_start + 3..comment_end];
-        if header.contains("@musicdesk-action") {
+        if header.lines().any(|line| {
+            line.trim()
+                .trim_start_matches('*')
+                .split_whitespace()
+                .next()
+                == Some("@musicdesk-action")
+        }) {
+            let mut tags = Vec::<(&str, String)>::new();
             for raw_line in header.lines() {
                 let line = raw_line.trim().trim_start_matches('*').trim();
-                if let Some(rest) = line.strip_prefix("@id ") {
+                if let Some(tag) = line.strip_prefix('@') {
+                    let end = tag.find(char::is_whitespace).unwrap_or(tag.len());
+                    tags.push((&tag[..end], tag[end..].trim().to_owned()));
+                } else if let Some(("inputs" | "outputs" | "output_labels" | "capabilities", json)) =
+                    tags.last_mut()
+                    && !line.is_empty()
+                {
+                    json.push('\n');
+                    json.push_str(line);
+                }
+            }
+            for (tag, value) in tags {
+                let rest = value.trim();
+                if tag == "id" && !rest.is_empty() {
                     base.id = rest.trim().to_string();
-                } else if let Some(rest) = line.strip_prefix("@name ") {
-                    base.name = rest.trim().to_string();
-                } else if let Some(rest) = line.strip_prefix("@version ") {
+                } else if tag == "name" && !rest.is_empty() {
+                    base.name = rest.replace("*\\u002f", "*/");
+                } else if tag == "version" && !rest.is_empty() {
                     base.version = rest.trim().to_string();
-                } else if let Some(rest) = line.strip_prefix("@group ") {
-                    base.group = rest.trim().to_string();
-                } else if let Some(rest) = line.strip_prefix("@description ") {
-                    base.description = rest.trim().to_string();
-                } else if let Some(rest) = line.strip_prefix("@inputs ") {
+                } else if tag == "target" && !rest.is_empty() {
+                    base.target =
+                        serde_json::from_value(serde_json::Value::String(rest.trim().into()))
+                            .context("@target 无效")?;
+                } else if tag == "category" && !rest.is_empty() {
+                    base.category =
+                        serde_json::from_value(serde_json::Value::String(rest.trim().into()))
+                            .context("@category 无效")?;
+                } else if tag == "group" {
+                    base.group = rest.replace("*\\u002f", "*/");
+                } else if tag == "description" {
+                    base.description = rest.replace("*\\u002f", "*/");
+                } else if tag == "inputs" {
                     base.inputs =
                         serde_json::from_str(rest.trim()).context("@inputs JSON 格式无效")?;
                     super::validate_input_schema(&base.inputs).context("@inputs 参数定义无效")?;
-                } else if let Some(rest) = line.strip_prefix("@outputs ") {
+                } else if tag == "outputs" {
                     base.outputs =
                         serde_json::from_str(rest.trim()).context("@outputs JSON 格式无效")?;
-                } else if let Some(rest) = line.strip_prefix("@output_labels ") {
+                } else if tag == "output_labels" {
                     base.output_labels = serde_json::from_str(rest.trim())
                         .context("@output_labels JSON 格式无效")?;
-                } else if let Some(rest) = line.strip_prefix("@capabilities ") {
+                } else if tag == "capabilities" {
                     let caps: Vec<String> =
                         serde_json::from_str(rest.trim()).context("@capabilities JSON 格式无效")?;
                     base.required_capabilities = Some(caps);
                 }
             }
-            body_start = comment_end + 2;
+            header_range = Some(comment_start..comment_end + 2);
         }
     }
 
-    let body = trimmed[body_start..].trim().to_string();
+    let body = if let Some(range) = header_range {
+        let mut body = trimmed.to_owned();
+        body.replace_range(range, "\n");
+        body.trim().to_owned()
+    } else {
+        trimmed.to_owned()
+    };
     if body.is_empty() {
         bail!("动作函数体不能为空，请提供 run(ctx, item, input)");
     }
@@ -1089,6 +1197,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn advanced_inputs_roundtrip_through_mdaction_source() {
+        let legacy_source = r#"/**
+ * @musicdesk-action
+ * @inputs [{"id":"limit","label":"条数上限","kind":"number","required":false,"default_value":"50"}]
+ */
+ function run(ctx, item, input) { return {}; }"#;
+        let mut action = parse_action_source(legacy_source, None).unwrap();
+        assert!(!action.inputs[0].advanced);
+        assert!(!render_action_source(&action).contains("\"advanced\""));
+
+        action.inputs[0].advanced = true;
+        let source = render_action_source(&action);
+        assert!(source.contains("\"advanced\": true"));
+        assert_eq!(
+            parse_action_source(&source, None).unwrap().inputs,
+            action.inputs
+        );
+    }
+
+    #[test]
     fn input_validation_roundtrips_through_source_metadata() {
         let mut action = super::super::builtin_action_definition("musicdesk.run_program").unwrap();
         action.inputs[0].validation = Some(super::super::input_validation::InputValidation {
@@ -1102,7 +1230,7 @@ mod tests {
         assert_eq!(parsed.implementation, action.implementation);
         assert!(
             parse_action_source(
-                &source.replace("\"min_length\":3", "\"min_length\":-1"),
+                &source.replace("\"min_length\": 3", "\"min_length\": -1"),
                 Some(&action)
             )
             .is_err()
@@ -1153,6 +1281,7 @@ mod tests {
                 label: "启用".into(),
                 kind: InputKind::Boolean,
                 required: false,
+                advanced: false,
                 default_value: None,
                 placeholder: None,
                 validation: None,
@@ -1163,6 +1292,7 @@ mod tests {
                 label: "数量".into(),
                 kind: InputKind::Number,
                 required: false,
+                advanced: false,
                 default_value: None,
                 placeholder: None,
                 validation: None,
@@ -1173,6 +1303,7 @@ mod tests {
                 label: "目录".into(),
                 kind: InputKind::Folder,
                 required: true,
+                advanced: false,
                 default_value: None,
                 placeholder: None,
                 validation: None,
@@ -1211,4 +1342,121 @@ mod tests {
         assert_eq!(decoded.actions.len(), 1);
         assert_eq!(decoded.actions[0].group, "文件整理");
     }
+
+    #[test]
+    fn metadata_roundtrips_pretty_and_legacy_json_with_comment_delimiters() {
+        let mut action = super::super::builtin_action_definition("musicdesk.rename_file").unwrap();
+        action.inputs[0].placeholder = Some("模板 */ 匹配 😀".into());
+        action.outputs = (0..5)
+            .map(|index| super::super::ActionOutput {
+                id: format!("output_{index}"),
+                kind: InputKind::Text,
+            })
+            .collect();
+        action
+            .output_labels
+            .insert("output_1".into(), "文件 */ 标题".into());
+        let pretty = render_action_source(&action);
+        assert!(pretty.contains("@inputs [\n *   {"));
+        assert!(pretty.contains("@outputs [\n *   {"));
+        let old = format!(
+            "/**\n * @musicdesk-action\n * @inputs {}\n * @outputs {}\n * @output_labels {}\n */\n{}",
+            serde_json::to_string(&action.inputs)
+                .unwrap()
+                .replace("*/", "*\\u002f"),
+            serde_json::to_string(&action.outputs).unwrap(),
+            serde_json::to_string(&action.output_labels)
+                .unwrap()
+                .replace("*/", "*\\u002f"),
+            effective_script_body(&action)
+        );
+        for source in [&pretty, &old] {
+            let parsed = parse_action_source(source, Some(&action)).unwrap();
+            assert_eq!(parsed.inputs, action.inputs);
+            assert_eq!(parsed.outputs, action.outputs);
+            assert_eq!(parsed.output_labels, action.output_labels);
+        }
+    }
+
+    #[test]
+    fn grids_fill_each_row_with_weighted_control_groups() {
+        let template = super::super::builtin_action_definition("musicdesk.rename_file")
+            .unwrap()
+            .inputs[0]
+            .clone();
+        let kinds = [
+            InputKind::Number,
+            InputKind::Text,
+            InputKind::MultiChoice,
+            InputKind::Boolean,
+            InputKind::Json,
+            InputKind::Arguments,
+            InputKind::Folder,
+            InputKind::Choice,
+        ];
+        let fields: Vec<_> = kinds
+            .into_iter()
+            .enumerate()
+            .map(|(index, kind)| ActionInput {
+                id: format!("field_{index}"),
+                label: "字段".into(),
+                kind,
+                required: false,
+                advanced: index >= 4,
+                placeholder: (index == 1)
+                    .then(|| "长期保存的自定义文本值，多于一列的可读空间".into()),
+                choices: if matches!(kind, InputKind::Choice | InputKind::MultiChoice) {
+                    (0..10)
+                        .map(|choice| format!("这是一个很长的选项 {choice}"))
+                        .collect()
+                } else {
+                    Vec::new()
+                },
+                ..template.clone()
+            })
+            .collect();
+        for width in [420., 520., 900.] {
+            for advanced in [false, true] {
+                let group: Vec<_> = fields
+                    .iter()
+                    .filter(|input| super::super::is_advanced_input(input) == advanced)
+                    .collect();
+                let (columns, rows) =
+                    super::adaptive_layout(group.iter().map(|input| (*input, false)), width);
+                assert_eq!(rows.iter().flatten().count(), group.len());
+                assert!(
+                    rows.iter()
+                        .all(|row| row.iter().map(|cell| cell.span).sum::<usize>() == columns)
+                );
+                if width == 900. && !advanced {
+                    assert_eq!(
+                        rows[0].iter().map(|cell| cell.span).collect::<Vec<_>>(),
+                        [1, 2]
+                    );
+                    assert_eq!(rows[1][0].span, 3);
+                }
+            }
+        }
+        assert!(compute_adaptive_layout(&[], 900.).1.is_empty());
+    }
+}
+#[cfg(test)]
+#[test]
+fn standalone_action_source_preserves_global_target_and_category() {
+    let source = "/**\n * @musicdesk-action\n * @target workflow\n * @category global_action\n */\nfunction run() { return {}; }";
+    let action = parse_action_source(source, None).unwrap();
+    assert_eq!(action.target, ActionTarget::Workflow);
+    assert_eq!(action.category, super::ActionCategory::GlobalAction);
+    let exported = render_action_source(&action);
+    assert_eq!(
+        parse_action_source(&exported, None).unwrap().target,
+        action.target
+    );
+    assert_eq!(
+        parse_action_source(&exported, None).unwrap().category,
+        action.category
+    );
+    assert!(
+        parse_action_source(&source.replace("@target workflow", "@target typo"), None).is_err()
+    );
 }

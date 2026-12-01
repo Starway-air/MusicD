@@ -21,6 +21,7 @@ pub enum SettingsPage {
     Plugins,
     PluginDetails,
     PluginGroup,
+    AudioOutputs,
 }
 
 impl SettingsPage {
@@ -45,6 +46,7 @@ impl SettingsPage {
 
     pub fn parent(self) -> Self {
         match self {
+            Self::AudioOutputs => Self::General,
             Self::LyricSources | Self::TagSources | Self::CoverSources => Self::Tags,
             Self::DownloadSources => Self::Sources,
             Self::PluginDetails | Self::PluginGroup => Self::Plugins,
@@ -64,15 +66,17 @@ impl SettingsPage {
             Self::TagSources => "标签来源",
             Self::CoverSources => "封面来源",
             Self::DownloadSources => "下载搜索来源",
-            Self::Plugins => "插件",
+            Self::Plugins => "扩展包",
             Self::PluginDetails => "插件设置",
-            Self::PluginGroup => "导入包设置",
+            Self::PluginGroup => "扩展包详情",
+            Self::AudioOutputs => "音频输出设备",
         }
     }
 
     pub fn icon(self) -> &'static str {
         match self {
             Self::General => "sliders-horizontal",
+            Self::AudioOutputs => "volume-2",
             Self::Appearance => "palette",
             Self::Sources => "plug",
             Self::Downloads => "download",
@@ -82,7 +86,7 @@ impl SettingsPage {
             Self::LyricSources | Self::TagSources | Self::CoverSources | Self::DownloadSources => {
                 "plug"
             }
-            Self::Plugins | Self::PluginDetails | Self::PluginGroup => "blocks",
+            Self::Plugins | Self::PluginDetails | Self::PluginGroup => "package",
         }
     }
 }
@@ -93,6 +97,9 @@ impl MusicDesk {
             self.settings_status.clear();
             self.source_context_menu = None;
             self.settings_page = page;
+            if page == SettingsPage::AudioOutputs && !self.audio_devices_loading {
+                self.refresh_audio_output_devices(cx);
+            }
             cx.notify();
         }
     }
@@ -100,6 +107,9 @@ impl MusicDesk {
     pub fn open_settings(&mut self, cx: &mut Context<Self>) {
         if self.page != Page::Settings {
             self.page_before_settings = self.page;
+        }
+        if self.audio_output_devices.is_empty() && !self.audio_devices_loading {
+            self.refresh_audio_output_devices(cx);
         }
         self.switch_page(Page::Settings, cx);
     }
@@ -111,6 +121,8 @@ impl MusicDesk {
     }
 
     pub fn persist_preferences(&mut self, cx: &mut Context<Self>) {
+        self.audition
+            .set_output_device(self.settings.audio_output_device.clone());
         self.download_manager.configure(
             self.settings.download_concurrency,
             self.settings.download_connections,
@@ -198,9 +210,10 @@ impl MusicDesk {
             SettingsPage::TagSources => self.tag_source_preferences(cx),
             SettingsPage::CoverSources => self.render_unified_sources("searchCovers", cx),
             SettingsPage::DownloadSources => self.download_source_preferences(cx),
-            SettingsPage::Plugins => self.render_plugin_preferences(cx),
+            SettingsPage::Plugins => self.render_packages_page(cx),
             SettingsPage::PluginDetails => self.render_plugin_details(cx),
-            SettingsPage::PluginGroup => self.render_plugin_group(cx),
+            SettingsPage::PluginGroup => self.render_package_details_page(cx),
+            SettingsPage::AudioOutputs => self.audio_output_preferences(cx),
         };
         div()
             .id("settings-content")
@@ -454,6 +467,24 @@ impl MusicDesk {
             )
             .into_any_element(),
         ];
+        let current_audio_label = match self.audition.output_device() {
+            Some(name) if self.audio_output_devices.iter().any(|item| item == name) => {
+                name.to_owned()
+            }
+            Some(name) => format!("{name}（当前未连接）"),
+            None => "系统默认".to_owned(),
+        };
+        rows.push(
+            ui::navigation_row(
+                "general-audio-output-settings",
+                "音频输出设备",
+                Some(current_audio_label),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.navigate_settings(SettingsPage::AudioOutputs, cx);
+            }))
+            .into_any_element(),
+        );
         if has_search {
             rows.push(
                 ui::navigation_row(
@@ -481,8 +512,8 @@ impl MusicDesk {
             rows.push(
                 ui::navigation_row(
                     "general-plugin-onboarding",
-                    "扩展插件",
-                    Some("软件不内置音乐搜索源，前往导入 LX / Lyrico 插件以解锁搜索与下载".into()),
+                    "扩展包",
+                    Some("软件不内置音乐搜索源，前往导入扩展包或订阅以解锁搜索、下载与流程".into()),
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.navigate_settings(SettingsPage::Plugins, cx);
@@ -496,6 +527,159 @@ impl MusicDesk {
             .flex_col()
             .gap(px(28.))
             .child(ui::group(None, rows))
+    }
+
+    fn audio_output_preferences(&self, cx: &mut Context<Self>) -> Div {
+        let active_device = self.audition.output_device();
+        let disconnected_saved = active_device
+            .filter(|saved| !self.audio_output_devices.iter().any(|item| item == *saved))
+            .map(str::to_owned);
+        let selected_mark = || {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(ui::tokens::accent())
+                        .child("当前使用"),
+                )
+                .child(ui::icon("check", 16., ui::tokens::accent()))
+        };
+        let mut device_rows: Vec<AnyElement> =
+            Vec::with_capacity(self.audio_output_devices.len() + 3);
+        device_rows.push(
+            ui::row(
+                "系统默认",
+                Some("跟随 Windows 默认音频输出设备".into()),
+                if active_device.is_none() {
+                    selected_mark().into_any_element()
+                } else {
+                    div().into_any_element()
+                },
+            )
+            .id("audio-device-default")
+            .cursor_pointer()
+            .when(active_device.is_none(), |d| d.bg(ui::tokens::accent_soft()))
+            .hover(|d| {
+                d.bg(if active_device.is_none() {
+                    ui::tokens::accent_soft()
+                } else {
+                    theme_rgba(0x00000008, 0xffffff08)
+                })
+            })
+            .on_click(cx.listener(|this, _, _, cx| {
+                if this.settings.audio_output_device.is_some() {
+                    this.settings.audio_output_device = None;
+                    this.persist_preferences(cx);
+                    this.settings_status = "已切换为系统默认输出设备（新播放或重播时生效）".into();
+                    cx.notify();
+                }
+            }))
+            .into_any_element(),
+        );
+        if let Some(missing) = disconnected_saved {
+            device_rows.push(
+                ui::row(
+                    missing,
+                    Some("已保存的指定设备当前未连接；新播放前请重新连接或改选下方设备".into()),
+                    selected_mark(),
+                )
+                .id("audio-device-missing")
+                .bg(ui::tokens::accent_soft())
+                .into_any_element(),
+            );
+        }
+        if self.audio_devices_loading && self.audio_output_devices.is_empty() {
+            device_rows.push(
+                ui::row("正在检测音频输出设备…", None, ui::loading_dots(4.)).into_any_element(),
+            );
+        } else if self.audio_output_devices.is_empty() {
+            device_rows.push(
+                ui::row(
+                    "未检测到其他独立音频输出设备",
+                    Some("点击右上角刷新按钮可重新枚举系统声卡".into()),
+                    div(),
+                )
+                .into_any_element(),
+            );
+        } else {
+            for (index, name) in self.audio_output_devices.iter().cloned().enumerate() {
+                let selected = active_device == Some(name.as_str());
+                let target = name.clone();
+                device_rows.push(
+                    ui::row(
+                        name,
+                        None,
+                        if selected {
+                            selected_mark().into_any_element()
+                        } else {
+                            div().into_any_element()
+                        },
+                    )
+                    .id(("audio-device-item", index))
+                    .cursor_pointer()
+                    .when(selected, |d| d.bg(ui::tokens::accent_soft()))
+                    .hover(move |d| {
+                        d.bg(if selected {
+                            ui::tokens::accent_soft()
+                        } else {
+                            theme_rgba(0x00000008, 0xffffff08)
+                        })
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.settings.audio_output_device.as_deref() != Some(target.as_str()) {
+                            this.settings.audio_output_device = Some(target.clone());
+                            this.persist_preferences(cx);
+                            this.settings_status =
+                                format!("已选择输出设备「{target}」（新播放或重播时生效）");
+                            cx.notify();
+                        }
+                    }))
+                    .into_any_element(),
+                );
+            }
+        }
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(20.))
+            .child(
+                div()
+                    .px(px(4.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(12.))
+                            .line_height(px(18.))
+                            .text_color(theme_color(0x85878c, 0x929599))
+                            .child("作用于试听栏、歌词预览与鼓点校准；切换后将在下一次开始播放或重播时生效"),
+                    )
+                    .child(
+                        ui::icon_button(
+                            "refresh-audio-devices",
+                            "refresh-cw",
+                            "刷新音频输出设备",
+                        )
+                        .when(self.audio_devices_loading, |d| {
+                            d.opacity(0.35).cursor_default()
+                        })
+                        .when(!self.audio_devices_loading, |d| {
+                            d.on_click(cx.listener(|this, _, _, cx| {
+                                this.refresh_audio_output_devices(cx);
+                            }))
+                        }),
+                    ),
+            )
+            .child(ui::group(Some("可用输出设备"), device_rows))
     }
 
     fn appearance_preferences(&self, cx: &mut Context<Self>) -> Div {
@@ -772,6 +956,72 @@ impl MusicDesk {
     }
 
     fn download_preferences(&self, cx: &mut Context<Self>) -> Div {
+        let defaults = settings::AppSettings::default();
+        let adv_customized =
+            usize::from(self.settings.download_concurrency != defaults.download_concurrency)
+                + usize::from(self.settings.download_connections != defaults.download_connections)
+                + usize::from(self.settings.match_concurrency != defaults.match_concurrency);
+        let adv_summary = format!(
+            "下载并发 {} · {} 连接 · 匹配并发 {}",
+            self.settings.download_concurrency,
+            self.settings.download_connections,
+            self.settings.match_concurrency
+        );
+        let adv_header = ui::advanced_toggle_row(
+            "pref-download-advanced-toggle",
+            "高级配置",
+            adv_summary,
+            adv_customized,
+            false,
+            self.pref_download_show_advanced,
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.pref_download_show_advanced = !this.pref_download_show_advanced;
+            cx.notify();
+        }));
+        let adv_rows = vec![
+            ui::row(
+                "同时下载歌曲数",
+                Some("同时进行下载与标签补全的任务上限".into()),
+                self.concurrency_control(
+                    "download-parallel",
+                    self.settings.download_concurrency,
+                    false,
+                    cx,
+                ),
+            )
+            .into_any_element(),
+            ui::row(
+                "每首歌曲连接数",
+                Some("大于 2 MB 且支持 Range 时分段并发（1–16）".into()),
+                self.numeric_setting_control(
+                    "download-connections",
+                    &[1, 4, 8, 16],
+                    &["1", "4", "8", "16"],
+                    self.settings.download_connections,
+                    &self.pref_download_connections_input,
+                    1,
+                    16,
+                    |this, val, _, cx| {
+                        this.settings.download_connections = val;
+                        this.persist_preferences(cx);
+                    },
+                    cx,
+                ),
+            )
+            .into_any_element(),
+            ui::row(
+                "同时匹配歌曲数",
+                Some("批量自动匹配的并发任务上限".into()),
+                self.concurrency_control(
+                    "match-parallel",
+                    self.settings.match_concurrency,
+                    true,
+                    cx,
+                ),
+            )
+            .into_any_element(),
+        ];
         div()
             .w_full()
             .flex()
@@ -790,47 +1040,6 @@ impl MusicDesk {
                     }))
                     .into_any_element(),
                     ui::row(
-                        "同时下载歌曲数",
-                        Some("同时进行下载与标签补全的任务上限".into()),
-                        self.concurrency_control(
-                            "download-parallel",
-                            self.settings.download_concurrency,
-                            false,
-                            cx,
-                        ),
-                    )
-                    .into_any_element(),
-                    ui::row(
-                        "每首歌曲连接数",
-                        Some("大于 2 MB 且支持 Range 时分段并发（1–16）".into()),
-                        self.numeric_setting_control(
-                            "download-connections",
-                            &[1, 4, 8, 16],
-                            &["1", "4", "8", "16"],
-                            self.settings.download_connections,
-                            &self.pref_download_connections_input,
-                            1,
-                            16,
-                            |this, val, _, cx| {
-                                this.settings.download_connections = val;
-                                this.persist_preferences(cx);
-                            },
-                            cx,
-                        ),
-                    )
-                    .into_any_element(),
-                    ui::row(
-                        "同时匹配歌曲数",
-                        Some("批量自动匹配的并发任务上限".into()),
-                        self.concurrency_control(
-                            "match-parallel",
-                            self.settings.match_concurrency,
-                            true,
-                            cx,
-                        ),
-                    )
-                    .into_any_element(),
-                    ui::row(
                         "自动匹配标签",
                         Some("下载完成后自动补全元数据与歌词".into()),
                         ui::switch("toggle-auto-tags", self.settings.auto_tag_downloads).on_click(
@@ -845,6 +1054,11 @@ impl MusicDesk {
                 ],
             ))
             .child(self.download_naming_preferences(cx))
+            .child(ui::advanced_section(
+                adv_header,
+                self.pref_download_show_advanced,
+                adv_rows,
+            ))
             .child(ui::group(
                 Some("标签与歌词"),
                 vec![

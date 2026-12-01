@@ -339,9 +339,11 @@ pub async fn candidate_metadata(
     };
     if crate::plugins::is_plugin(song) && song.provider_id == "lyrico" {
         metadata = crate::plugins::metadata(song)?;
+    } else if song.provider_id == "folium" {
+        metadata = crate::plugins::bridge::folium_metadata(song).await?;
     }
     let mut warnings = Vec::new();
-    if song.provider_id != "lyrico"
+    if !matches!(song.provider_id, "lyrico" | "folium")
         && fields.iter().any(|f| {
             !matches!(
                 f,
@@ -586,37 +588,83 @@ pub async fn fetch_cover(url: Option<&str>) -> Result<Option<std::sync::Arc<Vec<
     result
 }
 async fn fetch_cover_uncached(url: &str) -> Result<Option<std::sync::Arc<Vec<u8>>>> {
+    use anyhow::Context;
     use futures_util::StreamExt;
-    let url = reqwest::Url::parse(url)?;
-    if !matches!(url.scheme(), "http" | "https") {
-        bail!("封面地址协议不支持");
-    }
-    static COVER_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    let client = match COVER_CLIENT.get() {
-        Some(client) => client.clone(),
-        None => {
-            let client = reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(10))
-                .user_agent(concat!("MusicDesk/", env!("CARGO_PKG_VERSION")))
-                .build()?;
-            let _ = COVER_CLIENT.set(client.clone());
-            client
-        }
-    };
-    let response = client.get(url).send().await?.error_for_status()?;
     const LIMIT: usize = 10 * 1024 * 1024;
-    if response.content_length().is_some_and(|n| n > LIMIT as u64) {
-        bail!("封面超过 10 MiB");
-    }
-    let mut bytes = Vec::new();
-    let mut chunks = response.bytes_stream();
-    while let Some(chunk) = chunks.next().await {
-        let chunk = chunk?;
-        if bytes.len() + chunk.len() > LIMIT {
+    let bytes = if let Some(data_url) = url.strip_prefix("data:") {
+        let (metadata, data) = data_url.split_once(',').context("封面 data URL 无效")?;
+        if !metadata.starts_with("image/") {
+            bail!("封面 data URL 不是图片内容");
+        }
+        let decoded = if metadata.split(';').any(|part| part == "base64") {
+            use base64::Engine;
+            let compact = data.trim();
+            if compact.len() / 4 * 3 > LIMIT + 3 {
+                bail!("封面超过 10 MiB");
+            }
+            base64::engine::general_purpose::STANDARD
+                .decode(compact)
+                .or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(compact))
+                .context("封面 data URL base64 解码失败")?
+        } else {
+            let mut out = Vec::with_capacity(data.len().min(LIMIT));
+            let encoded = data.as_bytes();
+            let mut index = 0;
+            while index < encoded.len() {
+                if encoded[index] == b'%' {
+                    let hex = std::str::from_utf8(
+                        encoded
+                            .get(index + 1..index + 3)
+                            .context("封面 data URL 转义无效")?,
+                    )?;
+                    out.push(u8::from_str_radix(hex, 16)?);
+                    index += 3;
+                } else {
+                    out.push(encoded[index]);
+                    index += 1;
+                }
+                if out.len() > LIMIT {
+                    bail!("封面超过 10 MiB");
+                }
+            }
+            out
+        };
+        if decoded.is_empty() || decoded.len() > LIMIT {
+            bail!("封面为空或超过 10 MiB");
+        }
+        decoded
+    } else {
+        let url = reqwest::Url::parse(url)?;
+        if !matches!(url.scheme(), "http" | "https") {
+            bail!("封面地址协议不支持");
+        }
+        static COVER_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+        let client = match COVER_CLIENT.get() {
+            Some(client) => client.clone(),
+            None => {
+                let client = reqwest::Client::builder()
+                    .timeout(std::time::Duration::from_secs(10))
+                    .user_agent(concat!("MusicDesk/", env!("CARGO_PKG_VERSION")))
+                    .build()?;
+                let _ = COVER_CLIENT.set(client.clone());
+                client
+            }
+        };
+        let response = client.get(url).send().await?.error_for_status()?;
+        if response.content_length().is_some_and(|n| n > LIMIT as u64) {
             bail!("封面超过 10 MiB");
         }
-        bytes.extend_from_slice(&chunk);
-    }
+        let mut bytes = Vec::new();
+        let mut chunks = response.bytes_stream();
+        while let Some(chunk) = chunks.next().await {
+            let chunk = chunk?;
+            if bytes.len() + chunk.len() > LIMIT {
+                bail!("封面超过 10 MiB");
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        bytes
+    };
     let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
         let mut reader =
             image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format()?;
@@ -2298,5 +2346,25 @@ mod download_tag_tests {
         assert!(library::read_cover(&path).unwrap().is_some());
         worker.join().unwrap();
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn data_image_cover_url_decodes_valid_png_and_rejects_non_image() {
+        use base64::Engine;
+        let image = image::RgbaImage::from_pixel(4, 4, image::Rgba([10, 20, 30, 255]));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        let png = bytes.into_inner();
+        let url = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(&png)
+        );
+        let decoded = super::fetch_cover_uncached(&url).await.unwrap().unwrap();
+        assert_eq!(decoded.as_slice(), png.as_slice());
+        assert!(
+            super::fetch_cover_uncached("data:text/plain;base64,SGVsbG8=")
+                .await
+                .is_err()
+        );
     }
 }

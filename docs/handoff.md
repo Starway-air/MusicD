@@ -1,6 +1,112 @@
 # 当前交接状态
 
-最后核对日期为 2026-11-28。项目规则见 [AGENTS.md](../AGENTS.md)，工作台定义和宿主 API 文档见 [workbench-scripts.md](workbench-scripts.md)，界面约定见 [ui-workflows.md](ui-workflows.md)。
+最后核对日期为 2026-12-01。项目规则见 [AGENTS.md](../AGENTS.md)，工作台定义和宿主 API 文档见 [workbench-scripts.md](workbench-scripts.md)，界面约定见 [ui-workflows.md](ui-workflows.md)。
+
+## 音频输出二级设置页与批量导出 UI 修复 · 2026-12-01
+
+- **音频输出设备二级设置页**：`apps/musicdesk/src/preferences.rs` 新增 `SettingsPage::AudioOutputs`（父页为 `General`，进入即刷新系统音频输出设备列表）；「设置 → 通用」精简为 `ui::navigation_row` 入口显示当前选中设备并跳转；同步更新 `apps/musicdesk/src/lyric_advanced.rs`、`apps/musicdesk/src/main.rs` 的引导路径文案与 [ui-workflows.md](ui-workflows.md)。
+- **批量导出扩展包与复选控件修复**：
+  - `apps/musicdesk/src/ui.rs` 修复 `ui::check_toggle` 在 `title.is_empty()` 时的多余间距与空文本占位，渲染为居中 `28×28` 勾选按钮。
+  - `apps/musicdesk/src/packages/ui.rs` 优化 `render_bulk_export_dialog`：跳过 0 项空分组标题、支持整行点击切换并去除嵌套复选框冗余包装、统一头部控制栏/分组对齐、空状态居中并调整空态弹窗高度上限。
+- **UI 验证用例与脚本兼容修复**：`apps/musicdesk/src/smoke.rs` 与 `scripts/verify-ui-layout.ps1` 新增 `settings-audio-outputs` 布局回归用例，并修复验证脚本在 Windows PowerShell 5.1 下长批次文件名 SHA-256 与 UTF-8 JSON 读取兼容问题。
+- **全量离线与 UI 验证证据**：
+  - `scripts/verify-ui-layout.ps1`（覆盖 `package-bulk-export`、`package-bulk-export-empty`、`package-import`、`package-import-preview`、`settings-general`、`settings-audio-outputs` 于 `820x560` 侧栏 `320` 与 `1280x800` 侧栏 `240`）：12 组全部通过。
+  - `cargo fmt --all -- --check`：通过
+  - `cargo clippy -p musicdesk --all-targets --locked --offline -j 2 -- -D warnings`：通过（**0 警告**）
+  - `cargo test -p musicdesk --locked --offline -j 2`：**379 通过、0 失败、5 忽略**
+  - `cargo build -p musicdesk --locked --offline -j 2`（`CARGO_INCREMENTAL=0`）与 `cargo build -p musicdesk --release --locked --offline -j 2`：通过（**0 编译警告**，仅锁定依赖 `proc-macro-error2 v2.0.1` 未来兼容提示；`Cargo.lock` SHA-256 `66C9DC5124E04CB11221AD1E5381B81F4EC06A502AD93EDD05C9D69104E699E` 未改动）
+  - 最新便携版产物：`dist/musicdesk-1.0.0-20.exe`，`54,870,528` 字节，SHA-256 为 `78E8466E3F27430B121EAE118F1CCE31E273BDEF78C3A6FC7A355DF73B533922`（未关闭任何运行中进程）。
+
+## Folium 全链路闭环、音频输出设备选择与歌单流程包升级 · 2026-12-01
+
+- **Folium 2 全链路闭环与 `data:` 协议支持**（`apps/musicdesk/src/plugins/{install.rs,engine.rs,host.js,mod.rs,bridge.rs}`、`download.rs`、`matching.rs`）：
+  - `unpack_folium` 将 `search@1` 同步映射为 `search`、`searchSongs` 与 `searchCovers`（去重保序），使 Folium 音源完整参与下载搜索、标签候选、封面候选及来源优先级管理；`folium_metadata` 接入 `songs@1` `getSong` 补全专辑歌手、流派、年份/`release_date`、曲号、碟号、ISRC、作曲与作词；`folium_lyrics` 接入 `selected_lyrics` 与 `best_lyrics_ranked` 跨源搜索评分及双语 TTML 合成；修复 `search_downloads_for_platform` 对 `folium` / 插件 ID 筛选误报错，并在 `resolve_folium` 回填探测文件大小与 `PluginHealth` 连续失效计数。
+  - `folium_client_script` 按 UTF-8 字符边界跳过注释与字符串字面量再拦截代码级 `import`，兼容 `export default [async] function`、`export [async] function activate` 及 `export default <expr/arrow>`，并在 `host.js` 等待异步 `activate(folium)` 完成后再派发请求。
+  - 下载器 `DownloadManager::stage_transfer` 新增 `data:audio/*` 解码与原子落盘（兼容无 padding base64 与百分号编码，上限 192 MiB，支持进度与取消）；封面加载 `fetch_cover_uncached` 新增 `data:image/*` 解码（上限 10 MiB）。
+- **可配置音频输出设备与异步非阻塞鼓点校准**（`apps/musicdesk/src/{settings,lyrics,audition,calibration,overlays,main,preferences,lyric_advanced}.rs`）：
+  - `AppSettings` 新增 `audio_output_device: Option<String>`（默认 `None` 为系统默认），「设置 → 通用 → 音频播放」新增声卡枚举胶囊选择与刷新按钮（`spawn_blocking` 后台枚举，已断连设备明确提示）。
+  - 鼓点校准全面移除主线程同步 `Playback::samples` 与 `OutputStream` 析构，统一经 `AuditionPlayer::open_samples` 在独立 `musicdesk-audio` 线程按所选输出设备异步开流与释放（15 秒超时保护，`Escape`/切歌/退出即时取消并通知后台释放）。
+- **歌单批量流程包升级（`v1.2.0`）与 CI 门禁补齐**（`workflows/playlist-batch-pipeline/*`、`packages/format.rs`、`.github/workflows/windows.yml`）：
+  - 将 3 个动作源码（`.mdaction.js`）、`.mdactions.json`、`.mdflow.json` 同步升级至 `1.2.0`，补齐 `@target`/`@category`、一般/高级参数分级、步骤单曲连接数 `1–16` 与插件/子源文本筛选，新增原生扩展包 `playlist-batch-pipeline.mdpkg.json` 及端到端一致性回归测试；在 Windows CI 工作流补入 `cargo clippy --workspace --all-targets --locked -- -D warnings`。
+- **全量离线验证与交付物**（`CARGO_INCREMENTAL=0` + `GPUI_FXC_PATH='D:\Windows Kits\10\bin\10.0.26100.0\x64\fxc.exe'`）：
+  - `cargo fmt --all -- --check`：通过
+  - `cargo clippy -p musicdesk --all-targets --locked --offline -j 2 -- -D warnings`：通过（**0 警告**）
+  - `cargo test -p musicdesk --locked --offline -j 2`：**379 通过、0 失败、5 忽略**（新增 8 项回归测试覆盖 `data:audio/*` 下载、`data:image/*` 封面、Folium 语法/全链路、音频输出设备设置、异步校准状态机与流程包一致性）
+  - `cargo build -p musicdesk --locked --offline -j 2` 与 `cargo build -p musicdesk --release --locked --offline -j 2`：通过（**0 编译警告**，仅锁定依赖 `proc-macro-error2 v2.0.1` 未来兼容提示；`Cargo.lock` 无改动）
+  - 最新便携版产物：`dist/musicdesk-1.0.0-19.exe`，`55,241,216` 字节，SHA-256 为 `23EF22D5465FE0C1070428CB8F0BD3E515755485FFB14CCACCD4310E75F86016`（未关闭任何运行中进程）。
+- **尚未验证 / 后续复核**：本轮未在真实交互桌面会话中进行切换声卡后的实际硬件出声、鼓点跟拍实测与外部社区 Folium ZIP 在线拉取，请直接打开 `dist/musicdesk-1.0.0-19.exe` 在「设置 → 通用 → 音频播放」选择可用声卡后体验复核；GitHub Actions 远端 CI 需在后续授权推送后触发验证。
+
+## 播放界面卡死修复 · 2026-12-01
+
+- 独立 Windows 探针在默认 Realtek 扬声器的 `IAudioClient::Initialize` 复现卡住。原试听在 GPUI 线程同步打开文件、解码器、系统设备，释放旧流时还会等待 Windows 音频线程。`audition.rs`、`lyrics.rs`、`main.rs` 和 `lyric_workspace.rs` 改为后台串行管理流，设备加载 15 秒超时，停止或切歌后丢弃旧结果。
+- `smoke.rs` 的隔离播放探针从缺失文件报错推进到下一次加载，当前默认输出触发超时并成功写出报告。原生共享模式探针验证 Steam Streaming Speakers、Elgato System 和 Voicemeeter Input 能初始化。Rodio 单独指定 Elgato System 的测试仍在开流阶段超时。证据位于 `target/audition-regression-20261201/`。设备恢复后的实际出声、续播、切歌和歌词定位仍需复验。
+- 格式检查、离线严格 Clippy、Debug 与 Release 构建通过。离线测试 366 项通过、0 失败、5 忽略。`Cargo.lock` 无改动。Cargo 报告已锁定依赖 `proc-macro-error2 v2.0.1` 的未来兼容性提示。
+- 修复版 `dist/musicdesk-1.0.0-17.exe`，54,710,272 字节，SHA-256 为 `2030A8753269DCCCCE0313D0BAAE2D6B1C329EA4398C89DC9F02DFC47A8D3DDE`。源码与交接记录保留在未提交的工作区。
+
+## Folium 音源类接入 · 2026-12-01
+
+- 扩展包导入识别 Folium 2 `mod.json` 与 `client.mjs`，多音源按 `sources[]` 独立稳定 ID 安装，并进入统一导入冲突审查。隔离 QuickJS 将 `search@1`、`songs@1`、`playback.audio@1` 与 `lyrics@1` 接入 MusicDesk 搜索、音质解析、播放/下载与歌词管线；Folium `data:audio/*` 地址可写入试听缓存。
+- Folium 仅接入音源类，不加载普通 UI 模组。client ESM `import`、Folium `main`/RPC、登录/曲库等其他能力不支持；清单要求未支持能力时明确拒绝导入，不能称为完整 Folium 运行时兼容。
+- `cargo fmt --all -- --check`、严格离线 Clippy、离线测试 **371 通过、0 失败、5 忽略**及离线 Release 构建通过；`Cargo.lock` SHA-256 为 `66C9DC5124E04CB11221AD1E5381B81F4EC06A502AD93EDD05C9D69104E699E`，无变动。Cargo 仅报告已锁定依赖 `proc-macro-error2 v2.0.1` 的未来兼容性提示。
+- 新 Release `dist/musicdesk-1.0.0-18.exe`：54,572,032 字节，SHA-256 `862FFF7CAF0A7EB31A7B3D19080C2B0C685F642548977F41E43A558CD849C989`。没有关闭正在运行的程序。当前音频设备流恢复后的实际发声和 Folium 社区包实机导入仍待桌面复核。
+
+## 1.0.0 批量备份与纵向列表 · 2026-11-30
+
+- 顶栏、扩展包设置和工作台首页统一打开「批量导出为 ZIP」。备份保留原包 ID、名称、订阅和更新策略，以及动作当前版本与历史修订。统一导入按原包与独立资产分组，在后台事务中先写动作再校验流程。备份不访问系统凭据库，跳过疑似硬编码凭据的音源并显示明细。
+- 修复 `gpui-component` 纵向滚动视口的宽度约束，动作选择器使用固定右侧列，插入前后图标分别朝上和朝下。布局探针覆盖长短混排、固定头尾、操作列和收起侧栏的顶栏按钮间距。
+- `scripts/verify-ui-layout.ps1` 在 `820×560` 与 `1280×800` 下各通过 13 项检查，侧栏宽度均为 320px。三个长列表弹窗分别校验 48 行的左右边界，动作选择器额外校验插入与状态列。两种尺寸的 Windows 滚轮消息均使首行动作向上移动 126px，底栏保持固定。完整坐标与交互报告在 `target/backup-layout-final-820x560/` 和 `target/backup-layout-final-1280x800/`。
+- `cargo fmt --all -- --check`、离线严格 Clippy、Debug 与 Release 构建通过。离线测试 365 项通过、0 项失败、5 项忽略，包含旧格式兼容和两项备份回导回归。`Cargo.lock` 的 SHA-256 核对一致。Cargo 仍报告锁定依赖 `proc-macro-error2 v2.0.1` 的未来兼容提示。
+- 便携版 `dist/musicdesk-1.0.0-16.exe` 为 54,542,336 字节，SHA-256 为 `6372AF64E5F5B3E63B594E65CF200D0FE90722523BF66F4D02E12E32BA12C89A`。
+- 改动文件包括 `vendor/gpui-component/src/scroll/scrollable.rs`，`apps/musicdesk/assets/icons/{list-start,list-end}.svg`，`apps/musicdesk/src/packages/{backup,format,manager,mod,ui}.rs`，`apps/musicdesk/src/{layout,overlays,library_workspace,workspace,smoke}.rs`，`apps/musicdesk/src/workbench/{action_catalog,flow_editor,home}.rs`，`scripts/verify-ui-layout.ps1`，`AGENTS.md`，`README.md` 与 `docs/{architecture,handoff,ui-workflows}.md`。
+
+## 文本框滚轮与工作台自适应排版 · 2026-11-29
+
+- 锁定版 `gpui-component` 的路径覆盖在文本框原生滚轮回调内判断方向与边界。隔离窗口的真实滚轮输入验证了单行和未溢出 AutoGrow 的透传，也验证了固定高度多行和溢出 AutoGrow 在顶、底边界继续滚动外层。坐标证据位于 `target/adaptive-wheel-evidence/layout-bounds.json`。
+- `auto_layout.rs` 和 `flow_editor.rs` 接入依赖拓扑、视口折行、手动坐标避让及高级端口折叠。`action_source.rs`、`run_view.rs`、`flow_editor.rs` 和 `action_catalog.rs` 复用按跨度分配宽度的表单网格。`script_layout.rs` 按静态使用顺序整理参数，只在安全位置重排源码空白。动态计算的属性名不参与排序。
+- `cargo fmt --all -- --check`、`cargo clippy -p musicdesk --all-targets --locked --offline -j 2 -- -D warnings`、`cargo test -p musicdesk --locked --offline -j 2`（363 通过、0 失败、5 忽略）与调试构建已通过。Cargo 单独报告原锁定依赖 `proc-macro-error2 v2.0.1` 的未来兼容性提示。
+- `scripts/verify-ui-layout.ps1` 的 8 组检查全部通过。覆盖 `820×560` 和 `1280×800` 窗口及 320px 侧栏，检查流程图与检查器、动作设计器、运行向导和统一导入。完整坐标报告位于 `target/adaptive-ui-820/` 与 `target/adaptive-ui-1280/`。桌面截图未显示控件，本轮使用应用返回的坐标与实际滚轮输入做验证。
+- 最终离线 Release 构建通过，`Cargo.lock` 无差异。便携版产物为 `dist/musicdesk-1.0.0-adaptive-layout.exe`，大小为 `54,201,856` 字节，SHA-256 为 `055471A78828B12DF4AB7E8A1450FE665229E947A0BE3F0260E27E4881823329`。
+
+## 扩展包交互修复 · 2026-11-29
+
+- 插件详情删除单个来源前检查所有工作台流程的显式引用。确认后清理来源、包内归属与系统凭据。单插件包订阅策略同步写入目录和注册表。更换地址时，旧地址的在途包更新失效。
+- 导入、卸载和单项删除警告共用可滚动弹窗及关闭清理逻辑。顶栏导入入口紧邻窗控，待处理订阅可从导入弹窗直达扩展包管理。
+- 全量验证通过（`CARGO_INCREMENTAL=0`）：`cargo fmt --all -- --check`、`cargo clippy -p musicdesk --all-targets --locked -j 2 -- -D warnings`（0 警告）、`cargo test -p musicdesk --locked -j 2`（**355 通过、0 失败、5 忽略**）、`cargo build -p musicdesk --release --locked -j 2`（0 编译警告）。Cargo 仍报告锁定依赖 `proc-macro-error2 v2.0.1` 的未来兼容性提示。`Cargo.lock` 无变动。
+- `scripts/verify-ui-layout.ps1` 覆盖 12 组布局场景（含 `820×560` 与 `1100×700` 窗口尺寸、长列表、固定头尾、顶栏间距和 `Escape` 清理），结果位于 `target/ui-package-layout-20261129/` 与 `target/ui-package-layout-wide-20261129/`。隔离窗口实测导入预览滚轮、遮罩关闭和顶栏重新打开。凭据清理通过现有系统凭据接口执行，本轮未删除真实用户凭据。
+- 便携版 Release 产物：`dist/musicdesk-1.0.0-15.exe`，`54,074,368` 字节，SHA-256 为 `0D1686A48369F5E2E37558994DB9AD1743ADF1F43608D6BB756FA1DDB283691E`。
+
+## 统一扩展包导入与管理 + 一般/高级配置分级 · 2026-11-29
+
+- **统一扩展包格式与管理引擎**（`apps/musicdesk/src/packages/{mod,format,manager,ui}.rs`、`overlays.rs`、`layout.rs`、`preferences.rs`、`main.rs`）：
+  - 引入原生 `.mdpkg`（`.mdpkg.json` / `.mdpkg.zip`）统一格式，同时完整兼容混合 `.zip`（递归限深 ≤ 2 + 防路径穿越与防压缩炸弹）及既有第三方/旧格式（LX `.js`、Lyrico `.zip`/`catalog.json`、`.mdaction.js`、`.mdactions.json`、`.mdflow.json`）；支持从扩展包详情一键导出脱敏 `.mdpkg.zip`（自动剥离敏感凭据字段）。
+  - 在窗口顶栏（最小化/最大化/关闭按钮左侧）新增统一导入按钮（`package-plus`，存在订阅冲突或上游移除提醒时显示强调色徽标），并保留设置「扩展包」（原「插件」改名）、动作库与工作台首页旧入口，统一唤起居中两阶段导入弹窗（`Overlay::UnifiedImport`：支持文件选择、剪贴板粘贴、订阅 URL 与分组审阅、逐项勾选、版本/跨包接管确认与高级导入选项）。
+  - 归属与本地修改哈希维护在独立 `packages.json`（兼容旧 `catalog.json` 自动迁移），订阅自动调度与手动同步统一走 `packages::update_due_packages` / `update_package`：本地已修改资产默认跳过覆盖并标为冲突由用户决定（强制覆盖或脱离管理），上游移除资产标为「上游已移除」供清理或保留；卸载扩展包或删除自定义动作前检测外部流程引用（`Overlay::PackageUninstall`），提供「保留被外部引用的资产」与「全部强制删除」两种模式。动作库卡片与流程列表展示可点击的「来自：扩展包名」归属徽标。
+- **全应用「一般 / 高级配置」分级**（`apps/musicdesk/src/ui.rs`、`preferences.rs`、`plugins/ui.rs`、`workbench.rs`、`workbench/{action_source,assistant,draft,input_validation,storage,run_view,flow_editor,action_catalog}.rs`）：
+  - 为 `ActionInput` 新增可选 `advanced: bool` 字段（向后兼容旧文件省略序列化，`is_advanced_input` 强制必填无默认项留在一般配置），为全部内置动作与 3 套内置流程模板标注合理的一般/高级分级与安全默认值；新增可复用 `ui::advanced_toggle_row` 与 `ui::advanced_section`（默认收起并展示已自定义计数与异常徽标，遇校验错误自动展开）。
+  - 覆盖工作台运行向导、流程步骤检查器（含 `review_output`、步骤并行度与高级参数及「恢复高级默认」）、流程运行期输入编辑器、动作设计器（参数「高级项」开关与折叠「输入校验规则（高级）」）、下载设置（并发/连接数/匹配并发）、插件参数（`advanced: true` 字段与高级 JSON）、统一导入选项与扩展包订阅详情。
+- **验证与交付物**（`CARGO_INCREMENTAL=0` + `GPUI_FXC_PATH='D:\Windows Kits\10\bin\10.0.26100.0\x64\fxc.exe'`）：
+  - `cargo fmt --all -- --check`：通过
+  - `cargo clippy -p musicdesk --all-targets --locked -j 2 -- -D warnings`：通过（0 警告）
+  - `cargo test -p musicdesk --locked -j 2`：**353 通过、0 失败、5 忽略**（含 13 项 `packages::*` 格式/事务/订阅/卸载测试与 9 项一般/高级配置回归测试）
+  - `cargo build -p musicdesk --locked -j 2` 与 `cargo build -p musicdesk --release --locked -j 2`：通过（0 编译警告；`Cargo.lock` 无变动）
+  - 便携版 Release 产物：`dist/musicdesk-1.0.0-14.exe`，`53,933,568` 字节，SHA-256 为 `15FA72F6EFB1A5734BE1536712A53E87E96CCA214B44061F7981CC770E174E18`。
+- **尚未验证**：本轮未在真实交互桌面会话中进行实机鼠标点检（顶栏导入按钮、两阶段弹窗拖拽/窄窗布局、卸载依赖弹窗与高级折叠交互），请直接启动 `dist/musicdesk-1.0.0-14.exe` 体验确认。
+
+## 歌单选曲、动作输出确认与导入更新 · 2026-11-29
+
+- 运行向导将逐曲勾选移入「筛选歌曲」二级页。流程级脚本可开启 `review_output`，在实际执行后编辑 JSON 或勾选下载曲目，再将确认值交给下游。
+- 试听栏将同时间的普通歌词合为正文、翻译和罗马音，保留 TTML 的声部结构。
+- 流程、动作与音源以稳定 ID 做版本更新，同版本或较低版本存在差异时提供「强制覆盖」。旧流程按 `1.0.0` 读取。
+- 隔离数据下实测 820×560（侧栏 320px）和最大化窗口，覆盖预览选曲、编辑输出、下游读取确认值、取消后续下载和试听栏三行歌词。
+- 格式检查、Clippy、Debug 和 Release 构建通过。335 项测试通过，5 项忽略。便携版 `dist/musicdesk-1.0.0-13.exe` 为 52,129,792 字节，SHA-256 为 `94A5AC4C2B15509AA734BE183D376EA68C536C05CA33C007F06839AD50E0D2B0`。
+
+## 工作台歌单流程与错误复制 · 2026-11-28
+
+- 歌单下载在预览里默认全选，曲目变化后重新确认。下载和逐曲处理可重叠，单曲按编排顺序执行，依赖新标签的目标路径在运行时重新计算。内置文件操作同步处理同名 `.lrc` 和 `.ttml`。
+- 原生下载和脚本支持步骤级模板与 1–16 连接、插件及子音源筛选。歌单解析支持分享文案和短链，保留曲目 ID、时长、顺序与歌单名。独立动作源码保留目标与类别，宿主试跑支持尚未建立的目标子目录。
+- 运行错误卡片可直接复制步骤、文件路径和完整原因。在 820×560、320px 展开侧栏和最大化窗口实际检查了失败卡片，实点复制并读回剪贴板。
+- 格式检查、Clippy 与离线测试通过，331 项通过、5 项忽略。使用反馈中的 QQ 短链确认了真实重定向和歌单接口响应。线上插件的整条下载、匹配和归档流程仍需用已启用的实际音源验收。
+- Debug 与 Release 构建通过。便携版为 `dist/musicdesk-1.0.0-12.exe`，52,344,832 字节，SHA-256 为 `2CB355D7CFD9B5FC100C4BE63F5B2E66A4364F6A9B325809DDFEC19CF9B52149`。
 
 ## 1.0.0 来源管理改为右键置顶与批量启停菜单（阶段 14）· 2026-11-28
 
@@ -398,5 +504,5 @@
 
 ## 限制与后续
 
-- 请直接打开最新生成的 **`dist/musicdesk-1.0.0-11.exe`** 体验当前 1.0.0（阶段 14）全部能力；如需使用原 ChKSz 搜索源，请在「设置 → 插件」中手动导入仓库根目录的 **`plugins/chksz-music-source.js`** 并在详情页表单直接填写 API Key 保存。
+- 如需使用原 ChKSz 搜索源，请在「设置 → 扩展包」手动导入 **`plugins/chksz-music-source.js`**，在插件详情填写并保存个人 API Key。
 - 离线验收限制：本轮未在有桌面会话条件下实机目视巡检来源管理右键菜单、全部页面纯图标 Tooltip、窄窗 `820×560` 与真实在线 API/大模型多轮调用；工作台仍不包含文件系统目录监视与 OS 级定时触发器。

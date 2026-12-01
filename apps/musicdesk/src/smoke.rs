@@ -1,5 +1,100 @@
 //! Offline, debug-only UI fixture. Uses an isolated settings directory and no API key.
 use crate::*;
+use gpui::{Render, ScrollHandle, div};
+use gpui_component::input::TextInput;
+
+struct InputScrollProbe {
+    fields: [Entity<InputState>; 4],
+    scrollers: [ScrollHandle; 4],
+}
+
+impl Render for InputScrollProbe {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let names = [
+            "Single line",
+            "AutoGrow fits",
+            "Fixed overflow",
+            "AutoGrow overflow",
+        ];
+        div()
+            .size_full()
+            .bg(rgb(0xf4f4f4))
+            .text_color(rgb(0x111111))
+            .p_4()
+            .flex()
+            .gap_4()
+            .children(
+                self.fields
+                    .iter()
+                    .zip(&self.scrollers)
+                    .zip(names)
+                    .enumerate()
+                    .map(|(index, ((field, scroller), name))| {
+                        let input = TextInput::new(field).w_full();
+                        div()
+                            .id(("wheel-probe", index))
+                            .relative()
+                            .w(px(160.))
+                            .h(px(152.))
+                            .flex_none()
+                            .track_scroll(scroller)
+                            .overflow_y_scroll()
+                            .child(div().h(px(26.)).child(name))
+                            .child(
+                                div()
+                                    .relative()
+                                    .w_full()
+                                    .children(ui::layout_probe(format!("wheel-input-{index}")))
+                                    .child(if index == 2 { input.h(px(88.)) } else { input }),
+                            )
+                            .child(div().h(px(240.)).bg(rgb(0xdce5f5)).child("Outer content"))
+                    }),
+            )
+    }
+}
+
+pub(crate) fn input_scroll_probe(cx: &mut App) {
+    let scrollers: [ScrollHandle; 4] = std::array::from_fn(|_| ScrollHandle::new());
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(820.), px(320.)),
+                cx,
+            ))),
+            titlebar: Some(gpui::TitlebarOptions {
+                title: Some("MusicDesk Input Scroll Probe".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        |window, cx| {
+            let short = cx.new(|cx| InputState::new(window, cx).default_value("Search"));
+            let fitted = ui::wrapped_input(window, cx, 1, 2, "Short text");
+            let fixture = (0..40)
+                .map(|index| format!("Line {index}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let fixed = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .multi_line()
+                    .default_value(fixture.clone())
+            });
+            let growing = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .auto_grow(1, 4)
+                    .default_value(fixture)
+            });
+            let view = cx.new(|_| InputScrollProbe {
+                fields: [short, fitted, fixed, growing],
+                scrollers,
+            });
+            cx.new(|cx| gpui_component::Root::new(view.into(), window, cx))
+        },
+    )
+    .expect("open input scroll probe");
+}
+
 impl MusicDesk {
     pub(crate) fn seed_ui_fixture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(directory) =
@@ -12,12 +107,35 @@ impl MusicDesk {
         {
             self.settings.sidebar_width = width;
         }
+        if std::env::var("MUSICDESK_TEST_PAGE").is_ok_and(|page| {
+            page.starts_with("workbench")
+                || matches!(
+                    page.as_str(),
+                    "library-folders-dialog"
+                        | "library-folders-collapsed"
+                        | "match-report"
+                        | "queue"
+                        | "unconfirmed"
+                )
+        }) {
+            self.settings.animations_enabled = false;
+            ui::set_animations_enabled(false);
+        }
+        if let Ok(page) = std::env::var("MUSICDESK_TEST_PAGE")
+            && self.seed_package_dialog_fixture(&page, window, cx)
+        {
+            return;
+        }
+        if std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("audition-playback") {
+            self.probe_audition_playback(directory, cx);
+            return;
+        }
         let directory = directory.join("tracks");
         let _ = std::fs::create_dir_all(&directory);
         self.settings.library_directory = Some(directory.clone());
         let mut tracks = Vec::new();
         for index in 0..160 {
-            let song = Song {
+            let mut song = Song {
                 provider_id: "chksz",
                 platform: ["netease", "qq", "kugou"][index % 3],
                 source_name: ["网易云音乐", "QQ 音乐", "酷狗音乐"][index % 3],
@@ -35,6 +153,20 @@ impl MusicDesk {
                 duration_seconds: Some(213),
                 cover_url: None,
             };
+            if index == 0 && std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("unconfirmed") {
+                let mut source = plugins::install::make_pub(
+                    plugins::Kind::Lx,
+                    serde_json::json!({"id":"lx.layout-detail", "name":"布局夹具", "capabilities":["musicUrl"]}),
+                    String::new(),
+                    None,
+                ).unwrap();
+                source.sources = serde_json::json!({"wy":{"actions":["musicUrl"],"qualities":["128k","320k","flac"]}});
+                song.id =
+                    serde_json::json!({"plugin": source.id, "sourceCode": "wy", "songId": "0"})
+                        .to_string();
+                song.provider_id = "lx";
+                plugins::seed_test_plugin(source);
+            }
             let audio_folder =
                 if std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("library-grouped") {
                     directory.join(format!("专辑组-{:02}", index / 8))
@@ -120,6 +252,7 @@ impl MusicDesk {
                 | "workbench-flow-review"
                 | "workbench-controls"
                 | "workbench-run"
+                | "workbench-run-error"
                 | "workbench-run-e2e"
                 | "workbench-script-e2e"
                 | "workbench-scroll",
@@ -153,7 +286,10 @@ impl MusicDesk {
                 self.workbench_state.assets = self.library_paths.iter().take(24).cloned().collect();
                 if matches!(
                     std::env::var("MUSICDESK_TEST_PAGE").as_deref(),
-                    Ok("workbench-run" | "workbench-run-e2e" | "workbench-script-e2e")
+                    Ok("workbench-run"
+                        | "workbench-run-error"
+                        | "workbench-run-e2e"
+                        | "workbench-script-e2e")
                 ) {
                     self.workbench_selected_assets
                         .extend(self.workbench_state.assets.iter().cloned());
@@ -185,6 +321,14 @@ impl MusicDesk {
                 self.workbench_selected = Some(flow.id.clone());
                 self.workbench_selected_step = Some(flow.steps[0].id.clone());
                 self.workbench_state.workflows = vec![flow];
+                if std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("workbench-run-error") {
+                    self.workbench_state.workflows[0].steps[0].parameters =
+                        [("pattern".into(), "{missing_token}.{ext}".into())]
+                            .into_iter()
+                            .collect();
+                    let flow_id = self.workbench_state.workflows[0].id.clone();
+                    self.workbench_prepare_run(&flow_id, window, cx);
+                }
                 if std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("workbench-script-e2e") {
                     self.workbench_state.custom_actions.push(workbench::CustomAction {
                         id: "smoke.script".into(),
@@ -200,6 +344,7 @@ impl MusicDesk {
                             label: "后缀".into(),
                             kind: workbench::InputKind::Text,
                             required: false,
+                            advanced: false,
                             default_value: Some("-script".into()),
                             placeholder: None,
                             validation: None,
@@ -232,6 +377,7 @@ impl MusicDesk {
                             label: "文件名后缀".into(),
                             kind: workbench::InputKind::Text,
                             required: true,
+                            advanced: false,
                             default_value: Some("-live".into()),
                             placeholder: None,
                             validation: None,
@@ -253,6 +399,7 @@ impl MusicDesk {
                             label: "文件名后缀".into(),
                             kind: workbench::InputKind::Text,
                             required: true,
+                            advanced: false,
                             default_value: Some("-live".into()),
                             placeholder: Some("例如 -live".into()),
                             validation: None,
@@ -265,7 +412,8 @@ impl MusicDesk {
                             label: "标记".into(),
                             kind: workbench::InputKind::MultiChoice,
                             required: false,
-                            default_value: None,
+                            advanced: true,
+                            default_value: Some(String::new()),
                             placeholder: None,
                             validation: None,
                             choices: vec!["人声".into(), "伴奏".into(), "现场".into()],
@@ -283,6 +431,7 @@ impl MusicDesk {
                         label: "文件名后缀".into(),
                         kind: workbench::InputKind::Text,
                         required: true,
+                        advanced: false,
                         default_value: Some("-live".into()),
                         placeholder: Some("例如 -live".into()),
                         validation: None,
@@ -326,6 +475,7 @@ impl MusicDesk {
                                 label: "后缀".into(),
                                 kind: workbench::InputKind::Text,
                                 required: true,
+                                advanced: false,
                                 default_value: Some("live".into()),
                                 placeholder: Some("例如：附加到文件名末尾".into()),
                                 validation: None,
@@ -336,6 +486,7 @@ impl MusicDesk {
                                 label: "整理方式".into(),
                                 kind: workbench::InputKind::Choice,
                                 required: true,
+                                advanced: false,
                                 default_value: Some("copy".into()),
                                 placeholder: None,
                                 validation: None,
@@ -509,6 +660,12 @@ impl MusicDesk {
                 let path = self.library_paths[0].clone();
                 self.set_local_audition_queue(&path);
                 self.audition.begin_loading(self.local_audition_track(path));
+                let _ = self
+                    .audition
+                    .finish_loading(Ok(crate::audition::AuditionPlayback {
+                        sink: rodio::Sink::new().0.into(),
+                        duration_ms: 213_000,
+                    }));
                 let text = "风穿过城市，我沿着夜色前行，听见海岸的钟声和天亮前的潮水";
                 let words = text
                     .chars()
@@ -756,7 +913,8 @@ impl MusicDesk {
                 | "settings-tag-sources"
                 | "settings-cover-sources"
                 | "settings-download-sources"
-                | "settings-general",
+                | "settings-general"
+                | "settings-audio-outputs",
             ) => {
                 self.page = Page::Settings;
                 self.settings_page = match std::env::var("MUSICDESK_TEST_PAGE").as_deref() {
@@ -766,8 +924,16 @@ impl MusicDesk {
                     Ok("settings-cover-sources") => preferences::SettingsPage::CoverSources,
                     Ok("settings-download-sources") => preferences::SettingsPage::DownloadSources,
                     Ok("settings-general") => preferences::SettingsPage::General,
+                    Ok("settings-audio-outputs") => preferences::SettingsPage::AudioOutputs,
                     _ => preferences::SettingsPage::Tags,
                 };
+                if std::env::var("MUSICDESK_TEST_PAGE").as_deref() == Ok("settings-audio-outputs") {
+                    self.audio_devices_loading = false;
+                    self.audio_output_devices = vec![
+                        "扬声器 (Realtek(R) Audio)".into(),
+                        "耳机 (Steam Streaming Speakers)".into(),
+                    ];
+                }
             }
             Ok(
                 "tags" | "tags-save" | "draft" | "lyrics" | "lyrics-words" | "lyrics-timing"
@@ -1062,7 +1228,8 @@ impl MusicDesk {
                 }
             }
             Ok("unconfirmed") => {
-                for q in self.results[0].qualities() {
+                self.page = Page::Search;
+                for q in plugins::bridge::supported_qualities(&self.results[0]) {
                     self.previews.insert(
                         format!("{}:{}", self.results[0].key(), q.id),
                         workspace::QualityPreview::Error(
@@ -1103,6 +1270,312 @@ impl MusicDesk {
             .detach();
         }
         self.status = "离线界面验证 · 160 首测试歌曲 · 不调用音乐 API".into();
+    }
+}
+
+impl MusicDesk {
+    fn probe_audition_playback(&mut self, directory: std::path::PathBuf, cx: &mut Context<Self>) {
+        use crate::audition::AuditionStatus;
+        use std::time::{Duration, Instant};
+
+        self.page = Page::Library;
+        let broken = directory.join("missing.wav");
+        let first = directory.join("first.wav");
+        let second = directory.join("second.wav");
+        self.audition_local_track(broken, cx);
+        cx.spawn(async move |this, cx| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let mut stage = 0;
+            let result = loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(40))
+                    .await;
+                let advance = this.update(cx, |this, cx| {
+                    let snap = this.audition.snapshot();
+                    match (stage, snap.status) {
+                        (0, AuditionStatus::Error(_)) if this.toast.is_some() => {
+                            this.audition_local_track(first.clone(), cx);
+                        }
+                        (1, AuditionStatus::Playing) if snap.position_ms > 80 => {
+                            this.audition_local_track(first.clone(), cx);
+                        }
+                        (2, AuditionStatus::Paused) => {
+                            this.audition_local_track(first.clone(), cx);
+                        }
+                        (3, AuditionStatus::Playing) => {
+                            this.audition_local_track(second.clone(), cx);
+                        }
+                        (4, AuditionStatus::Playing)
+                            if this.audition.playback_for_local(&second).is_some() =>
+                        {
+                            this.stop_audition(cx);
+                        }
+                        (5, AuditionStatus::Idle) => return Ok(true),
+                        (stage, AuditionStatus::Error(error)) if stage != 0 => return Err(error),
+                        _ => return Ok(false),
+                    }
+                    stage += 1;
+                    Ok(false)
+                });
+                match advance {
+                    Ok(Ok(true)) => break "ok: error, play, pause, resume, switch, stop".into(),
+                    Ok(Ok(false)) if Instant::now() < deadline => {}
+                    Ok(Ok(false)) => break format!("timeout at stage {stage}"),
+                    Ok(Err(error)) => break format!("error at stage {stage}: {error}"),
+                    Err(error) => break error.to_string(),
+                }
+            };
+            let _ = cx
+                .background_executor()
+                .spawn(async move { std::fs::write(directory.join("audition-probe.txt"), result) })
+                .await;
+        })
+        .detach();
+    }
+
+    fn seed_package_dialog_fixture(
+        &mut self,
+        page: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use crate::{overlays::Overlay, packages as pkg};
+
+        let count = 48;
+        match page {
+            "workbench-action-picker" => {
+                self.page = Page::Workbench;
+                self.workbench_add_flow(window, cx);
+                let actions = (0..count).map(|index| {
+                    let mut action = workbench::action_source::parse_action_source(
+                        &format!("/**\n * @musicdesk-action\n * @id user.layout-picker-{index:02}\n * @name 布局夹具\n * @version 1.0.0\n */\nfunction run() {{ return true; }}"), None,
+                    ).unwrap();
+                    action.name = if index % 2 == 0 { "短".into() } else { "很长的动作名称用于测试文本溢出".repeat(10) };
+                    action.description = if index % 2 == 0 { String::new() } else { "包含中文与 Action Picker 的动作描述。".repeat(12) };
+                    action.group = "布局夹具".into();
+                    action
+                });
+                self.workbench_state.custom_actions.extend(actions);
+                self.workbench_open_action_picker(Some(0), window, cx);
+                if let Some(picker) = self.workbench_ui.action_picker.as_mut() {
+                    picker.group_filter = Some("布局夹具".into());
+                }
+                #[cfg(target_os = "windows")]
+                probe_action_picker_wheel(window, cx);
+                return true;
+            }
+            "package-bulk-export" | "package-bulk-export-empty" => {
+                self.workbench_state = workbench::WorkbenchState::default();
+                if page == "package-bulk-export" {
+                    self.workbench_state.workflows = (0..count)
+                        .map(|index| workbench::Workflow {
+                            id: format!("fixture-{index}"),
+                            name: if index % 2 == 0 {
+                                "短".into()
+                            } else {
+                                "很长的流程名称用于测试文本溢出".repeat(12)
+                            },
+                            ..Default::default()
+                        })
+                        .collect();
+                }
+                self.open_bulk_export(window, cx);
+            }
+            "package-import" => {
+                self.open_unified_import(window, cx);
+            }
+            "package-import-preview" => {
+                self.open_unified_import(window, cx);
+                let parsed = pkg::ParsedPackage {
+                    package_id: "demo.preview".into(),
+                    name: "扩展包预览测试".into(),
+                    version: "1.0.0".into(),
+                    author: String::new(),
+                    description: String::new(),
+                    homepage: String::new(),
+                    source_kind: pkg::PackageSourceKind::MusicDeskPackage,
+                    subscription_url: None,
+                    plugins: Vec::new(),
+                    actions: Vec::new(),
+                    workflows: (0..count)
+                        .map(|index| workbench::Workflow {
+                            id: format!("fixture-{index}"),
+                            name: if index % 2 == 0 {
+                                "短".into()
+                            } else {
+                                "很长的导入流程名称用于测试文本溢出".repeat(12)
+                            },
+                            ..Default::default()
+                        })
+                        .collect(),
+                    notes: Vec::new(),
+                    restore: None,
+                };
+                let preview =
+                    pkg::build_import_preview(parsed, &plugins::summaries(), &self.workbench_state);
+                self.package_ui
+                    .import_options
+                    .push(pkg::ImportOptions::default_from_preview(&preview));
+                self.package_ui.import_previews.push(preview);
+            }
+            "package-uninstall" => {
+                self.package_ui.uninstall_plan = Some(pkg::UninstallPlan {
+                    package_id: "demo.uninstall".into(),
+                    package_name: "卸载扩展包测试".into(),
+                    plugins: Vec::new(),
+                    actions: (0..count)
+                        .map(|index| pkg::AssetRef {
+                            id: format!("action-{index}"),
+                            name: format!("测试动作 {index:02}"),
+                            version: "1.0.0".into(),
+                        })
+                        .collect(),
+                    workflows: Vec::new(),
+                    external_action_usages: Vec::new(),
+                    external_plugin_usages: Vec::new(),
+                });
+                self.open_overlay(Overlay::PackageUninstall, cx);
+            }
+            "package-action-warning" => {
+                let usages = (0..count)
+                    .map(|index| pkg::ExternalActionUsage {
+                        action_id: "demo.action".into(),
+                        action_name: "测试动作".into(),
+                        workflow_id: format!("fixture-{index}"),
+                        workflow_name: format!("测试流程 {index:02}"),
+                        step_ids: vec!["first".into(), "second".into()],
+                    })
+                    .collect();
+                self.package_ui.action_delete_pending = Some((vec!["demo.action".into()], usages));
+                self.open_overlay(Overlay::PackageUninstall, cx);
+            }
+            "package-plugin-warning" => {
+                let usages = (0..count)
+                    .map(|index| pkg::ExternalPluginUsage {
+                        plugin_id: "lx.fixture".into(),
+                        plugin_name: "测试来源".into(),
+                        workflow_id: format!("fixture-{index}"),
+                        workflow_name: format!("测试流程 {index:02}"),
+                        step_ids: vec!["first".into(), "second".into()],
+                    })
+                    .collect();
+                self.package_ui.plugin_delete_pending = Some(("lx.fixture".into(), usages));
+                self.open_overlay(Overlay::PackageUninstall, cx);
+            }
+            "package-header-collapsed" => self.settings.sidebar_open = false,
+            _ => return false,
+        }
+        self.page = Page::Library;
+        self.settings.animations_enabled = false;
+        ui::set_animations_enabled(false);
+        if let Some(overlay) = self.overlays.top() {
+            let handle = window.window_handle();
+            cx.spawn(async move |view, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(750))
+                    .await;
+                let _ = handle.update(cx, |_, window, cx| {
+                    window.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx);
+                });
+                let _ = view.update(cx, |this, _| {
+                    let state = &this.package_ui;
+                    let passed = !this.overlay_open(overlay)
+                        && state.import_error.is_none()
+                        && state.import_previews.is_empty()
+                        && state.import_options.is_empty()
+                        && state.import_active_index == 0
+                        && !state.import_show_advanced
+                        && this.export_stage_cleared_for_probe()
+                        && state.uninstall_plan.is_none()
+                        && state.action_delete_pending.is_none()
+                        && state.plugin_delete_pending.is_none();
+                    if let Some(directory) = std::env::var_os("MUSICDESK_TEST_DATA_DIR") {
+                        let marker =
+                            std::path::PathBuf::from(directory).join("package-dialog-result.json");
+                        let _ = std::fs::write(
+                            marker,
+                            serde_json::json!({"passed": passed}).to_string(),
+                        );
+                    }
+                });
+            })
+            .detach();
+        }
+        true
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn probe_action_picker_wheel(window: &Window, cx: &mut Context<MusicDesk>) {
+    let Some(directory) = std::env::var_os("MUSICDESK_TEST_DATA_DIR").map(std::path::PathBuf::from)
+    else {
+        return;
+    };
+    let handle = window.window_handle();
+    cx.spawn(async move |_, cx| {
+        cx.background_executor().timer(std::time::Duration::from_millis(750)).await;
+        let layout = directory.join("layout-bounds.json");
+        let snapshot = || -> Option<serde_json::Value> {
+            serde_json::from_slice(&std::fs::read(&layout).ok()?).ok()
+        };
+        let before = handle.update(cx, |_, window, cx| {
+            window.draw(cx).clear();
+            let before = snapshot()?;
+            post_picker_wheel(window, &before, -240).then_some(before)
+        }).ok().flatten();
+        cx.background_executor().timer(std::time::Duration::from_millis(350)).await;
+        let result = handle.update(cx, |_, window, cx| -> Option<serde_json::Value> {
+            window.draw(cx).clear();
+            let after = snapshot()?;
+            let before = before?;
+            let before_y = before["action-picker-row-0"]["y"].as_f64()?;
+            let after_y = after["action-picker-row-0"]["y"].as_f64()?;
+            let fixed_footer = before["action-picker-panel-footer"] == after["action-picker-panel-footer"];
+            let passed = after_y < before_y - 1. && fixed_footer;
+            Some(serde_json::json!({"passed": passed, "before_y": before_y, "after_y": after_y, "fixed_footer": fixed_footer}))
+        }).ok().flatten().unwrap_or_else(|| serde_json::json!({"passed": false}));
+        let _ = std::fs::write(directory.join("action-picker-wheel-result.json"), result.to_string());
+    }).detach();
+}
+
+#[cfg(target_os = "windows")]
+fn post_picker_wheel(window: &Window, layout: &serde_json::Value, delta: i16) -> bool {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::{
+        Foundation::{HWND, POINT},
+        UI::WindowsAndMessaging::{PostMessageW, WM_MOUSEWHEEL},
+    };
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn ClientToScreen(window: HWND, point: *mut POINT) -> i32;
+    }
+    let body = &layout["action-picker-panel-body"];
+    let (Some(left), Some(top)) = (body["x"].as_f64(), body["y"].as_f64()) else {
+        return false;
+    };
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return false;
+    };
+    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        return false;
+    };
+    let hwnd = handle.hwnd.get() as HWND;
+    let scale = f64::from(window.scale_factor());
+    let mut position = POINT {
+        x: ((left + 100.) * scale) as i32,
+        y: ((top + 50.) * scale) as i32,
+    };
+    unsafe {
+        if ClientToScreen(hwnd, &mut position) == 0 {
+            return false;
+        }
+        let location = u32::from(position.x as u16) | (u32::from(position.y as u16) << 16);
+        PostMessageW(
+            hwnd,
+            WM_MOUSEWHEEL,
+            usize::from(delta as u16) << 16,
+            location as i32 as isize,
+        ) != 0
     }
 }
 

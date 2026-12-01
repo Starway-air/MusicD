@@ -44,14 +44,24 @@ fn execute_with_limit(request: Request, limit: Duration) -> Result<Value> {
             "__strings":request.plugin.manifest["strings"],
             "__info":{
                 "name":request.plugin.name, "version":request.plugin.version,
+                "moduleId":request.plugin.manifest["foliumModuleId"],
                 "rawScript":request.plugin.script, "author":request.plugin.manifest["author"],
                 "description":request.plugin.manifest["description"], "homepage":request.plugin.manifest["homepage"]
             },
             "__kind":request.plugin.kind, "__method":request.method, "__arg":request.argument
         });
         ctx.eval::<(), _>(format!("Object.assign(globalThis,{}); var __result=null;", defaults))?;
+        let declared_sources = serde_json::to_string(&request.plugin.manifest["sources"])?;
+        ctx.eval::<(), _>(format!(
+            "globalThis.__foliumDeclaredSources={declared_sources};"
+        ))?;
         ctx.eval::<(), _>(include_str!("host.js"))?;
         let script = request.plugin.script.trim_start_matches('\u{feff}');
+        let script = if request.plugin.kind == Kind::FoliumSource {
+            folium_client_script(script)?
+        } else {
+            script.to_owned()
+        };
         if request.method == "syntax" {
             ctx.eval::<Function, _>(format!("new Function({})", json!(script)))?;
             ctx.globals().set("__result", r#"{"value":{"ok":true}}"#)?;
@@ -106,6 +116,336 @@ fn execute_with_limit(request: Request, limit: Duration) -> Result<Value> {
     }
     Ok(result["value"].clone())
 }
+fn folium_client_script(source: &str) -> Result<String> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum ScanState {
+        Code,
+        LineComment,
+        BlockComment,
+        SingleQuote,
+        DoubleQuote,
+        Template,
+    }
+
+    fn is_ident_char(ch: char) -> bool {
+        ch.is_ascii_alphanumeric() || matches!(ch, '_' | '$')
+    }
+
+    fn skip_ws_and_comments(source: &str, mut idx: usize) -> usize {
+        let bytes = source.as_bytes();
+        while idx < bytes.len() {
+            let rest = &source[idx..];
+            if let Some(ch) = rest.chars().next()
+                && ch.is_whitespace()
+            {
+                idx += ch.len_utf8();
+                continue;
+            }
+            if rest.starts_with("//") {
+                idx += 2;
+                while idx < bytes.len() && bytes[idx] != b'\n' {
+                    idx += 1;
+                }
+                continue;
+            }
+            if rest.starts_with("/*") {
+                idx += 2;
+                if let Some(end) = source[idx..].find("*/") {
+                    idx += end + 2;
+                } else {
+                    return bytes.len();
+                }
+                continue;
+            }
+            break;
+        }
+        idx
+    }
+
+    fn read_keyword(source: &str, idx: usize) -> Option<(&str, usize)> {
+        let rest = &source[idx..];
+        let mut end = 0;
+        for ch in rest.chars() {
+            if is_ident_char(ch) {
+                end += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        if end == 0 {
+            None
+        } else {
+            Some((&rest[..end], idx + end))
+        }
+    }
+
+    fn find_function_end(source: &str) -> Option<usize> {
+        let mut state = ScanState::Code;
+        let mut escaped = false;
+        let mut paren_depth = 0usize;
+        let mut saw_params = false;
+        let mut brace_depth = 0usize;
+        let mut iter = source.char_indices().peekable();
+        while let Some((idx, ch)) = iter.next() {
+            match state {
+                ScanState::LineComment => {
+                    if ch == '\n' {
+                        state = ScanState::Code;
+                    }
+                }
+                ScanState::BlockComment => {
+                    if ch == '*' && iter.peek().is_some_and(|(_, next)| *next == '/') {
+                        iter.next();
+                        state = ScanState::Code;
+                    }
+                }
+                ScanState::SingleQuote => {
+                    if escaped {
+                        escaped = false;
+                    } else if ch == '\\' {
+                        escaped = true;
+                    } else if ch == '\'' {
+                        state = ScanState::Code;
+                    }
+                }
+                ScanState::DoubleQuote => {
+                    if escaped {
+                        escaped = false;
+                    } else if ch == '\\' {
+                        escaped = true;
+                    } else if ch == '"' {
+                        state = ScanState::Code;
+                    }
+                }
+                ScanState::Template => {
+                    if escaped {
+                        escaped = false;
+                    } else if ch == '\\' {
+                        escaped = true;
+                    } else if ch == '`' {
+                        state = ScanState::Code;
+                    }
+                }
+                ScanState::Code => {
+                    if ch == '/' && iter.peek().is_some_and(|(_, next)| *next == '/') {
+                        iter.next();
+                        state = ScanState::LineComment;
+                    } else if ch == '/' && iter.peek().is_some_and(|(_, next)| *next == '*') {
+                        iter.next();
+                        state = ScanState::BlockComment;
+                    } else if ch == '\'' {
+                        state = ScanState::SingleQuote;
+                        escaped = false;
+                    } else if ch == '"' {
+                        state = ScanState::DoubleQuote;
+                        escaped = false;
+                    } else if ch == '`' {
+                        state = ScanState::Template;
+                        escaped = false;
+                    } else if brace_depth == 0 {
+                        if ch == '(' {
+                            paren_depth += 1;
+                        } else if ch == ')' && paren_depth > 0 {
+                            paren_depth -= 1;
+                            if paren_depth == 0 {
+                                saw_params = true;
+                            }
+                        } else if ch == '{' && saw_params {
+                            brace_depth = 1;
+                        }
+                    } else if ch == '{' {
+                        brace_depth += 1;
+                    } else if ch == '}' {
+                        brace_depth -= 1;
+                        if brace_depth == 0 {
+                            return Some(idx + ch.len_utf8());
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    let mut state = ScanState::Code;
+    let mut escaped = false;
+    let mut export_default_span: Option<(usize, usize, bool)> = None;
+    let mut named_activate_span: Option<(usize, usize)> = None;
+    let mut prev_code_char: Option<char> = None;
+    let mut iter = source.char_indices().peekable();
+    while let Some((idx, ch)) = iter.next() {
+        match state {
+            ScanState::LineComment => {
+                if ch == '\n' {
+                    state = ScanState::Code;
+                }
+            }
+            ScanState::BlockComment => {
+                if ch == '*' && iter.peek().is_some_and(|(_, next)| *next == '/') {
+                    iter.next();
+                    state = ScanState::Code;
+                }
+            }
+            ScanState::SingleQuote => {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '\'' {
+                    state = ScanState::Code;
+                    prev_code_char = Some('\'');
+                }
+            }
+            ScanState::DoubleQuote => {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    state = ScanState::Code;
+                    prev_code_char = Some('"');
+                }
+            }
+            ScanState::Template => {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '`' {
+                    state = ScanState::Code;
+                    prev_code_char = Some('`');
+                }
+            }
+            ScanState::Code => {
+                if ch == '/' && iter.peek().is_some_and(|(_, next)| *next == '/') {
+                    iter.next();
+                    state = ScanState::LineComment;
+                    continue;
+                }
+                if ch == '/' && iter.peek().is_some_and(|(_, next)| *next == '*') {
+                    iter.next();
+                    state = ScanState::BlockComment;
+                    continue;
+                }
+                if ch == '\'' {
+                    state = ScanState::SingleQuote;
+                    escaped = false;
+                    continue;
+                }
+                if ch == '"' {
+                    state = ScanState::DoubleQuote;
+                    escaped = false;
+                    continue;
+                }
+                if ch == '`' {
+                    state = ScanState::Template;
+                    escaped = false;
+                    continue;
+                }
+                if is_ident_char(ch)
+                    && !prev_code_char.is_some_and(|c| is_ident_char(c) || c == '.')
+                    && let Some((word, after_word)) = read_keyword(source, idx)
+                {
+                    if word == "import" {
+                        let next_idx = skip_ws_and_comments(source, after_word);
+                        let next_ch = source[next_idx..].chars().next();
+                        if matches!(next_ch, Some('{' | '*' | '\'' | '"' | '('))
+                            || next_ch.is_some_and(is_ident_char)
+                        {
+                            bail!("Folium 音源暂不支持 client.mjs 的模块导入语句");
+                        }
+                    } else if word == "export" {
+                        let after_export = skip_ws_and_comments(source, after_word);
+                        if let Some((second, after_second)) = read_keyword(source, after_export) {
+                            if second == "default" {
+                                let after_default = skip_ws_and_comments(source, after_second);
+                                let is_named_or_anon_fn = if let Some((third, after_third)) =
+                                    read_keyword(source, after_default)
+                                {
+                                    if third == "function" {
+                                        true
+                                    } else if third == "async" {
+                                        let after_async = skip_ws_and_comments(source, after_third);
+                                        read_keyword(source, after_async)
+                                            .is_some_and(|(w, _)| w == "function")
+                                    } else {
+                                        false
+                                    }
+                                } else {
+                                    false
+                                };
+                                export_default_span =
+                                    Some((idx, after_default, is_named_or_anon_fn));
+                            } else if second == "function" {
+                                let after_fn = skip_ws_and_comments(source, after_second);
+                                if let Some((name, _)) = read_keyword(source, after_fn)
+                                    && name == "activate"
+                                {
+                                    named_activate_span = Some((idx, after_export));
+                                }
+                            } else if second == "async" {
+                                let after_async = skip_ws_and_comments(source, after_second);
+                                if let Some((third, after_third)) =
+                                    read_keyword(source, after_async)
+                                    && third == "function"
+                                {
+                                    let after_fn = skip_ws_and_comments(source, after_third);
+                                    if let Some((name, _)) = read_keyword(source, after_fn)
+                                        && name == "activate"
+                                    {
+                                        named_activate_span = Some((idx, after_export));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    while iter.peek().is_some_and(|(pos, _)| *pos < after_word) {
+                        iter.next();
+                    }
+                    prev_code_char = word.chars().last();
+                    continue;
+                }
+                if !ch.is_whitespace() {
+                    prev_code_char = Some(ch);
+                }
+            }
+        }
+    }
+
+    if let Some((start, value_start, is_fn)) = export_default_span {
+        let mut script = String::with_capacity(source.len() + 96);
+        script.push_str(&source[..start]);
+        if is_fn {
+            // Preserve statement-level function declaration semantics while capturing the exported callable.
+            script.push_str("const __folium_default_activate = (");
+            let rest = &source[value_start..];
+            if let Some(after_block) = find_function_end(rest) {
+                script.push_str(&rest[..after_block]);
+                script.push_str(");");
+                script.push_str(&rest[after_block..]);
+            } else {
+                script.push_str(rest);
+                script.push(')');
+            }
+        } else {
+            script.push_str("const __folium_default_activate = ");
+            script.push_str(&source[value_start..]);
+        }
+        script.push_str("\n;globalThis.__activateFoliumSource(__folium_default_activate);");
+        return Ok(script);
+    }
+
+    if let Some((start, keep_start)) = named_activate_span {
+        let mut script = String::with_capacity(source.len() + 64);
+        script.push_str(&source[..start]);
+        script.push_str(&source[keep_start..]);
+        script.push_str("\n;globalThis.__activateFoliumSource(activate);");
+        return Ok(script);
+    }
+
+    bail!("Folium client.mjs 必须导出 activate(folium)")
+}
+
 fn text(v: &Value) -> &str {
     v.as_str().unwrap_or_default()
 }
@@ -610,6 +950,32 @@ pub(super) mod tests {
             "flac"
         )
     }
+
+    #[test]
+    fn folium_source_client_registers_and_dispatches_v1_search() {
+        let source = "export default function activate(folium) { folium.sources.register({ id: 'fixture', capabilities: { 'search@1': { searchSongs: async (query, limit, offset) => ({ items: [{ id: query, title: 'Fixture', artists: [], album: { name: '' }, durationMs: 1000 }], total: 1, hasMore: false }) } } }); }";
+        let mut plugin = fixture(source, Kind::FoliumSource);
+        plugin.sources = json!({"localId":"fixture"});
+        plugin.manifest["sources"] = json!([{ "id":"fixture", "requires":["search@1"] }]);
+        let registered = execute(Request {
+            plugin: plugin.clone(),
+            method: "inspect".into(),
+            argument: json!({}),
+        })
+        .unwrap();
+        assert_eq!(registered["registered"], json!(["fixture"]));
+        let result = execute(Request {
+            plugin,
+            method: "searchSongs".into(),
+            argument: json!({
+                "sourceId":"fixture",
+                "capability":"search@1",
+                "args":["hello",10,0]
+            }),
+        })
+        .unwrap();
+        assert_eq!(result["items"][0]["id"], "hello");
+    }
     #[test]
     fn lx_bom_host_names_timers_and_config_work_together() {
         let script = "\u{feff}const cache = new Map(), host = 1, response = 2, app = 3, runtime = 4;\n\
@@ -820,5 +1186,63 @@ mod reference_tests {
             initialized >= 3,
             "Expected at least three available public reference sources"
         )
+    }
+
+    #[test]
+    fn folium_client_script_ignores_import_in_comments_and_strings_and_supports_async_exports() {
+        let async_script = r#"
+// comment mentioning import foo from 'bar'
+/* block comment import { x } from 'y' */
+const note = "import something from 'nowhere'";
+const tpl = `import { a } from 'b'`;
+export default async function activate(folium) {
+  await new Promise(resolve => setTimeout(resolve, 1));
+  folium.sources.register({
+    id: 'fixture',
+    capabilities: {
+      'search@1': {
+        searchSongs: async (q) => ({ items: [{ id: q, title: note, artists: [{ name: 'A' }] }] })
+      }
+    }
+  });
+}
+"#;
+        let mut plugin = fixture(async_script, Kind::FoliumSource);
+        plugin.manifest["foliumModuleId"] = json!("async-mod");
+        plugin.manifest["sources"] = json!([{"id":"fixture","requires":["search@1"]}]);
+        let inspected = execute(Request {
+            plugin: plugin.clone(),
+            method: "inspect".into(),
+            argument: json!({"sourceId":"fixture"}),
+        })
+        .unwrap();
+        assert_eq!(inspected["registered"], json!(["fixture"]));
+        let searched = execute(Request {
+            plugin,
+            method: "searchSongs".into(),
+            argument: json!({"sourceId":"fixture","capability":"search@1","args":["ok",10,0]}),
+        })
+        .unwrap();
+        assert_eq!(searched["items"][0]["id"], "ok");
+
+        let arrow_script = r#"
+export default async (folium) => {
+  await Promise.resolve();
+  folium.sources.register({ id: 'fixture', capabilities: { 'search@1': { searchSongs: async () => ({ items: [] }) } } });
+};
+"#;
+        let mut arrow_plugin = fixture(arrow_script, Kind::FoliumSource);
+        arrow_plugin.manifest["foliumModuleId"] = json!("arrow-mod");
+        arrow_plugin.manifest["sources"] = json!([{"id":"fixture","requires":["search@1"]}]);
+        let inspected = execute(Request {
+            plugin: arrow_plugin,
+            method: "inspect".into(),
+            argument: json!({"sourceId":"fixture"}),
+        })
+        .unwrap();
+        assert_eq!(inspected["registered"], json!(["fixture"]));
+
+        let bad_import = "import x from './x.mjs';\nexport default function activate(f) {}";
+        assert!(super::folium_client_script(bad_import).is_err());
     }
 }

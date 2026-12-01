@@ -1,10 +1,14 @@
 //! User-installed JavaScript sources. No filesystem/process APIs are exposed to scripts.
 pub(crate) mod bridge;
 mod engine;
-mod install;
+pub(crate) mod install;
 pub(crate) mod ui;
 use anyhow::{Context, Result, bail};
-pub use install::{import, import_confirmed, update_due, update_selected};
+#[cfg(any(debug_assertions, test))]
+pub use install::update_due;
+pub use install::update_selected;
+#[cfg(debug_assertions)]
+pub(crate) use install::{PluginImport, import};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -16,6 +20,8 @@ use std::{
 pub enum Kind {
     Lx,
     Lyrico,
+    #[serde(alias = "Folium")]
+    FoliumSource,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Plugin {
@@ -155,6 +161,7 @@ impl Plugin {
             .unwrap_or_else(|| match self.kind {
                 Kind::Lx => "legacy-lx".into(),
                 Kind::Lyrico => "legacy-lyrico".into(),
+                Kind::FoliumSource => "legacy-folium-source".into(),
             })
     }
     pub fn group_name(&self) -> String {
@@ -193,6 +200,7 @@ impl Plugin {
         match self.kind {
             Kind::Lx => "LX · 历史导入".into(),
             Kind::Lyrico => "Lyrico · 历史导入".into(),
+            Kind::FoliumSource => "Folium 音源".into(),
         }
     }
     pub fn set_source_enabled(&mut self, capability: &str, enabled: bool) {
@@ -437,7 +445,7 @@ pub fn change(f: impl FnOnce(&mut Catalog)) -> Result<()> {
         Ok(())
     })
 }
-fn change_catalog(f: impl FnOnce(&mut Catalog) -> Result<()>) -> Result<()> {
+pub(crate) fn change_catalog(f: impl FnOnce(&mut Catalog) -> Result<()>) -> Result<()> {
     let mut state = store().lock().unwrap_or_else(|e| e.into_inner());
     let mut next = state.clone();
     f(&mut next)?;
@@ -489,41 +497,6 @@ pub fn rename_plugin(id: &str, name: &str) -> Result<()> {
     })
 }
 
-pub fn rename_package(group_key: &str, new_name: &str) -> Result<()> {
-    let trimmed = new_name.trim();
-    if trimmed.chars().count() > 100 || trimmed.chars().any(char::is_control) {
-        bail!("名称须为 100 字以内且不能包含控制字符");
-    }
-    change_catalog(|catalog| {
-        let matched: Vec<usize> = catalog
-            .plugins
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| p.group_key() == group_key)
-            .map(|(i, _)| i)
-            .collect();
-        if matched.is_empty() {
-            bail!("导入包已移除");
-        }
-        let single = matched.len() == 1;
-        for idx in matched {
-            let plugin = &mut catalog.plugins[idx];
-            if trimmed.is_empty() {
-                plugin.package_name = plugin.name.clone();
-                if single {
-                    plugin.custom_name = None;
-                }
-            } else {
-                plugin.package_name = trimmed.to_owned();
-                if single {
-                    plugin.custom_name = Some(trimmed.to_owned());
-                }
-            }
-        }
-        Ok(())
-    })
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PluginHealth {
     pub plugin_id: String,
@@ -541,7 +514,6 @@ fn health_store() -> &'static Mutex<std::collections::HashMap<String, (u32, Stri
     PLUGIN_HEALTH.get_or_init(Default::default)
 }
 
-#[cfg(test)]
 pub fn record_plugin_success(plugin_id: &str) {
     clear_health_entry(plugin_id);
 }
@@ -552,7 +524,6 @@ fn clear_health_entry(key: &str) {
     }
 }
 
-#[cfg(test)]
 pub fn record_plugin_failure(plugin_id: &str, error: &str) -> Option<PluginHealth> {
     record_health_failure(plugin_id, None, error)
 }
@@ -798,6 +769,14 @@ pub async fn invoke(plugin: Plugin, method: &str, mut argument: Value) -> Result
     if argument.get("config").is_some() {
         argument["config"] = config_for(&plugin);
     }
+    invoke_with_explicit_config(plugin, method, argument).await
+}
+
+async fn invoke_with_explicit_config(
+    plugin: Plugin,
+    method: &str,
+    argument: Value,
+) -> Result<Value> {
     static LIMIT: OnceLock<std::sync::Arc<tokio::sync::Semaphore>> = OnceLock::new();
     let permit = LIMIT
         .get_or_init(|| std::sync::Arc::new(tokio::sync::Semaphore::new(4)))
@@ -816,7 +795,7 @@ pub use bridge::{
     best_lyrics_ranked, is_plugin, metadata, search_downloads, search_tags, selected_lyrics,
 };
 
-pub(super) fn credential_entry(id: &str) -> keyring::Result<keyring::Entry> {
+pub(crate) fn credential_entry(id: &str) -> keyring::Result<keyring::Entry> {
     #[cfg(debug_assertions)]
     if let Some(directory) = std::env::var_os("MUSICDESK_TEST_DATA_DIR") {
         use sha2::{Digest, Sha256};

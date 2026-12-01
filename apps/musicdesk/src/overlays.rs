@@ -8,6 +8,9 @@ use gpui::IntoElement;
 pub(crate) enum Overlay {
     LibraryFolders,
     WorkbenchFolders,
+    UnifiedImport,
+    BulkExport,
+    PackageUninstall,
     MatchPicker,
     CoverViewer,
     Calibration,
@@ -20,6 +23,9 @@ impl Overlay {
         match self {
             Overlay::LibraryFolders => "library-folders",
             Overlay::WorkbenchFolders => "workbench-folders",
+            Overlay::UnifiedImport => "unified-import",
+            Overlay::BulkExport => "bulk-export",
+            Overlay::PackageUninstall => "package-uninstall",
             Overlay::MatchPicker => "match-picker",
             Overlay::CoverViewer => "cover-viewer",
             Overlay::Calibration => "calibration",
@@ -102,12 +108,21 @@ impl crate::MusicDesk {
     pub(crate) fn overlay_dismiss_blocked(&self, overlay: Overlay) -> bool {
         match overlay {
             Overlay::MatchPicker => self.matching_busy || self.candidate_searching,
+            Overlay::UnifiedImport => self.package_import_busy,
+            Overlay::BulkExport => self.package_ui.export_busy,
             _ => false,
         }
     }
 
     pub(crate) fn close_overlay(&mut self, overlay: Overlay, cx: &mut gpui::Context<Self>) {
         if self.overlays.pop(overlay) {
+            match overlay {
+                Overlay::UnifiedImport => self.package_ui.clear_import_stage(),
+                Overlay::BulkExport => self.package_ui.clear_export_stage(),
+                Overlay::PackageUninstall => self.package_ui.clear_uninstall_stage(),
+                Overlay::Calibration => self.cancel_lyric_calibration(),
+                _ => {}
+            }
             cx.notify();
         }
     }
@@ -156,6 +171,16 @@ pub(crate) fn top_overlay(presence: &OverlayPresence) -> Option<OverlayKind> {
 impl crate::MusicDesk {
     /// Escape handling in one place: modal stack first, then transient layers.
     pub(crate) fn dismiss_top_layer(&mut self, cx: &mut gpui::Context<Self>) {
+        if let Some(
+            overlay @ (Overlay::UnifiedImport | Overlay::BulkExport | Overlay::PackageUninstall),
+        ) = self.overlays.top()
+        {
+            if !self.overlay_dismiss_blocked(overlay) {
+                self.close_overlay(overlay, cx);
+                trace_dismissal(self.overlays.top());
+            }
+            return;
+        }
         if self.audition_volume_menu_open {
             self.audition_volume_menu_open = false;
             self.audition_volume_dragging = false;
@@ -283,6 +308,9 @@ impl crate::MusicDesk {
             match overlay {
                 Overlay::LibraryFolders => layers.push(self.render_library_folders_dialog(cx)),
                 Overlay::WorkbenchFolders => layers.push(self.render_workbench_folders_dialog(cx)),
+                Overlay::UnifiedImport => layers.push(self.render_unified_import_dialog(cx)),
+                Overlay::BulkExport => layers.push(self.render_bulk_export_dialog(cx)),
+                Overlay::PackageUninstall => layers.push(self.render_package_uninstall_dialog(cx)),
                 Overlay::MatchPicker => {
                     layers.push(self.render_match_picker(cx).into_any_element())
                 }

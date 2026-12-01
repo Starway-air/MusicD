@@ -265,20 +265,41 @@ fn list_dir(directory: &Path, recursive: bool) -> Result<Value> {
 }
 
 fn destination(path: &Path) -> Result<PathBuf> {
+    destination_for_transfer(path, false)
+}
+
+fn destination_for_transfer(path: &Path, allow_missing_parent: bool) -> Result<PathBuf> {
     let name = path.file_name().context("目标必须是文件路径")?;
     if !super::input_validation::valid_file_name(name.to_str().context("目标文件名不是有效文本")?)
     {
         bail!("目标文件名无效：{}", path.display());
     }
-    let parent = path
+    let absolute = std::path::absolute(path)?;
+    let mut parent = absolute
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let parent = parent.canonicalize().context("目标目录不存在或不可访问")?;
-    if !parent.is_dir() {
-        bail!("目标父路径不是目录");
-    }
-    Ok(parent.join(name))
+    let mut missing = Vec::new();
+    let mut resolved = loop {
+        match fs::symlink_metadata(parent) {
+            Ok(metadata) if metadata.is_dir() && !super::run_plan::is_link(&metadata) => {
+                break parent.canonicalize()?;
+            }
+            Ok(_) => bail!("目标父路径不是普通目录：{}", parent.display()),
+            Err(error) if allow_missing_parent && error.kind() == std::io::ErrorKind::NotFound => {
+                let component = parent
+                    .file_name()
+                    .and_then(|part| part.to_str())
+                    .filter(|part| super::input_validation::valid_file_name(part))
+                    .context("目标目录名称无效")?;
+                missing.push(component);
+                parent = parent.parent().context("目标缺少上级目录")?;
+            }
+            Err(error) => return Err(error).context("目标目录不存在或不可访问"),
+        }
+    };
+    resolved.extend(missing.into_iter().rev());
+    Ok(resolved.join(name))
 }
 
 fn check_destination(target: &Path, overwrite: bool) -> Result<()> {
@@ -304,7 +325,7 @@ fn transfer(
         bail!("来源必须是普通文件");
     }
     let source = source.canonicalize()?;
-    let target = destination(path(args, "dst")?)?;
+    let target = destination_for_transfer(path(args, "dst")?, dry_run)?;
     let overwrite = optional_bool(args, "overwrite")?;
     check_destination(&target, overwrite)?;
     if target
@@ -1618,6 +1639,7 @@ fn http_request(args: &Value, dry_run: bool, effects: &mut Vec<Effect>) -> Resul
         None
     };
     let mutating = !matches!(method, reqwest::Method::GET | reqwest::Method::HEAD);
+    let follow_redirects = optional_bool(opts, "followRedirects")?;
     if dry_run && mutating {
         record(
             effects,
@@ -1632,6 +1654,7 @@ fn http_request(args: &Value, dry_run: bool, effects: &mut Vec<Effect>) -> Resul
             "status": null,
             "ok": true,
             "headers": {},
+            "url": url.as_str(),
             "text": "",
             "json": null,
         }));
@@ -1643,8 +1666,8 @@ fn http_request(args: &Value, dry_run: bool, effects: &mut Vec<Effect>) -> Resul
         .clamp(1, 60);
     let mut builder = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(timeout))
-        .user_agent("MusicDesk-Action/2.0");
-    if mutating {
+        .user_agent(super::run_plan::PLAYLIST_USER_AGENT);
+    if mutating || !follow_redirects && opts.get("followRedirects").is_some() {
         builder = builder.redirect(reqwest::redirect::Policy::none());
     }
     let client = builder.build()?;
@@ -1654,6 +1677,7 @@ fn http_request(args: &Value, dry_run: bool, effects: &mut Vec<Effect>) -> Resul
     }
     let resp = req.send().map_err(reqwest::Error::without_url)?;
     let status = resp.status();
+    let final_url = resp.url().to_string();
     let resp_headers: serde_json::Map<String, Value> = resp
         .headers()
         .iter()
@@ -1667,6 +1691,7 @@ fn http_request(args: &Value, dry_run: bool, effects: &mut Vec<Effect>) -> Resul
         "status": status.as_u16(),
         "ok": status.is_success(),
         "headers": resp_headers,
+        "url": final_url,
         "text": text,
         "json": parsed_json,
     }))
@@ -2291,6 +2316,30 @@ mod tests {
             effects,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn transfer_preview_accepts_missing_directories_without_creating_them() {
+        let fixture = Fixture::create();
+        let source = fixture.0.join("source.mp3");
+        let target = fixture.0.join("新歌手/新专辑/结果.mp3");
+        fs::write(&source, b"audio").unwrap();
+        let mut effects = Vec::new();
+        let args = json!({"src":source,"dst":target});
+        for operation in ["fs.copyFile", "fs.moveFile"] {
+            assert_eq!(
+                call(operation, args.clone(), true, "fs_write", &mut effects).unwrap()["dryRun"],
+                true
+            );
+            assert!(source.is_file());
+            assert!(!fixture.0.join("新歌手").exists());
+        }
+        assert_eq!(effects.len(), 2);
+        assert!(call("fs.moveFile", args.clone(), false, "fs_write", &mut effects).is_err());
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        call("fs.moveFile", args, false, "fs_write", &mut effects).unwrap();
+        assert_eq!(fs::read(target).unwrap(), b"audio");
+        assert!(!source.exists());
     }
 
     #[test]

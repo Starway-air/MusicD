@@ -2,6 +2,7 @@
 pub(crate) mod action_catalog;
 pub(crate) mod action_source;
 pub(crate) mod assistant;
+mod auto_layout;
 pub(crate) mod draft;
 mod file_list;
 pub(crate) mod flow_editor;
@@ -25,6 +26,8 @@ use std::{
     sync::Arc,
 };
 pub use storage::{load_state, save_state};
+#[cfg(test)]
+pub(crate) use storage::{load_state_at, save_state_at};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum FlowViewMode {
@@ -130,6 +133,10 @@ pub(crate) struct WorkbenchUiState {
     flow_issues_open: bool,
     pending_step_fields: HashMap<String, HashMap<String, Entity<InputState>>>,
     pub step_parallelism_input: Entity<InputState>,
+    pub flow_version_input: Entity<InputState>,
+    pub step_advanced_expanded: HashSet<String>,
+    pub graph_advanced_expanded: HashSet<String>,
+    pub action_param_validation_expanded: HashSet<usize>,
     pub chat_drawer_width: f32,
     pub action_source_width: f32,
     pub active_splitter: Option<WorkbenchSplitter>,
@@ -160,6 +167,7 @@ impl WorkbenchUiState {
         let action_desc_input =
             crate::ui::wrapped_input(window, cx, 2, 5, "简要说明这个动作的功能与输入输出");
         let step_parallelism_input = cx.new(|cx| InputState::new(window, cx).placeholder("继承"));
+        let flow_version_input = ui::wrapped_input(window, cx, 1, 2, "1.0.0");
         let action_source_input = cx.new(|cx| {
             crate::code_editor::CodeEditorState::new("javascript", window, cx).placeholder(
                 "/** @musicdesk-action ... */ async function run(ctx, item, input) { ... }",
@@ -261,6 +269,10 @@ impl WorkbenchUiState {
             flow_issues_open: false,
             pending_step_fields: HashMap::new(),
             step_parallelism_input,
+            flow_version_input,
+            step_advanced_expanded: HashSet::new(),
+            graph_advanced_expanded: HashSet::new(),
+            action_param_validation_expanded: HashSet::new(),
             chat_drawer_width: 330.,
             action_source_width: 480.,
             active_splitter: None,
@@ -283,6 +295,7 @@ mod host_api;
 mod input_validation;
 mod run_plan;
 mod run_view;
+mod script_layout;
 mod system_actions;
 use run_plan::RunPlan;
 pub(crate) use run_plan::RunResources;
@@ -482,6 +495,7 @@ pub(crate) struct ActionInputEditor {
     validation: ValidationEditor,
     pub kind: InputKind,
     pub required: bool,
+    pub(crate) advanced: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -545,6 +559,7 @@ impl ActionInputEditor {
             label,
             kind: self.kind,
             required: self.required,
+            advanced: self.advanced,
             default_value: read(&self.default_value),
             placeholder: read(&self.placeholder),
             choices: if matches!(
@@ -714,8 +729,12 @@ impl crate::MusicDesk {
     }
 
     pub(crate) fn workbench_dismiss_run(&mut self, cx: &mut Context<Self>) -> bool {
-        if let Some(dialog) = self.workbench_run_dialog.as_ref() {
-            if !dialog.executing {
+        if let Some(dialog) = self.workbench_run_dialog.as_mut() {
+            if dialog.selecting_tracks {
+                dialog.selecting_tracks = false;
+                dialog.row_limit = 100;
+                cx.notify();
+            } else if !dialog.executing {
                 self.workbench_run_dialog = None;
                 cx.notify();
             }
@@ -766,7 +785,11 @@ impl crate::MusicDesk {
         true
     }
 
-    fn workbench_open_action_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn workbench_open_action_library(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.workbench_show_catalog(cx);
         self.workbench_action_tab = None;
         self.workbench_action_filter
@@ -1003,6 +1026,7 @@ impl crate::MusicDesk {
                 self.workbench_queue_source_check(&parsed, cx);
                 self.workbench_ui.action_syncing = true;
                 self.workbench_ui.action_source_error = None;
+                self.workbench_action_target = parsed.target;
                 if self.workbench_action_inputs_from_editor(cx).as_ref().ok()
                     != Some(&parsed.inputs)
                 {
@@ -1010,6 +1034,41 @@ impl crate::MusicDesk {
                         .inputs
                         .iter()
                         .map(|input| Self::action_input_editor(input, window, cx))
+                        .collect();
+                }
+                let current_outputs = self.workbench_ui.action_output_rows.iter().map(|row| {
+                    (
+                        row.id.read(cx).value().to_string(),
+                        row.kind,
+                        row.label.read(cx).value().to_string(),
+                    )
+                });
+                let parsed_outputs = parsed.outputs.iter().map(|output| {
+                    (
+                        output.id.clone(),
+                        output.kind,
+                        parsed
+                            .output_labels
+                            .get(&output.id)
+                            .cloned()
+                            .unwrap_or_else(|| output.id.clone()),
+                    )
+                });
+                if !current_outputs.eq(parsed_outputs.clone()) {
+                    self.workbench_ui.action_output_rows = parsed_outputs
+                        .map(|(id, kind, label)| {
+                            let id = cx.new(|cx| {
+                                InputState::new(window, cx)
+                                    .placeholder("输出标识")
+                                    .default_value(id)
+                            });
+                            let label = cx.new(|cx| {
+                                InputState::new(window, cx)
+                                    .placeholder("显示名称")
+                                    .default_value(label)
+                            });
+                            OutputPortEditor { id, label, kind }
+                        })
                         .collect();
                 }
                 if self.workbench_action_name_input.read(cx).value().as_ref()
@@ -1067,6 +1126,12 @@ impl crate::MusicDesk {
                 }
                 if let Some(caps) = parsed.required_capabilities.clone() {
                     self.workbench_action_capabilities = caps;
+                }
+                if let Ok(manifest) = serde_json::to_string_pretty(&parsed) {
+                    self.workbench_action_manifest_input
+                        .update(cx, |input, cx| {
+                            input.set_value(manifest, window, cx);
+                        });
                 }
                 let (kind, template) =
                     ImplementationKind::from_implementation(&parsed.implementation);
@@ -1141,6 +1206,64 @@ impl crate::MusicDesk {
         Ok(())
     }
 
+    fn workbench_format_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let proposal = self.check_designer_source().and_then(|_| {
+            let action = self.action_from_designer(cx)?;
+            let body = action_source::effective_script_body(&action);
+            if body.len() > ACTION_SOURCE_LIMIT {
+                bail!("动作脚本超过整理大小上限");
+            }
+            let usage = script_layout::analyze(&body)?;
+            let script = matches!(action.implementation, ActionImplementation::Script { .. })
+                .then(|| script_layout::format_body(&body))
+                .transpose()?;
+            Ok((action.inputs, usage, script))
+        });
+        let (inputs, usage, script) = match proposal {
+            Ok(proposal) => proposal,
+            Err(error) => {
+                self.show_toast(&format!("暂无法按脚本整理：{error:#}"), true, cx);
+                return;
+            }
+        };
+
+        let mut order: Vec<_> = (0..inputs.len()).collect();
+        order.sort_by_key(|&index| {
+            (
+                is_advanced_input(&inputs[index]),
+                usage.position(&inputs[index].id),
+            )
+        });
+        let previous_rows = std::mem::take(&mut self.workbench_action_input_rows);
+        let previous_expansion =
+            std::mem::take(&mut self.workbench_ui.action_param_validation_expanded);
+        let mut rows: Vec<_> = previous_rows.into_iter().map(Some).collect();
+        self.workbench_action_input_rows = order
+            .iter()
+            .map(|&index| rows[index].take().unwrap())
+            .collect();
+        self.workbench_ui.action_param_validation_expanded = order
+            .iter()
+            .enumerate()
+            .filter_map(|(position, original)| {
+                previous_expansion.contains(original).then_some(position)
+            })
+            .collect();
+        if let Some(script) = script {
+            self.workbench_ui.action_syncing = true;
+            self.workbench_action_script_input
+                .update(cx, |editor, cx| editor.set_value(script, window, cx));
+            self.workbench_ui.action_syncing = false;
+        }
+        self.workbench_sync_to_source(window, cx);
+        self.show_toast(
+            &format!("已按脚本整理 {} 项参数与源码排版", inputs.len()),
+            false,
+            cx,
+        );
+        cx.notify();
+    }
+
     pub(crate) fn workbench_duplicate_action(
         &mut self,
         id: &str,
@@ -1176,6 +1299,22 @@ impl crate::MusicDesk {
             self.show_toast("内置动作不支持删除，可使用「恢复出厂默认」", false, cx);
             return;
         }
+        let usages =
+            crate::packages::analyze_action_delete_usages(&custom_ids, &self.workbench_state);
+        if !usages.is_empty() {
+            self.package_ui.clear_uninstall_stage();
+            self.package_ui.action_delete_pending = Some((custom_ids, usages));
+            self.open_overlay(crate::overlays::Overlay::PackageUninstall, cx);
+            return;
+        }
+        self.workbench_force_delete_actions(&custom_ids, cx);
+    }
+
+    pub(crate) fn workbench_force_delete_actions(
+        &mut self,
+        custom_ids: &[String],
+        cx: &mut Context<Self>,
+    ) {
         let mut candidate = self.workbench_state.clone();
         let before = candidate.custom_actions.len();
         candidate
@@ -1183,8 +1322,9 @@ impl crate::MusicDesk {
             .retain(|a| !custom_ids.contains(&a.id));
         let removed = before - candidate.custom_actions.len();
         if removed > 0 && self.workbench_apply_candidate(candidate, cx) {
-            for id in &custom_ids {
+            for id in custom_ids {
                 self.workbench_ui.action_selected_ids.remove(id);
+                crate::packages::on_action_deleted(id);
             }
             self.show_toast(&format!("已删除 {removed} 个自定义动作"), false, cx);
             cx.notify();
@@ -1539,6 +1679,7 @@ impl crate::MusicDesk {
             },
             kind: input.kind,
             required: input.required,
+            advanced: input.advanced,
             _subscriptions: Vec::new(),
         };
         for field in [
@@ -1586,6 +1727,7 @@ impl crate::MusicDesk {
             label: format!("参数 {index}"),
             kind: InputKind::Text,
             required: false,
+            advanced: false,
             default_value: None,
             placeholder: Some("请输入内容".into()),
             validation: None,
@@ -1601,6 +1743,29 @@ impl crate::MusicDesk {
             self.workbench_action_input_rows.remove(index);
             cx.notify();
         }
+    }
+
+    fn workbench_move_action_input(
+        &mut self,
+        index: usize,
+        target: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !reorder_item(&mut self.workbench_action_input_rows, index, target) {
+            return;
+        }
+        let expanded = &mut self.workbench_ui.action_param_validation_expanded;
+        let index_expanded = expanded.remove(&index);
+        let target_expanded = expanded.remove(&target);
+        if index_expanded {
+            expanded.insert(target);
+        }
+        if target_expanded {
+            expanded.insert(index);
+        }
+        self.workbench_sync_to_source(window, cx);
+        cx.notify();
     }
 
     pub(crate) fn workbench_set_action_input_kind(
@@ -1644,6 +1809,13 @@ impl crate::MusicDesk {
         }
     }
 
+    fn workbench_toggle_action_input_advanced(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(input) = self.workbench_action_input_rows.get_mut(index) {
+            input.advanced = !input.advanced;
+            cx.notify();
+        }
+    }
+
     fn workbench_flow_inputs_from_editor(&self, cx: &App) -> Result<Vec<ActionInput>> {
         self.workbench_flow_input_rows
             .iter()
@@ -1658,6 +1830,7 @@ impl crate::MusicDesk {
             label: format!("输入 {index}"),
             kind: InputKind::Text,
             required: false,
+            advanced: false,
             default_value: None,
             placeholder: Some("运行时填写".into()),
             validation: None,
@@ -1740,12 +1913,28 @@ impl crate::MusicDesk {
         }
     }
 
+    pub(crate) fn workbench_toggle_flow_input_advanced(
+        &mut self,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(input) = self.workbench_flow_input_rows.get_mut(index) {
+            input.advanced = !input.advanced;
+            cx.notify();
+        }
+    }
+
     pub(crate) fn workbench_load_flow_inputs(
         &mut self,
         flow: &Workflow,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.workbench_ui
+            .flow_version_input
+            .update(cx, |input, cx| {
+                input.set_value(flow.version.clone(), window, cx);
+            });
         self.workbench_flow_input_rows = flow
             .runtime_inputs
             .iter()
@@ -1918,87 +2107,7 @@ impl crate::MusicDesk {
     }
 
     fn workbench_import_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.folder_dialog_open {
-            return;
-        }
-        self.folder_dialog_open = true;
-        let dialog = crate::folder_dialog::build(window)
-            .add_filter("MusicDesk 动作 / 批量动作包", &["js", "json", "zip"]);
-        let runtime = self.runtime.clone();
-        cx.spawn(async move |this, cx| {
-            let imported = if let Some(files) = dialog.pick_files().await {
-                let paths: Vec<PathBuf> = files.into_iter().map(|f| f.path().to_owned()).collect();
-                runtime
-                    .spawn_blocking(move || -> anyhow::Result<Vec<CustomAction>> {
-                        let mut out = Vec::new();
-                        for path in paths {
-                            let bytes = std::fs::read(&path)?;
-                            if path
-                                .extension()
-                                .is_some_and(|e| e.eq_ignore_ascii_case("js"))
-                            {
-                                let text = String::from_utf8(bytes)
-                                    .context("动作代码文件必须是 UTF-8 编码")?;
-                                out.push(action_source::parse_action_source(&text, None)?);
-                            } else if path
-                                .extension()
-                                .is_some_and(|e| e.eq_ignore_ascii_case("json"))
-                            {
-                                if let Ok(batch) =
-                                    serde_json::from_slice::<ActionBatchBundle>(&bytes)
-                                {
-                                    for mut a in batch.actions {
-                                        if a.implementation_hash.is_empty() {
-                                            a.implementation_hash =
-                                                implementation_digest(&a.code, &a.implementation);
-                                        }
-                                        validate_action(&a)?;
-                                        out.push(a);
-                                    }
-                                } else if let Ok(list) =
-                                    serde_json::from_slice::<Vec<CustomAction>>(&bytes)
-                                {
-                                    for a in list {
-                                        validate_action(&a)?;
-                                        out.push(a);
-                                    }
-                                } else {
-                                    let single: CustomAction = serde_json::from_slice(&bytes)
-                                        .context("无法解析动作 JSON 文件")?;
-                                    validate_action(&single)?;
-                                    out.push(single);
-                                }
-                            } else {
-                                out.push(decode_action_package(&bytes)?);
-                            }
-                        }
-                        if out.is_empty() {
-                            anyhow::bail!("所选文件中没有可导入的动作");
-                        }
-                        Ok(out)
-                    })
-                    .await
-                    .ok()
-            } else {
-                None
-            };
-            let _ = this.update(cx, |this, cx| {
-                this.folder_dialog_open = false;
-                if let Some(result) = imported {
-                    match result {
-                        Ok(actions) => {
-                            this.workbench_pending_action_import = Some(PendingActionImport {
-                                actions,
-                                preserve_groups: true,
-                            });
-                        }
-                        Err(error) => this.show_toast(&format!("动作导入失败：{error}"), true, cx),
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        self.open_unified_import(window, cx);
     }
 
     fn render_action_import_review(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -2007,6 +2116,18 @@ impl crate::MusicDesk {
         };
         let count = pending.actions.len();
         let preserve_groups = pending.preserve_groups;
+        let conflicts = pending
+            .actions
+            .iter()
+            .filter_map(|action| {
+                let mut action = action.clone();
+                if !preserve_groups {
+                    action.group.clear();
+                }
+                self.workbench_state.action_import_conflict(&action)
+            })
+            .collect::<Vec<_>>();
+        let force = !conflicts.is_empty();
         let has_any_group = pending.actions.iter().any(|a| !a.group.trim().is_empty());
         let existing_count = pending
             .actions
@@ -2149,7 +2270,7 @@ impl crate::MusicDesk {
                             ),
                     )
                     .child(ui::dialog_footer(
-                        Some("导入前请核对动作来源".into()),
+                        force.then(|| format!("版本未提高，内容有差异。{}", conflicts.join("；"))),
                         vec![
                             ui::button("workbench-action-import-cancel", "取消")
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -2160,7 +2281,9 @@ impl crate::MusicDesk {
                             ui::primary_button(
                                 "workbench-action-import-confirm",
                                 "check",
-                                if count == 1 {
+                                if force {
+                                    "强制覆盖"
+                                } else if count == 1 {
                                     if existing_count > 0 {
                                         "替换动作"
                                     } else {
@@ -2170,8 +2293,8 @@ impl crate::MusicDesk {
                                     "确认批量导入"
                                 },
                             )
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.workbench_confirm_action_import(window, cx)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.workbench_confirm_action_import(force, window, cx)
                             }))
                             .into_any_element(),
                         ],
@@ -2180,7 +2303,12 @@ impl crate::MusicDesk {
             .into_any_element()
     }
 
-    fn workbench_confirm_action_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn workbench_confirm_action_import(
+        &mut self,
+        force: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(pending) = self.workbench_pending_action_import.take() else {
             return;
         };
@@ -2191,7 +2319,7 @@ impl crate::MusicDesk {
             if !pending.preserve_groups {
                 action.group.clear();
             }
-            if let Err(error) = candidate.install_revision(action, true) {
+            if let Err(error) = candidate.install_imported_action(action, force) {
                 self.show_toast(&error.to_string(), true, cx);
                 return;
             }
@@ -2257,6 +2385,8 @@ impl crate::MusicDesk {
             .map(|flow| flow.name.as_str())
             .collect::<Vec<_>>()
             .join("、");
+        let conflicts = self.workbench_state.flow_import_conflicts(bundle);
+        let force = !conflicts.is_empty();
         ui::modal_scrim("workbench-flow-import-review")
             .children(ui::layout_probe("workbench-flow-import-review"))
             .child(ui::dialog_entrance(
@@ -2292,6 +2422,12 @@ impl crate::MusicDesk {
                             .flex_col()
                             .gap(px(8.))
                             .child(label(format!("流程：{flow_summary}")))
+                            .when(force, |view| {
+                                view.child(label(format!(
+                                    "版本未提高，内容有差异。{}",
+                                    conflicts.join("；")
+                                )))
+                            })
                             .child(label("包含的动作"))
                             .child(
                                 div()
@@ -2303,7 +2439,7 @@ impl crate::MusicDesk {
                             ),
                     )
                     .child(ui::dialog_footer(
-                        Some("已有同 ID 动作不会被替换".into()),
+                        None,
                         vec![
                             ui::button("workbench-flow-import-cancel", "取消")
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -2314,13 +2450,15 @@ impl crate::MusicDesk {
                             ui::primary_button(
                                 "workbench-flow-import-confirm",
                                 "check",
-                                "安装并导入",
+                                if force {
+                                    "强制覆盖"
+                                } else {
+                                    "安装并导入"
+                                },
                             )
-                            .on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.workbench_confirm_flow_import(cx)
-                                }),
-                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.workbench_confirm_flow_import(force, cx)
+                            }))
                             .into_any_element(),
                         ],
                     )),
@@ -2328,28 +2466,15 @@ impl crate::MusicDesk {
             .into_any_element()
     }
 
-    fn workbench_confirm_flow_import(&mut self, cx: &mut Context<Self>) {
+    fn workbench_confirm_flow_import(&mut self, force: bool, cx: &mut Context<Self>) {
         let Some(bundle) = self.workbench_pending_flow_import.take() else {
             return;
         };
         let mut candidate = self.workbench_state.clone();
-        for action in bundle.custom_actions {
-            if let Err(error) = candidate.install_revision(action, false) {
-                self.show_toast(&error.to_string(), true, cx);
-                return;
-            }
-        }
-        let mut selected = None;
-        for mut flow in bundle.workflows {
-            if candidate
-                .workflows
-                .iter()
-                .any(|existing| existing.id == flow.id)
-            {
-                flow.id = new_id();
-            }
-            selected = Some(flow.id.clone());
-            candidate.workflows.push(flow);
+        let selected = bundle.workflows.last().map(|flow| flow.id.clone());
+        if let Err(error) = candidate.install_imported_bundle(bundle, force) {
+            self.show_toast(&error.to_string(), true, cx);
+            return;
         }
         if !self.workbench_apply_candidate(candidate, cx) {
             return;
@@ -2992,9 +3117,9 @@ impl crate::MusicDesk {
             None
         } else {
             match step_p_raw.parse::<usize>() {
-                Ok(n) if (1..=32).contains(&n) => Some(n),
+                Ok(n) if (1..=64).contains(&n) => Some(n),
                 _ => {
-                    self.show_toast("步骤并行度应为 1 到 32 的整数（留空继承流程）", true, cx);
+                    self.show_toast("步骤并行度应为 1 到 64 的整数（留空继承流程）", true, cx);
                     return false;
                 }
             }
@@ -3075,8 +3200,11 @@ impl crate::MusicDesk {
             plan: None,
             report: None,
             row_limit: 100,
+            selecting_tracks: false,
+            output_review: None,
             show_steps: false,
             show_log: true,
+            show_advanced_inputs: false,
             permission_confirmed: false,
             open_choice: None,
             busy: false,
@@ -3126,7 +3254,25 @@ impl crate::MusicDesk {
         let inputs = match self.workbench_run_input_values(cx) {
             Ok(values) => values,
             Err(error) => {
+                let revisions = self.workbench_action_revisions();
+                let adv_err = self.workbench_run_dialog.as_ref().is_some_and(|dialog| {
+                    dialog.flow.runtime_inputs.iter().any(|param| {
+                        is_advanced_input(param)
+                            && dialog.fields.get(&param.id).is_some_and(|field| {
+                                run_input_value(
+                                    dialog,
+                                    param,
+                                    field.read(cx).value().as_ref(),
+                                    &revisions,
+                                )
+                                .is_err()
+                            })
+                    })
+                });
                 if let Some(dialog) = self.workbench_run_dialog.as_mut() {
+                    if adv_err {
+                        dialog.show_advanced_inputs = true;
+                    }
                     dialog.error = Some(format!("{error:#}"));
                 }
                 cx.notify();
@@ -3175,7 +3321,7 @@ impl crate::MusicDesk {
         cx.notify();
     }
 
-    fn workbench_execute_from_dialog(&mut self, cx: &mut Context<Self>) {
+    fn workbench_execute_from_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(dialog) = self.workbench_run_dialog.as_ref() else {
             return;
         };
@@ -3195,18 +3341,37 @@ impl crate::MusicDesk {
         }
         let inputs = self.workbench_run_input_values(cx);
         let actions = self.workbench_action_revisions();
+        let adv_err = inputs.is_err()
+            && self.workbench_run_dialog.as_ref().is_some_and(|dialog| {
+                dialog.flow.runtime_inputs.iter().any(|param| {
+                    is_advanced_input(param)
+                        && dialog.fields.get(&param.id).is_some_and(|field| {
+                            run_input_value(
+                                dialog,
+                                param,
+                                field.read(cx).value().as_ref(),
+                                &actions,
+                            )
+                            .is_err()
+                        })
+                })
+            });
         let Some(dialog) = self.workbench_run_dialog.as_mut() else {
             return;
         };
         let inputs = match inputs {
             Ok(inputs) => inputs,
             Err(error) => {
+                if adv_err {
+                    dialog.show_advanced_inputs = true;
+                }
                 dialog.error = Some(format!("{error:#}"));
                 cx.notify();
                 return;
             }
         };
         let reviewed = dialog.plan.take();
+        let no_previous_preview = reviewed.is_none();
         dialog.permission_confirmed = false;
         let flow = dialog.flow.clone();
         let dialog_id = dialog.id.clone();
@@ -3219,7 +3384,7 @@ impl crate::MusicDesk {
         dialog.executing = true;
         dialog.error = None;
         dialog.row_limit = 100;
-        let progress = Arc::new(run_plan::RunProgress::default());
+        let progress = Arc::new(run_plan::RunProgress::interactive());
         progress.set_stage("正在预检输入和目标路径…");
         dialog.progress = progress.clone();
         self.workbench_ui.run_log_limit = 100;
@@ -3229,29 +3394,42 @@ impl crate::MusicDesk {
         let preflight = runtime.spawn_blocking({
             let flow = flow.clone();
             move || {
-                if let Some(reviewed) = reviewed {
+                if let Some(reviewed) = &reviewed {
                     reviewed.check_paths()?;
                 }
-                let plan = RunPlan::prepare(&files, &flow, &actions, &inputs);
-                Ok::<_, anyhow::Error>(plan)
+                let mut plan = RunPlan::prepare(&files, &flow, &actions, &inputs);
+                let playlist_changed = reviewed.is_some_and(|reviewed| {
+                    if plan.playlist_tracks == reviewed.playlist_tracks {
+                        plan.excluded_tracks = reviewed.excluded_tracks;
+                        false
+                    } else {
+                        plan.download_stage.is_some()
+                    }
+                });
+                let needs_selection = no_previous_preview
+                    && plan.download_stage.is_some()
+                    && !plan.playlist_tracks.is_empty();
+                Ok::<_, anyhow::Error>((plan, playlist_changed, needs_selection))
             }
         });
         let poll_id = dialog_id.clone();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(150))
                     .await;
                 let keep_going = this
-                    .update(cx, |this, cx| {
-                        let active = this
+                    .update_in(cx, |this, window, cx| {
+                        let Some(dialog) = this
                             .workbench_run_dialog
-                            .as_ref()
-                            .is_some_and(|d| d.id == poll_id && d.executing);
-                        if active {
-                            cx.notify();
-                        }
-                        active
+                            .as_mut()
+                            .filter(|d| d.id == poll_id && d.executing)
+                        else {
+                            return false;
+                        };
+                        dialog.update_output_review(window, cx);
+                        cx.notify();
+                        true
                     })
                     .unwrap_or(false);
                 if !keep_going {
@@ -3263,14 +3441,17 @@ impl crate::MusicDesk {
         cx.spawn(async move |this, cx| {
             let run_id = dialog_id.clone();
             let result = async {
-                let plan = preflight.await.context("工作流预检任务异常")??;
+                let (plan, playlist_changed, needs_selection) =
+                    preflight.await.context("工作流预检任务异常")??;
                 if progress.is_cancelled() {
                     bail!("任务已取消");
                 }
-                if plan.requires_review()
-                    && !grant
-                        .as_ref()
-                        .is_some_and(|grant| plan.matches_grant(grant))
+                if playlist_changed
+                    || needs_selection
+                    || plan.requires_review()
+                        && !grant
+                            .as_ref()
+                            .is_some_and(|grant| plan.matches_grant(grant))
                 {
                     this.update(cx, |this, cx| {
                         if let Some(dialog) = this
@@ -3282,6 +3463,9 @@ impl crate::MusicDesk {
                             dialog.busy = false;
                             dialog.executing = false;
                             dialog.permission_confirmed = false;
+                            if playlist_changed {
+                                dialog.error = Some("歌单曲目已变化，请重新确认选曲。".into());
+                            }
                             cx.notify();
                         }
                     })?;
@@ -3346,6 +3530,7 @@ impl crate::MusicDesk {
                 {
                     dialog.busy = false;
                     dialog.executing = false;
+                    dialog.output_review = None;
                     dialog.report = Some(report);
                 }
                 this.workbench_load_run_history(cx);
@@ -3795,49 +3980,7 @@ impl crate::MusicDesk {
     }
 
     pub(crate) fn workbench_import_flow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.folder_dialog_open {
-            return;
-        }
-        self.folder_dialog_open = true;
-        let dialog = crate::folder_dialog::build(window).add_filter("MusicDesk 流程", &["json"]);
-        let runtime = self.runtime.clone();
-        cx.spawn(async move |this, cx| {
-            let picked = dialog.pick_file().await;
-            let imported = if let Some(file) = picked {
-                let path = file.path().to_owned();
-                runtime
-                    .spawn_blocking(move || {
-                        let bytes = std::fs::read(path)?;
-                        if bytes.len() > 16 * 1024 * 1024 {
-                            anyhow::bail!("流程包超过16 MiB");
-                        }
-                        WorkflowBundle::decode(&bytes)
-                    })
-                    .await
-                    .ok()
-            } else {
-                None
-            };
-            let _ = this.update(cx, |this, cx| {
-                this.folder_dialog_open = false;
-                if let Some(result) = imported {
-                    match result {
-                        Ok(bundle) => {
-                            if let Err(error) =
-                                validate_bundle_actions(&bundle, &this.workbench_action_revisions())
-                            {
-                                this.show_toast(&error.to_string(), true, cx);
-                            } else {
-                                this.workbench_pending_flow_import = Some(bundle);
-                            }
-                        }
-                        Err(error) => this.show_toast(&format!("流程导入失败：{error}"), true, cx),
-                    }
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+        self.open_unified_import(window, cx);
     }
 }
 
@@ -3853,14 +3996,27 @@ pub struct RunDialog {
     plan: Option<RunPlan>,
     report: Option<ExecutionReport>,
     row_limit: usize,
+    selecting_tracks: bool,
+    output_review: Option<run_view::OutputReviewEditor>,
     show_steps: bool,
     show_log: bool,
+    pub(super) show_advanced_inputs: bool,
     permission_confirmed: bool,
     open_choice: Option<String>,
     pub busy: bool,
     executing: bool,
     pub(crate) progress: Arc<run_plan::RunProgress>,
     pub error: Option<String>,
+}
+
+impl Drop for RunDialog {
+    fn drop(&mut self) {
+        if self.executing {
+            self.progress
+                .cancelled
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
 }
 
 fn run_input_value(
@@ -4003,6 +4159,15 @@ fn step_from_action(action: &CustomAction) -> WorkflowStep {
     }
 }
 
+fn supports_output_review(action: &CustomAction) -> bool {
+    matches!(action.implementation, ActionImplementation::Script { .. })
+        && !matches!(
+            action.target,
+            ActionTarget::AudioFile | ActionTarget::MusicLibrary
+        )
+        && !action.outputs.is_empty()
+}
+
 /// Numbered block header used by the action designer.
 fn revision_label(step: &WorkflowStep, revisions: &[CustomAction]) -> String {
     resolve_action(step, revisions)
@@ -4042,6 +4207,50 @@ fn validation_field(control: impl IntoElement, error: Option<String>) -> Div {
                     .child(message),
             )
         })
+}
+
+pub(crate) fn is_advanced_input(input: &ActionInput) -> bool {
+    input.advanced
+        && (!input.required
+            || input
+                .default_value
+                .as_deref()
+                .is_some_and(|value| !value.trim().is_empty()))
+}
+
+pub(crate) fn default_json_value(input: &ActionInput) -> serde_json::Value {
+    action_input_default(input).unwrap_or_default()
+}
+
+pub(crate) fn value_differs_from_default(
+    input: &ActionInput,
+    current: Option<&serde_json::Value>,
+) -> bool {
+    let Some(current) = current else {
+        return false;
+    };
+    let default = default_json_value(input);
+    let is_empty = |value: &serde_json::Value| {
+        value.is_null()
+            || value.as_str().is_some_and(|text| text.trim().is_empty())
+            || (matches!(input.kind, InputKind::MultiChoice | InputKind::Arguments)
+                && value.as_array().is_some_and(Vec::is_empty))
+    };
+    if is_empty(current) || is_empty(&default) {
+        return is_empty(current) != is_empty(&default);
+    }
+    if input.kind == InputKind::Number
+        && let (Some(current), Some(default)) = (current.as_number(), default.as_number())
+    {
+        return !input_validation::compare_numbers(current, default).is_eq();
+    }
+    if input.kind == InputKind::MultiChoice
+        && let (Some(current), Some(default)) = (current.as_array(), default.as_array())
+    {
+        return current.iter().any(|choice| !default.contains(choice))
+            || default.iter().any(|choice| !current.contains(choice));
+    }
+    current != &default
 }
 
 fn action_input_default(input: &ActionInput) -> Option<serde_json::Value> {
@@ -4602,6 +4811,7 @@ impl Default for WorkflowEdge {
 pub struct Workflow {
     pub id: String,
     pub name: String,
+    pub version: String,
     pub parallelism: usize,
     pub enabled: bool,
     pub steps: Vec<WorkflowStep>,
@@ -4623,6 +4833,10 @@ fn default_true() -> bool {
     true
 }
 
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
 pub(super) const BUILTIN_WORKFLOW_TEMPLATES: [&str; 3] = [
     "歌单 / TXT 并发下载并自动匹配标签",
     "目录音频自动匹配、重命名与归档",
@@ -4631,6 +4845,11 @@ pub(super) const BUILTIN_WORKFLOW_TEMPLATES: [&str; 3] = [
 
 fn builtin_workflow_template(index: usize) -> Option<Workflow> {
     use serde_json::json;
+    let template_input = |action_id, input_id| {
+        builtin_action_definition(action_id)
+            .and_then(|action| action.inputs.into_iter().find(|input| input.id == input_id))
+            .expect("built-in workflow input must reference a built-in action input")
+    };
     match index {
         0 => {
             let s1_id = "parse".to_owned();
@@ -4639,6 +4858,7 @@ fn builtin_workflow_template(index: usize) -> Option<Workflow> {
             Some(Workflow {
                 id: new_id(),
                 name: BUILTIN_WORKFLOW_TEMPLATES[0].into(),
+                version: default_workflow_version(),
                 parallelism: 4,
                 enabled: true,
                 requires_files: false,
@@ -4649,6 +4869,7 @@ fn builtin_workflow_template(index: usize) -> Option<Workflow> {
                         label: "歌单链接或 TXT 路径".into(),
                         kind: InputKind::Text,
                         required: true,
+                        advanced: false,
                         default_value: None,
                         placeholder: Some(
                             "网易云/QQ歌单链接，或每行“歌名 - 歌手”的 .txt 文件路径".into(),
@@ -4661,11 +4882,18 @@ fn builtin_workflow_template(index: usize) -> Option<Workflow> {
                         label: "保存目录".into(),
                         kind: InputKind::Folder,
                         required: true,
+                        advanced: false,
                         default_value: None,
                         placeholder: Some("选择歌曲下载保存目录".into()),
                         choices: Vec::new(),
                         validation: None,
                     },
+                    template_input("musicdesk.download_tracks", "quality"),
+                    ActionInput {
+                        default_value: Some("100".into()),
+                        ..template_input("musicdesk.parse_playlist", "limit")
+                    },
+                    template_input("musicdesk.download_tracks", "platform"),
                 ],
                 steps: vec![
                     WorkflowStep {
@@ -4675,9 +4903,10 @@ fn builtin_workflow_template(index: usize) -> Option<Workflow> {
                         enabled: true,
                         parameters: serde_json::Map::from_iter([
                             ("url".into(), json!({"$input": "playlist_source"})),
-                            ("limit".into(), json!(100)),
+                            ("limit".into(), json!({"$input": "limit"})),
                         ]),
                         on_error: ErrorPolicy::Stop,
+                        review_output: false,
                         parallelism: None,
                         x: Some(40),
                         y: Some(80),
@@ -4693,8 +4922,8 @@ fn builtin_workflow_template(index: usize) -> Option<Workflow> {
                                 json!({"$from": {"step": s1_id, "output": "tracks"}}),
                             ),
                             ("output_dir".into(), json!({"$input": "output_dir"})),
-                            ("quality".into(), json!("lossless")),
-                            ("platform".into(), json!("auto")),
+                            ("quality".into(), json!({"$input": "quality"})),
+                            ("platform".into(), json!({"$input": "platform"})),
                             ("allow_downgrade".into(), json!(true)),
                             ("skip_existing".into(), json!(true)),
                             ("target_size_mb".into(), json!(0)),
@@ -4703,6 +4932,7 @@ fn builtin_workflow_template(index: usize) -> Option<Workflow> {
                             ("max_probe_downloads".into(), json!(2)),
                         ]),
                         on_error: ErrorPolicy::Continue,
+                        review_output: false,
                         parallelism: Some(4),
                         x: Some(360),
                         y: Some(80),
@@ -4719,6 +4949,7 @@ fn builtin_workflow_template(index: usize) -> Option<Workflow> {
                             ("save_lrc".into(), json!(false)),
                         ]),
                         on_error: ErrorPolicy::Continue,
+                        review_output: false,
                         parallelism: Some(6),
                         x: Some(680),
                         y: Some(80),
@@ -4736,6 +4967,7 @@ fn builtin_workflow_template(index: usize) -> Option<Workflow> {
         1 => Some(Workflow {
             id: new_id(),
             name: BUILTIN_WORKFLOW_TEMPLATES[1].into(),
+            version: default_workflow_version(),
             parallelism: 4,
             enabled: true,
             requires_files: false,
@@ -4746,6 +4978,7 @@ fn builtin_workflow_template(index: usize) -> Option<Workflow> {
                     label: "来源目录".into(),
                     kind: InputKind::Folder,
                     required: true,
+                    advanced: false,
                     default_value: None,
                     placeholder: Some("选择待整理音频目录".into()),
                     choices: Vec::new(),
@@ -4756,11 +4989,13 @@ fn builtin_workflow_template(index: usize) -> Option<Workflow> {
                     label: "归档根目录".into(),
                     kind: InputKind::Folder,
                     required: true,
+                    advanced: false,
                     default_value: None,
                     placeholder: Some("按 歌手/专辑 归档的目标根目录".into()),
                     choices: Vec::new(),
                     validation: None,
                 },
+                template_input("musicdesk.auto_match", "overwrite"),
             ],
             steps: vec![
                 WorkflowStep {
@@ -4773,6 +5008,7 @@ fn builtin_workflow_template(index: usize) -> Option<Workflow> {
                         json!({"$input": "source_dir"}),
                     )]),
                     on_error: ErrorPolicy::Stop,
+                    review_output: false,
                     parallelism: None,
                     x: Some(40),
                     y: Some(80),
@@ -4784,11 +5020,12 @@ fn builtin_workflow_template(index: usize) -> Option<Workflow> {
                     enabled: true,
                     parameters: serde_json::Map::from_iter([
                         ("scope".into(), json!("all")),
-                        ("overwrite".into(), json!("blank_only")),
+                        ("overwrite".into(), json!({"$input": "overwrite"})),
                         ("embed_lyrics".into(), json!(true)),
                         ("save_lrc".into(), json!(false)),
                     ]),
                     on_error: ErrorPolicy::Continue,
+                    review_output: false,
                     parallelism: Some(6),
                     x: Some(340),
                     y: Some(80),
@@ -4803,6 +5040,7 @@ fn builtin_workflow_template(index: usize) -> Option<Workflow> {
                         json!("{artist} - {title}.{ext}"),
                     )]),
                     on_error: ErrorPolicy::Stop,
+                    review_output: false,
                     parallelism: None,
                     x: Some(640),
                     y: Some(80),
@@ -4817,6 +5055,7 @@ fn builtin_workflow_template(index: usize) -> Option<Workflow> {
                         json!("{input:archive_dir}/{artist}/{album}"),
                     )]),
                     on_error: ErrorPolicy::Stop,
+                    review_output: false,
                     parallelism: None,
                     x: Some(940),
                     y: Some(80),
@@ -4827,11 +5066,12 @@ fn builtin_workflow_template(index: usize) -> Option<Workflow> {
         2 => Some(Workflow {
             id: new_id(),
             name: BUILTIN_WORKFLOW_TEMPLATES[2].into(),
+            version: default_workflow_version(),
             parallelism: 6,
             enabled: true,
             requires_files: true,
             work_files: Some(WorkFilePolicy::Required),
-            runtime_inputs: Vec::new(),
+            runtime_inputs: vec![template_input("musicdesk.auto_match", "overwrite")],
             steps: vec![
                 WorkflowStep {
                     id: "filter".into(),
@@ -4843,6 +5083,7 @@ fn builtin_workflow_template(index: usize) -> Option<Workflow> {
                         ("operator".into(), json!("empty")),
                     ]),
                     on_error: ErrorPolicy::Stop,
+                    review_output: false,
                     parallelism: None,
                     x: Some(40),
                     y: Some(80),
@@ -4854,11 +5095,12 @@ fn builtin_workflow_template(index: usize) -> Option<Workflow> {
                     enabled: true,
                     parameters: serde_json::Map::from_iter([
                         ("scope".into(), json!("all")),
-                        ("overwrite".into(), json!("blank_only")),
+                        ("overwrite".into(), json!({"$input": "overwrite"})),
                         ("embed_lyrics".into(), json!(true)),
                         ("save_lrc".into(), json!(false)),
                     ]),
                     on_error: ErrorPolicy::Continue,
+                    review_output: false,
                     parallelism: Some(6),
                     x: Some(360),
                     y: Some(80),
@@ -4875,6 +5117,7 @@ impl Default for Workflow {
         Self {
             id: new_id(),
             name: "新建流程".into(),
+            version: default_workflow_version(),
             parallelism: 4,
             enabled: false,
             steps: Vec::new(),
@@ -4884,6 +5127,10 @@ impl Default for Workflow {
             runtime_inputs: Vec::new(),
         }
     }
+}
+
+fn default_workflow_version() -> String {
+    "1.0.0".into()
 }
 
 impl Workflow {
@@ -4933,7 +5180,9 @@ pub struct WorkflowStep {
     pub enabled: bool,
     pub parameters: serde_json::Map<String, serde_json::Value>,
     pub on_error: ErrorPolicy,
-    /// Optional per-step concurrency override (1..=32); `None` inherits `Workflow::parallelism`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub review_output: bool,
+    /// Optional per-step concurrency override (1..=64); `None` inherits `Workflow::parallelism`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parallelism: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4951,6 +5200,7 @@ impl Default for WorkflowStep {
             enabled: true,
             parameters: serde_json::Map::new(),
             on_error: ErrorPolicy::Stop,
+            review_output: false,
             parallelism: None,
             x: None,
             y: None,
@@ -5260,6 +5510,8 @@ pub struct ActionInput {
     pub label: String,
     pub kind: InputKind,
     pub required: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub advanced: bool,
     pub default_value: Option<String>,
     #[serde(default)]
     pub placeholder: Option<String>,
@@ -5538,7 +5790,7 @@ fn script_http_get_bytes(
     let client = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
         .connect_timeout(std::time::Duration::from_secs(8))
-        .user_agent("MusicDesk-Action/2.0")
+        .user_agent(run_plan::PLAYLIST_USER_AGENT)
         .build()?;
     let mut req = client.get(url);
     if let Some(map) = headers {
@@ -5676,6 +5928,7 @@ mod download_naming_tests {
             title: "歌曲".into(),
             artist: "歌手".into(),
             album: "专辑".into(),
+            ..Default::default()
         };
         assert_eq!(
             track.preview_path(Path::new("music"), "lossless", None, &settings),
@@ -5693,12 +5946,48 @@ struct ScriptDownloadOptions {
     allow_downgrade: bool,
     size_policy: Option<crate::domain::SizeSelectionPolicy>,
     concurrency: Option<usize>,
+    filename_template: Option<String>,
+    connections: Option<usize>,
+}
+
+fn nonempty_string(value: Option<&serde_json::Value>) -> Option<String> {
+    value
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+}
+
+fn parse_download_connections(value: Option<&serde_json::Value>) -> Result<Option<usize>> {
+    value
+        .filter(|value| !value.is_null())
+        .map(|value| {
+            value
+                .as_u64()
+                .or_else(|| value.as_str()?.parse().ok())
+                .filter(|connections| (1..=16).contains(connections))
+                .map(|connections| connections as usize)
+                .context("单曲连接数必须为 1 到 16 的整数")
+        })
+        .transpose()
+}
+
+impl ScriptDownloadOptions {
+    fn settings(&self, mut settings: crate::settings::AppSettings) -> crate::settings::AppSettings {
+        if let Some(template) = &self.filename_template {
+            settings.download_filename_template.clone_from(template);
+        }
+        if let Some(connections) = self.connections {
+            settings.download_connections = connections;
+        }
+        settings
+    }
 }
 
 fn parse_script_download_options(
     quality_or_opts: &serde_json::Value,
     skip_existing_arg: &serde_json::Value,
-) -> (String, ScriptDownloadOptions) {
+) -> Result<(String, ScriptDownloadOptions)> {
     let default_skip = skip_existing_arg.as_bool().unwrap_or(true);
     if let Some(obj) = quality_or_opts.as_object() {
         let quality = obj
@@ -5713,7 +6002,7 @@ fn parse_script_download_options(
             .and_then(serde_json::Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"))
-            .map(str::to_ascii_lowercase);
+            .map(str::to_owned);
         let skip_existing = obj
             .get("skipExisting")
             .or_else(|| obj.get("skip_existing"))
@@ -5766,7 +6055,7 @@ fn parse_script_download_options(
             .get("concurrency")
             .and_then(serde_json::Value::as_u64)
             .map(|n| (n as usize).clamp(1, 8));
-        (
+        Ok((
             quality,
             ScriptDownloadOptions {
                 platform,
@@ -5774,8 +6063,13 @@ fn parse_script_download_options(
                 allow_downgrade,
                 size_policy,
                 concurrency,
+                filename_template: nonempty_string(
+                    obj.get("filenameTemplate")
+                        .or_else(|| obj.get("filename_template")),
+                ),
+                connections: parse_download_connections(obj.get("connections"))?,
             },
-        )
+        ))
     } else {
         let quality = quality_or_opts
             .as_str()
@@ -5783,7 +6077,7 @@ fn parse_script_download_options(
             .filter(|s| !s.is_empty())
             .unwrap_or("lossless")
             .to_owned();
-        (
+        Ok((
             quality,
             ScriptDownloadOptions {
                 platform: None,
@@ -5791,8 +6085,10 @@ fn parse_script_download_options(
                 allow_downgrade: true,
                 size_policy: None,
                 concurrency: None,
+                filename_template: None,
+                connections: None,
             },
-        )
+        ))
     }
 }
 
@@ -5800,9 +6096,7 @@ fn parse_script_download_options(
 pub(super) async fn download_one_track(
     provider: &crate::provider::ChkszProvider,
     downloader: &crate::download::DownloadManager,
-    title: &str,
-    artist: &str,
-    album: &str,
+    track: &run_plan::PlaylistTrack,
     direct_song: Option<crate::domain::Song>,
     output_dir: &Path,
     quality: &str,
@@ -5812,11 +6106,17 @@ pub(super) async fn download_one_track(
     size_policy: Option<&crate::domain::SizeSelectionPolicy>,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> crate::domain::DownloadOutcome {
+    let (title, artist, album) = (
+        track.title.as_str(),
+        track.artist.as_str(),
+        track.album.as_str(),
+    );
     let song = if let Some(song) = direct_song {
         song
     } else {
         let query = format!("{title} {artist}").trim().to_owned();
-        let enabled = match platform_filter {
+        let platform_hint = platform_filter.map(str::to_ascii_lowercase);
+        let enabled = match platform_hint.as_deref() {
             Some("netease") => [true, false, false],
             Some("qq") => [false, true, false],
             Some("kugou") => [false, false, true],
@@ -5826,15 +6126,61 @@ pub(super) async fn download_one_track(
             Ok((songs, _)) => {
                 let best = songs
                     .into_iter()
-                    .filter(|s| platform_filter.is_none_or(|p| s.platform.eq_ignore_ascii_case(p)))
+                    .filter(|s| {
+                        platform_filter.is_none_or(|filter| {
+                            s.platform.eq_ignore_ascii_case(filter)
+                                || crate::plugins::song_source_key(s).eq_ignore_ascii_case(filter)
+                                || crate::plugins::song_source_key(s)
+                                    .split_once(':')
+                                    .is_some_and(|(plugin, _)| plugin.eq_ignore_ascii_case(filter))
+                        })
+                    })
                     .max_by(|a, b| {
-                        let score = |s: &crate::domain::Song| {
-                            let mut sc = crate::matching::similarity(title, &s.title) * 0.7;
-                            if !artist.is_empty() {
-                                sc += crate::matching::similarity(artist, &s.artist) * 0.3;
-                            }
-                            sc
-                        };
+                        let score =
+                            |s: &crate::domain::Song| {
+                                if track.platform.as_deref().is_some_and(|platform| {
+                                    s.platform.eq_ignore_ascii_case(platform)
+                                }) && track.id.as_deref().is_some_and(|id| {
+                                    s.id == id
+                                        || serde_json::from_str::<serde_json::Value>(&s.id)
+                                            .ok()
+                                            .is_some_and(|payload| {
+                                                ["id", "songid", "songmid", "mid"].iter().any(
+                                                    |key| {
+                                                        payload.get(key).is_some_and(|value| {
+                                                            value
+                                                                .as_str()
+                                                                .is_some_and(|value| value == id)
+                                                                || value.as_u64().is_some_and(
+                                                                    |value| value.to_string() == id,
+                                                                )
+                                                        })
+                                                    },
+                                                )
+                                            })
+                                }) {
+                                    return 2.0;
+                                }
+                                let mut sc = crate::matching::similarity(title, &s.title) * 0.6;
+                                if !artist.is_empty() {
+                                    sc += crate::matching::similarity(artist, &s.artist) * 0.25;
+                                }
+                                if !album.is_empty() {
+                                    sc += crate::matching::similarity(album, &s.album) * 0.1;
+                                }
+                                if let Some((expected, actual)) =
+                                    track.duration_seconds.zip(s.duration_seconds)
+                                {
+                                    sc += if expected.abs_diff(actual) <= 3 {
+                                        0.05
+                                    } else if expected.abs_diff(actual) > 15 {
+                                        -0.2
+                                    } else {
+                                        0.0
+                                    };
+                                }
+                                sc
+                            };
                         score(a).total_cmp(&score(b))
                     });
                 match best {
@@ -6642,12 +6988,12 @@ fn workbench_host_call(op: &str, arg_json: &str, dry_run: bool) -> Result<serde_
         "download.tracks" | "download.tracksDetailed" => {
             let detailed = op == "download.tracksDetailed";
             let tracks: Vec<run_plan::PlaylistTrack> =
-                serde_json::from_value(args["tracks"].clone()).unwrap_or_default();
+                serde_json::from_value(args["tracks"].clone()).context("下载曲目列表格式无效")?;
             let output_dir =
                 validate_script_abs_path(args["outputDir"].as_str().unwrap_or_default())?;
             let (quality, opts) =
-                parse_script_download_options(&args["quality"], &args["skipExisting"]);
-            let settings = crate::settings::load_settings();
+                parse_script_download_options(&args["quality"], &args["skipExisting"])?;
+            let settings = opts.settings(crate::settings::load_settings());
             if dry_run {
                 let preview: Vec<String> = tracks
                     .iter()
@@ -6730,9 +7076,7 @@ fn workbench_host_call(op: &str, arg_json: &str, dry_run: bool) -> Result<serde_
                                 let outcome = download_one_track(
                                     &provider,
                                     &downloader,
-                                    &track.title,
-                                    &track.artist,
-                                    &track.album,
+                                    &track,
                                     None,
                                     &output_dir,
                                     &quality,
@@ -6784,12 +7128,12 @@ fn workbench_host_call(op: &str, arg_json: &str, dry_run: bool) -> Result<serde_
             let output_dir =
                 validate_script_abs_path(args["outputDir"].as_str().unwrap_or_default())?;
             let (quality, opts) =
-                parse_script_download_options(&args["quality"], &args["skipExisting"]);
+                parse_script_download_options(&args["quality"], &args["skipExisting"])?;
             let query = format!("{} {}", song.title, song.artist).trim().to_owned();
             if query.is_empty() && song.id.trim().is_empty() {
                 bail!("请提供歌曲关键词或曲目对象");
             }
-            let settings = crate::settings::load_settings();
+            let settings = opts.settings(crate::settings::load_settings());
             if dry_run {
                 let preview = preview_download_path(&output_dir, &song, &quality, &settings);
                 return Ok(serde_json::json!({
@@ -6818,9 +7162,13 @@ fn workbench_host_call(op: &str, arg_json: &str, dry_run: bool) -> Result<serde_
             let outcome = rt.block_on(download_one_track(
                 &provider,
                 &downloader,
-                &song.title,
-                &song.artist,
-                &song.album,
+                &run_plan::PlaylistTrack {
+                    title: song.title.clone(),
+                    artist: song.artist.clone(),
+                    album: song.album.clone(),
+                    duration_seconds: song.duration_seconds,
+                    ..Default::default()
+                },
                 direct_song,
                 &output_dir,
                 &quality,
@@ -7041,8 +7389,8 @@ fn evaluate_js_request(
     runtime.set_memory_limit(64 * 1024 * 1024);
     runtime.set_max_stack_size(512 * 1024);
     let js_started = std::time::Instant::now();
-    let process_millis = Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let interrupt_millis = process_millis.clone();
+    let host_millis = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let interrupt_millis = host_millis.clone();
     runtime.set_interrupt_handler(Some(Box::new(move || {
         js_started.elapsed().as_millis().saturating_sub(u128::from(
             interrupt_millis.load(std::sync::atomic::Ordering::Relaxed),
@@ -7069,11 +7417,12 @@ fn evaluate_js_request(
             let result = (|| -> Result<serde_json::Value> {
                 let args = serde_json::from_str(&arg_json)?;
                 let started = std::time::Instant::now();
-                let result = host_api::dispatch(&op, &args, dry_run, &policy, &mut recorded.borrow_mut());
-                if op == "process.run" && !dry_run {
-                    process_millis.fetch_add(started.elapsed().as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
+                let result = host_api::dispatch(&op, &args, dry_run, &policy, &mut recorded.borrow_mut())
+                    .unwrap_or_else(|| workbench_host_call(&op, &arg_json, dry_run));
+                if !dry_run && matches!(op.as_str(), "process.run" | "download.song" | "download.tracks" | "download.tracksDetailed" | "match.autoBatch" | "match.auto") {
+                    host_millis.fetch_add(started.elapsed().as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
                 }
-                result.unwrap_or_else(|| workbench_host_call(&op, &arg_json, dry_run))
+                result
             })();
             match result {
                 Ok(value) => serde_json::json!({ "value": value }).to_string(),
@@ -7400,7 +7749,15 @@ fn run_action_batch(
         .map_or((None, Vec::new()), |(progress, programs)| {
             (Some(progress), programs)
         });
-    let timeout = if approved_programs.is_empty() {
+    let has_long_batch = action
+        .required_capabilities
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .any(|capability| matches!(capability.as_str(), "download_tracks" | "auto_match"));
+    let timeout = if !dry_run && has_long_batch {
+        15 * 60
+    } else if approved_programs.is_empty() {
         30
     } else {
         system_actions::PROGRAM_TIMEOUT_MAX + 30
@@ -7530,6 +7887,12 @@ fn run_action_worker_inner(
     Ok(response)
 }
 
+#[cfg(test)]
+pub(crate) fn check_action_script_syntax(code: &str) -> Result<()> {
+    check_action_syntax(code)
+}
+
+#[cfg(not(test))]
 pub(crate) fn check_action_script_syntax(code: &str) -> Result<()> {
     let request = ActionWorkerRequest {
         code: code.to_owned(),
@@ -7590,6 +7953,13 @@ fn validate_action_output(outputs: &[ActionOutput], value: &serde_json::Value) -
     {
         return Ok(());
     }
+    validate_declared_action_output(outputs, object)
+}
+
+fn validate_declared_action_output(
+    outputs: &[ActionOutput],
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Result<()> {
     for output in outputs {
         let value = object
             .get(&output.id)
@@ -7645,6 +8015,7 @@ pub fn encode_action_package(action: &CustomAction) -> Result<Vec<u8>> {
     Ok(archive.finish()?.into_inner())
 }
 
+#[cfg(test)]
 pub fn decode_action_package(bytes: &[u8]) -> Result<CustomAction> {
     use std::io::Read;
 
@@ -7779,6 +8150,7 @@ impl WorkflowBundle {
         Ok(serde_json::to_vec_pretty(self)?)
     }
 
+    #[cfg(test)]
     pub fn decode(bytes: &[u8]) -> Result<Self> {
         let bundle: Self = serde_json::from_slice(bytes).context("流程文件不是有效的 JSON")?;
         bundle.validate()?;
@@ -7888,7 +8260,9 @@ fn validate_input_definition(input: &ActionInput) -> Result<()> {
     {
         bail!("文本输入提示不能超过512字节：{}", input.label);
     }
-    if input.default_value.is_some() {
+    if let Some(raw) = &input.default_value
+        && (input.required || input.kind != InputKind::Number || !raw.trim().is_empty())
+    {
         let value = action_input_default(input).context("参数默认值类型无效或不在选项中")?;
         input_validation::validate_field(input, Some(&value)).context("默认值无效")?;
     }
@@ -7896,12 +8270,18 @@ fn validate_input_definition(input: &ActionInput) -> Result<()> {
 }
 
 pub fn validate_workflow(workflow: &Workflow, action_ids: &HashSet<&str>) -> Result<()> {
+    if workflow.version.trim().is_empty()
+        || workflow.version.len() > 80
+        || workflow.version.chars().any(char::is_whitespace)
+    {
+        bail!("请输入有效的流程版本，例如 1.0.0");
+    }
     validate_id(&workflow.id, "流程")?;
     if workflow.name.trim().is_empty() {
         bail!("流程名称不能为空");
     }
-    if !(1..=32).contains(&workflow.parallelism) {
-        bail!("流程并行度必须在 1 到 32 之间");
+    if !(1..=64).contains(&workflow.parallelism) {
+        bail!("流程并行度必须在 1 到 64 之间");
     }
     validate_input_schema(&workflow.runtime_inputs)?;
     let mut step_ids = HashSet::new();
@@ -7920,32 +8300,15 @@ pub fn validate_workflow(workflow: &Workflow, action_ids: &HashSet<&str>) -> Res
             bail!("步骤引用的动作版本格式无效：{}", step.action_version);
         }
         if let Some(step_parallelism) = step.parallelism
-            && !(1..=32).contains(&step_parallelism)
+            && !(1..=64).contains(&step_parallelism)
         {
-            bail!("步骤 {} 的并行度必须在 1 到 32 之间", step.id);
+            bail!("步骤 {} 的并行度必须在 1 到 64 之间", step.id);
         }
     }
     Ok(())
 }
 
-fn validate_bundle_actions(bundle: &WorkflowBundle, installed: &[CustomAction]) -> Result<()> {
-    let mut ids = HashSet::new();
-    for action in &bundle.custom_actions {
-        if !ids.insert((&action.id, &action.version)) {
-            bail!("流程包包含重复动作 ID，未导入任何内容");
-        }
-        if installed
-            .iter()
-            .find(|existing| existing.id == action.id && existing.version == action.version)
-            .is_some_and(|existing| existing != action)
-        {
-            bail!("流程包含有内容不同的同 ID 动作，请先在动作管理中处理冲突");
-        }
-    }
-    Ok(())
-}
-
-fn validate_action(action: &CustomAction) -> Result<()> {
+pub(crate) fn validate_action(action: &CustomAction) -> Result<()> {
     validate_id(&action.id, "动作")?;
     if action.name.trim().is_empty() || action.version.trim().is_empty() {
         bail!("自定义动作需要名称和版本");
@@ -8439,6 +8802,7 @@ fn system_input(
         label: label.into(),
         kind,
         required,
+        advanced: false,
         default_value: default.map(str::to_owned),
         placeholder: None,
         choices: Vec::new(),
@@ -8448,6 +8812,7 @@ fn system_input(
 
 fn system_seconds_input(id: &str, label: &str, default: &str, min: u64, max: u64) -> ActionInput {
     ActionInput {
+        advanced: true,
         validation: Some(input_validation::InputValidation {
             min: Some(min.into()),
             max: Some(max.into()),
@@ -8469,6 +8834,7 @@ fn builtin_action_definition(id: &str) -> Option<CustomAction> {
                 label: "来源目录".into(),
                 kind: InputKind::Folder,
                 required: true,
+                advanced: false,
                 default_value: None,
                 placeholder: Some("选择目录，或绑定运行时目录输入".into()),
                 validation: None,
@@ -8486,6 +8852,7 @@ fn builtin_action_definition(id: &str) -> Option<CustomAction> {
                     label: "歌单链接或本地路径".into(),
                     kind: InputKind::Text,
                     required: true,
+                    advanced: false,
                     default_value: None,
                     placeholder: Some("粘贴网易云/QQ歌单链接，或填本地 .txt / .m3u 路径".into()),
                     validation: None,
@@ -8496,6 +8863,7 @@ fn builtin_action_definition(id: &str) -> Option<CustomAction> {
                     label: "最多解析曲目数".into(),
                     kind: InputKind::Number,
                     required: false,
+                    advanced: true,
                     default_value: Some("50".into()),
                     placeholder: Some("例如 50".into()),
                     validation: None,
@@ -8514,6 +8882,7 @@ fn builtin_action_definition(id: &str) -> Option<CustomAction> {
                     label: "曲目列表（JSON）".into(),
                     kind: InputKind::Json,
                     required: false,
+                    advanced: false,
                     default_value: None,
                     placeholder: Some("自动接入上游「歌单链接解析」输出".into()),
                     validation: None,
@@ -8524,6 +8893,7 @@ fn builtin_action_definition(id: &str) -> Option<CustomAction> {
                     label: "下载目录".into(),
                     kind: InputKind::Folder,
                     required: true,
+                    advanced: false,
                     default_value: None,
                     placeholder: Some("选择保存目录".into()),
                     validation: None,
@@ -8534,6 +8904,7 @@ fn builtin_action_definition(id: &str) -> Option<CustomAction> {
                     label: "目标音质".into(),
                     kind: InputKind::Choice,
                     required: true,
+                    advanced: false,
                     default_value: Some("lossless".into()),
                     placeholder: None,
                     validation: None,
@@ -8549,19 +8920,47 @@ fn builtin_action_definition(id: &str) -> Option<CustomAction> {
                 },
                 ActionInput {
                     id: "platform".into(),
-                    label: "优先平台".into(),
-                    kind: InputKind::Choice,
+                    label: "下载来源".into(),
+                    kind: InputKind::Text,
                     required: false,
+                    advanced: true,
                     default_value: Some("auto".into()),
-                    placeholder: None,
+                    placeholder: Some("auto、netease、qq、kugou 或插件/子音源 ID".into()),
                     validation: None,
-                    choices: vec!["auto".into(), "netease".into(), "qq".into(), "kugou".into()],
+                    choices: Vec::new(),
+                },
+                ActionInput {
+                    id: "filename_template".into(),
+                    label: "文件名模板".into(),
+                    kind: InputKind::Text,
+                    required: false,
+                    advanced: false,
+                    default_value: None,
+                    placeholder: Some("留空使用下载设置".into()),
+                    validation: None,
+                    choices: Vec::new(),
+                },
+                ActionInput {
+                    id: "connections".into(),
+                    label: "单曲连接数（1–16）".into(),
+                    kind: InputKind::Number,
+                    required: false,
+                    advanced: true,
+                    default_value: Some(String::new()),
+                    placeholder: Some("留空使用下载设置".into()),
+                    validation: Some(input_validation::InputValidation {
+                        min: Some(1u64.into()),
+                        max: Some(16u64.into()),
+                        ..Default::default()
+                    }),
+                    choices: Vec::new(),
                 },
                 ActionInput {
                     id: "allow_downgrade".into(),
                     label: "不可用时自动降档".into(),
                     kind: InputKind::Boolean,
                     required: false,
+                    advanced: true,
                     default_value: Some("true".into()),
                     placeholder: None,
                     validation: None,
@@ -8572,6 +8971,7 @@ fn builtin_action_definition(id: &str) -> Option<CustomAction> {
                     label: "跳过已存在文件".into(),
                     kind: InputKind::Boolean,
                     required: false,
+                    advanced: true,
                     default_value: Some("true".into()),
                     placeholder: None,
                     validation: None,
@@ -8582,6 +8982,7 @@ fn builtin_action_definition(id: &str) -> Option<CustomAction> {
                     label: "按目标大小选版（MB，0=关闭）".into(),
                     kind: InputKind::Number,
                     required: false,
+                    advanced: true,
                     default_value: Some("0".into()),
                     placeholder: Some("例如 50（留 0 按音质下载）".into()),
                     validation: Some(input_validation::InputValidation {
@@ -8596,6 +8997,7 @@ fn builtin_action_definition(id: &str) -> Option<CustomAction> {
                     label: "大小容差（±MB）".into(),
                     kind: InputKind::Number,
                     required: false,
+                    advanced: true,
                     default_value: Some("10".into()),
                     placeholder: Some("例如 10".into()),
                     validation: Some(input_validation::InputValidation {
@@ -8610,6 +9012,7 @@ fn builtin_action_definition(id: &str) -> Option<CustomAction> {
                     label: "全部超出大小范围时跳过".into(),
                     kind: InputKind::Boolean,
                     required: false,
+                    advanced: true,
                     default_value: Some("false".into()),
                     placeholder: None,
                     validation: None,
@@ -8620,6 +9023,7 @@ fn builtin_action_definition(id: &str) -> Option<CustomAction> {
                     label: "大小未知时最多试下载次数".into(),
                     kind: InputKind::Number,
                     required: false,
+                    advanced: true,
                     default_value: Some("2".into()),
                     placeholder: Some("0–5".into()),
                     validation: Some(input_validation::InputValidation {
@@ -8643,6 +9047,7 @@ fn builtin_action_definition(id: &str) -> Option<CustomAction> {
                     label: "匹配范围".into(),
                     kind: InputKind::Choice,
                     required: true,
+                    advanced: false,
                     default_value: Some("all".into()),
                     placeholder: None,
                     validation: None,
@@ -8658,6 +9063,7 @@ fn builtin_action_definition(id: &str) -> Option<CustomAction> {
                     label: "写入策略".into(),
                     kind: InputKind::Choice,
                     required: true,
+                    advanced: true,
                     default_value: Some("blank_only".into()),
                     placeholder: None,
                     validation: None,
@@ -8668,6 +9074,7 @@ fn builtin_action_definition(id: &str) -> Option<CustomAction> {
                     label: "内嵌歌词".into(),
                     kind: InputKind::Boolean,
                     required: false,
+                    advanced: true,
                     default_value: Some("true".into()),
                     placeholder: None,
                     validation: None,
@@ -8678,6 +9085,7 @@ fn builtin_action_definition(id: &str) -> Option<CustomAction> {
                     label: "保存 LRC 文件".into(),
                     kind: InputKind::Boolean,
                     required: false,
+                    advanced: true,
                     default_value: Some("false".into()),
                     placeholder: None,
                     validation: None,
@@ -8700,6 +9108,7 @@ fn builtin_action_definition(id: &str) -> Option<CustomAction> {
                     label: "判断字段".into(),
                     kind: InputKind::Choice,
                     required: true,
+                    advanced: false,
                     default_value: Some("artist".into()),
                     placeholder: None,
                     validation: None,
@@ -8722,6 +9131,7 @@ fn builtin_action_definition(id: &str) -> Option<CustomAction> {
                     label: "匹配条件".into(),
                     kind: InputKind::Choice,
                     required: true,
+                    advanced: false,
                     default_value: Some("contains".into()),
                     placeholder: None,
                     validation: None,
@@ -8741,6 +9151,7 @@ fn builtin_action_definition(id: &str) -> Option<CustomAction> {
                     label: "比较值".into(),
                     kind: InputKind::Text,
                     required: false,
+                    advanced: false,
                     default_value: None,
                     placeholder: Some("例如 FLAC / 180 / 周杰伦".into()),
                     validation: None,
@@ -8758,6 +9169,7 @@ fn builtin_action_definition(id: &str) -> Option<CustomAction> {
                 label: "文件名模板".into(),
                 kind: InputKind::Text,
                 required: true,
+                advanced: false,
                 default_value: Some("{title}-{artist}.{ext}".into()),
                 placeholder: Some("例如 {artist}/{title}.{ext}".into()),
                 validation: None,
@@ -8778,6 +9190,7 @@ fn builtin_action_definition(id: &str) -> Option<CustomAction> {
                 label: "目标目录模板".into(),
                 kind: InputKind::Folder,
                 required: false,
+                advanced: false,
                 default_value: None,
                 placeholder: Some("例如 {album_artist}/{album}".into()),
                 validation: None,
@@ -8795,14 +9208,27 @@ fn builtin_action_definition(id: &str) -> Option<CustomAction> {
             ActionTarget::System,
             vec![
                 system_input("program", "程序路径或命令", InputKind::Text, None, true),
-                system_input(
-                    "args",
-                    "参数（文本或 JSON 字符串数组）",
-                    InputKind::Arguments,
-                    None,
-                    false,
-                ),
-                system_input("working_dir", "工作目录", InputKind::Folder, None, false),
+                ActionInput {
+                    advanced: true,
+                    ..system_input(
+                        "args",
+                        "参数（文本或 JSON 字符串数组）",
+                        InputKind::Arguments,
+                        Some("[]"),
+                        false,
+                    )
+                },
+                ActionInput {
+                    advanced: true,
+                    placeholder: Some("留空使用当前工作目录".into()),
+                    ..system_input(
+                        "working_dir",
+                        "工作目录",
+                        InputKind::Folder,
+                        Some(""),
+                        false,
+                    )
+                },
                 system_seconds_input(
                     "timeout_seconds",
                     "超时秒数",
@@ -8985,7 +9411,7 @@ mod tests {
         ActionInput, ActionTarget, CustomAction, ExecutionReport, InputKind, PreviewRow,
         WorkbenchDisplayRow, Workflow, WorkflowBundle, WorkflowStep, append_run_log, build_plan,
         directory_target, execute_workflow, new_id, preview_workflow, rename_target, reorder_item,
-        sticky_workbench_group, validate_bundle_actions, validate_workflow,
+        sticky_workbench_group, validate_workflow,
     };
     use std::{
         collections::{BTreeMap, HashSet},
@@ -9015,6 +9441,7 @@ mod tests {
                 label: "目标目录".into(),
                 kind: InputKind::Folder,
                 required: true,
+                advanced: false,
                 default_value: None,
                 placeholder: None,
                 validation: None,
@@ -9083,19 +9510,35 @@ mod tests {
     }
 
     #[test]
-    fn flow_import_preflight_rejects_conflicts_before_any_package_changes() {
+    fn flow_import_requires_force_for_equal_versions_and_upgrades_in_place() {
         let (workflow, action) = sample();
         let mut bundle =
             WorkflowBundle::from_workflow(&workflow, std::slice::from_ref(&action)).unwrap();
-        assert!(validate_bundle_actions(&bundle, &[]).is_ok());
-        assert!(validate_bundle_actions(&bundle, std::slice::from_ref(&action)).is_ok());
-
-        let mut conflicting = action.clone();
-        conflicting.code.push_str("\n// different implementation");
-        assert!(validate_bundle_actions(&bundle, &[conflicting]).is_err());
-
-        bundle.custom_actions.push(action);
-        assert!(validate_bundle_actions(&bundle, &[]).is_err());
+        let original_flows = bundle.workflows.clone();
+        let mut state = super::WorkbenchState::default();
+        state
+            .install_imported_bundle(bundle.clone(), false)
+            .unwrap();
+        assert!(state.flow_import_conflicts(&bundle).is_empty());
+        bundle.workflows[0].name = "updated".into();
+        bundle.custom_actions[0].description = "updated".into();
+        assert_eq!(state.flow_import_conflicts(&bundle).len(), 2);
+        assert!(
+            state
+                .install_imported_bundle(bundle.clone(), false)
+                .is_err()
+        );
+        assert_eq!(state.workflows, original_flows);
+        state.install_imported_bundle(bundle.clone(), true).unwrap();
+        assert_eq!(state.workflows, bundle.workflows);
+        assert_eq!(state.custom_actions, bundle.custom_actions);
+        bundle.workflows[0].version = "2.0.0".into();
+        bundle.workflows[0].name = "new version".into();
+        state
+            .install_imported_bundle(bundle.clone(), false)
+            .unwrap();
+        assert_eq!(state.workflows, bundle.workflows);
+        assert_eq!(state.workflows[0].id, workflow.id);
     }
 
     #[test]
@@ -9109,7 +9552,13 @@ mod tests {
         workflow.steps.push(workflow.steps[0].clone());
         assert!(validate_workflow(&workflow, &ids).is_err());
         workflow.steps.pop();
-        workflow.parallelism = 33;
+        workflow.parallelism = 64;
+        workflow.steps[0].parallelism = Some(64);
+        assert!(validate_workflow(&workflow, &ids).is_ok());
+        workflow.steps[0].parallelism = Some(65);
+        assert!(validate_workflow(&workflow, &ids).is_err());
+        workflow.steps[0].parallelism = None;
+        workflow.parallelism = 65;
         assert!(validate_workflow(&workflow, &ids).is_err());
     }
 
@@ -9314,6 +9763,7 @@ mod tests {
                 label: "后缀".into(),
                 kind: InputKind::Text,
                 required: false,
+                advanced: false,
                 default_value: None,
                 placeholder: None,
                 validation: None,
@@ -9324,6 +9774,7 @@ mod tests {
                 label: "重复".into(),
                 kind: InputKind::Text,
                 required: false,
+                advanced: false,
                 default_value: None,
                 placeholder: None,
                 validation: None,
@@ -9465,6 +9916,172 @@ mod tests {
             super::configured_field_value(&field, &text).unwrap(),
             Some(serde_json::json!(["A, B", "C"]))
         );
+    }
+
+    #[test]
+    fn legacy_inputs_omit_advanced_when_serialized() {
+        let legacy = serde_json::json!({
+            "id": "limit", "label": "数量", "kind": "number", "required": false,
+            "default_value": "50", "placeholder": null, "choices": []
+        });
+        let input: ActionInput = serde_json::from_value(legacy.clone()).unwrap();
+        assert!(!input.advanced);
+        assert_eq!(serde_json::to_value(input).unwrap(), legacy);
+    }
+
+    #[test]
+    fn advanced_inputs_roundtrip_through_workflow_bundle() {
+        let (mut workflow, mut action) = sample();
+        action.inputs[0].advanced = true;
+        action.inputs[0].default_value = Some("C:/Music".into());
+        workflow.runtime_inputs = action.inputs.clone();
+        let bundle = WorkflowBundle::from_workflow(&workflow, &[action]).unwrap();
+        let decoded = WorkflowBundle::decode(&bundle.encode().unwrap()).unwrap();
+        assert!(decoded.custom_actions[0].inputs[0].advanced);
+        assert!(decoded.workflows[0].runtime_inputs[0].advanced);
+        assert_eq!(decoded, bundle);
+    }
+
+    #[test]
+    fn required_inputs_without_defaults_stay_in_general_configuration() {
+        let mut input = text_input("directory", "目录");
+        input.advanced = true;
+        assert!(!super::is_advanced_input(&input));
+        input.default_value = Some(" \t".into());
+        assert!(!super::is_advanced_input(&input));
+        input.default_value = Some("C:/Music".into());
+        assert!(super::is_advanced_input(&input));
+        input.default_value = None;
+        input.required = false;
+        assert!(super::is_advanced_input(&input));
+        input.advanced = false;
+        assert!(!super::is_advanced_input(&input));
+    }
+
+    #[test]
+    fn advanced_values_compare_typed_defaults_empty_and_changed_values() {
+        use serde_json::{Value, json};
+
+        let mut input = text_input("value", "值");
+        input.advanced = true;
+        input.required = false;
+        input.kind = InputKind::Number;
+        assert_eq!(super::default_json_value(&input), Value::Null);
+        assert!(!super::value_differs_from_default(&input, None));
+        assert!(!super::value_differs_from_default(
+            &input,
+            Some(&Value::Null)
+        ));
+        assert!(!super::value_differs_from_default(
+            &input,
+            Some(&json!("  "))
+        ));
+        assert!(super::value_differs_from_default(&input, Some(&json!(0))));
+
+        input.default_value = Some("30".into());
+        assert_eq!(super::default_json_value(&input), json!(30));
+        assert!(!super::value_differs_from_default(&input, None));
+        assert!(!super::value_differs_from_default(&input, Some(&json!(30))));
+        assert!(!super::value_differs_from_default(
+            &input,
+            Some(&json!(30.0))
+        ));
+        assert!(super::value_differs_from_default(
+            &input,
+            Some(&Value::Null)
+        ));
+        assert!(super::value_differs_from_default(&input, Some(&json!(28))));
+
+        input.kind = InputKind::Boolean;
+        input.default_value = Some("false".into());
+        assert_eq!(super::default_json_value(&input), json!(false));
+        assert!(!super::value_differs_from_default(
+            &input,
+            Some(&json!(false))
+        ));
+        assert!(super::value_differs_from_default(
+            &input,
+            Some(&json!(true))
+        ));
+
+        input.kind = InputKind::MultiChoice;
+        input.choices = vec!["tags".into(), "lyrics".into(), "cover".into()];
+        input.default_value = Some("tags|lyrics".into());
+        assert_eq!(super::default_json_value(&input), json!(["tags", "lyrics"]));
+        assert!(!super::value_differs_from_default(
+            &input,
+            Some(&json!(["lyrics", "tags"]))
+        ));
+        assert!(super::value_differs_from_default(&input, Some(&json!([]))));
+        assert!(super::value_differs_from_default(
+            &input,
+            Some(&json!(["tags", "cover"]))
+        ));
+    }
+
+    #[test]
+    fn builtin_advanced_inputs_are_valid_and_templates_bind_their_defaults() {
+        use serde_json::json;
+
+        let mut actions = builtin_actions();
+        actions.push(super::builtin_action_definition("musicdesk.match_tags").unwrap());
+        for action in &actions {
+            super::validate_input_schema(&action.inputs).unwrap();
+            for input in action.inputs.iter().filter(|input| input.advanced) {
+                assert!(
+                    super::is_advanced_input(input),
+                    "{} / {}",
+                    action.id,
+                    input.id
+                );
+                assert!(
+                    input.default_value.is_some(),
+                    "{} / {}",
+                    action.id,
+                    input.id
+                );
+            }
+        }
+
+        let download = super::builtin_action_definition("musicdesk.download_tracks").unwrap();
+        let connections = download
+            .inputs
+            .iter()
+            .find(|input| input.id == "connections")
+            .unwrap();
+        assert!(super::is_advanced_input(connections));
+        assert!(super::default_json_value(connections).is_null());
+        assert!(
+            !super::step_from_action(&download)
+                .parameters
+                .contains_key("connections")
+        );
+
+        for (index, expected) in [
+            vec![("limit", json!(100)), ("platform", json!("auto"))],
+            vec![("overwrite", json!("blank_only"))],
+            vec![("overwrite", json!("blank_only"))],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let flow = super::builtin_workflow_template(index).unwrap();
+            WorkflowBundle::from_workflow(&flow, &actions).unwrap();
+            for (id, value) in expected {
+                let input = flow
+                    .runtime_inputs
+                    .iter()
+                    .find(|input| input.id == id)
+                    .unwrap();
+                assert!(super::is_advanced_input(input), "{id}");
+                assert_eq!(super::default_json_value(input), value);
+                assert!(
+                    flow.steps
+                        .iter()
+                        .any(|step| step.parameters.get(id) == Some(&json!({"$input": id})))
+                );
+            }
+        }
     }
 
     #[test]
@@ -9724,6 +10341,7 @@ mod tests {
             label: label.into(),
             kind: super::InputKind::Text,
             required: true,
+            advanced: false,
             default_value: None,
             placeholder: None,
             validation: None,
@@ -9963,6 +10581,7 @@ mod tests {
             label: "标签".into(),
             kind: InputKind::MultiChoice,
             required: false,
+            advanced: false,
             default_value: None,
             placeholder: None,
             validation: None,

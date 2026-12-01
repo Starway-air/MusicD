@@ -14,7 +14,9 @@ try {
     $lyricViewportReference=$null
     foreach($pageName in $Pages){
         $env:MUSICDESK_TEST_PAGE=$pageName
-        foreach($marker in @('layout-bounds.json','open-result.json','interaction-result.json','action-result.json','lyric-workflow-result.json','save-state-result.json')){
+        $packagePanel=switch($pageName){'package-import'{'unified-import-panel'};'package-import-preview'{'unified-import-panel'};'package-bulk-export'{'bulk-export-panel'};'package-bulk-export-empty'{'bulk-export-panel'};'package-uninstall'{'pkg-uninstall-panel'};'package-action-warning'{'action-delete-warn-panel'};'package-plugin-warning'{'plugin-delete-warn-panel'}}
+        $scrollPanel=if($pageName -eq 'workbench-action-picker'){'action-picker-panel'}else{$packagePanel}
+        foreach($marker in @('layout-bounds.json','open-result.json','interaction-result.json','action-result.json','lyric-workflow-result.json','save-state-result.json','package-dialog-result.json','action-picker-wheel-result.json')){
             $markerPath=Join-Path $acceptanceRoot $marker
             if(Test-Path -LiteralPath $markerPath){Remove-Item -LiteralPath $markerPath -Force}
         }
@@ -26,28 +28,31 @@ try {
                 Start-Sleep -Milliseconds 500
                 $appProcess.Refresh()
                 $boundsPath=Join-Path $acceptanceRoot 'layout-bounds.json'
-                if(Test-Path -LiteralPath $boundsPath){try{$bounds=Get-Content -LiteralPath $boundsPath -Raw | ConvertFrom-Json}catch{}}
+                if(Test-Path -LiteralPath $boundsPath){try{$bounds=Get-Content -LiteralPath $boundsPath -Raw -Encoding UTF8 | ConvertFrom-Json}catch{}}
                 $needed=if($pageName -like 'library*'){'library-footer'}elseif($pageName -like 'workbench*'){'workbench-root'}elseif($pageName -eq 'settings'){'match-field-grid'}elseif($pageName -in @('candidates','cover-candidates')){'match-dialog'}else{'window'}
                 $ready=$null -ne $bounds -and $null -ne $bounds.$needed
+                if($scrollPanel){$ready=$ready -and $null -ne $bounds."$scrollPanel-footer"}
+                if($pageName -eq 'package-header-collapsed'){$ready=$ready -and $null -ne $bounds.'open-settings-header'}
                 if($pageName -like 'settings*'){
                     $ready=$null -ne $bounds -and @($bounds.PSObject.Properties | Where-Object {$_.Name -like 'settings-control:*'}).Count -gt 0
                 }
             } while(-not $ready -and -not $appProcess.HasExited -and (Get-Date) -lt $deadline)
             Start-Sleep -Milliseconds 1500
             $interaction=$null
-            $resultMarker=switch($pageName){'library-shortcuts'{'interaction-result.json'};'library-actions'{'action-result.json'};'open-file'{'open-result.json'};'lyrics-workflows'{'lyric-workflow-result.json'};'tags-save'{'save-state-result.json'};default{$null}}
+            $resultMarker=switch($pageName){'library-shortcuts'{'interaction-result.json'};'library-actions'{'action-result.json'};'open-file'{'open-result.json'};'lyrics-workflows'{'lyric-workflow-result.json'};'tags-save'{'save-state-result.json'};'workbench-action-picker'{'action-picker-wheel-result.json'};default{$null}}
+            if($packagePanel){$resultMarker='package-dialog-result.json'}
             if($resultMarker){
                 $resultPath=Join-Path $acceptanceRoot $resultMarker
                 $deadline=(Get-Date).AddSeconds(12)
                 while(-not(Test-Path -LiteralPath $resultPath) -and -not $appProcess.HasExited -and (Get-Date) -lt $deadline){Start-Sleep -Milliseconds 250;$appProcess.Refresh()}
                 if(-not(Test-Path -LiteralPath $resultPath)){throw "Missing completed interaction check: $pageName/$resultMarker"}
-                $interaction=Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json
+                $interaction=Get-Content -LiteralPath $resultPath -Raw -Encoding UTF8 | ConvertFrom-Json
                 if($pageName -eq 'open-file'){if(-not $interaction.success){throw 'Associated file launch failed'};Start-Sleep -Seconds 4}
                 elseif(-not $interaction.passed){throw "Interaction check failed: $pageName"}
             }
             $appProcess.Refresh()
             if($appProcess.HasExited){throw "App exited on $pageName with $($appProcess.ExitCode)"}
-            $bounds=Get-Content -LiteralPath $boundsPath -Raw | ConvertFrom-Json
+            $bounds=Get-Content -LiteralPath $boundsPath -Raw -Encoding UTF8 | ConvertFrom-Json
             $targets=switch -Wildcard ($pageName){
                 'unconfirmed'{@('detail-scroll','detail-footer','download-button')}
                 'queue'{@('queue-scroll')}
@@ -58,6 +63,7 @@ try {
                 'workbench-editor'{@('workbench-root','workbench-editor-modal','workbench-editor-footer','workbench-editor-step-list','workbench-editor-parameter-panel');break}
                 'workbench-editor-chat'{@('workbench-root','workbench-chat-toggle','workbench-chat-pane','workbench-chat-history','workbench-chat-footer');break}
                 'workbench-actions'{@('workbench-root','workbench-action-library','workbench-action-editor','workbench-action-scroll','workbench-action-footer');break}
+                'workbench-run'{@('workbench-root','workbench-run-dialog','workbench-run-scroll','workbench-run-footer');break}
                 'workbench-action-review'{@('workbench-root','workbench-action-library','workbench-action-import-review');break}
                 'workbench-flow-review'{@('workbench-root','workbench-flow-import-review')}
                 'workbench-controls'{@('workbench-root','workbench-files-header','workbench-flow-header')}
@@ -75,9 +81,35 @@ try {
                 'open-file'{@('queue-scroll')}
                 default{@('window')}
             }
+            if($scrollPanel){$targets=@($scrollPanel,"$scrollPanel-header","$scrollPanel-body","$scrollPanel-footer")}
+            if($pageName -eq 'package-header-collapsed'){$targets=@('open-settings-header','header-bulk-export','header-unified-import','window-controls-divider')}
             foreach($targetName in $targets){
                 $rect=$bounds.$targetName;$window=$bounds.window
                 if($null -eq $rect -or $rect.width -le 0 -or $rect.height -le 0 -or $rect.x -lt -1 -or $rect.y -lt -1 -or ($rect.x+$rect.width) -gt ($window.width+1) -or ($rect.y+$rect.height) -gt ($window.height+1)){throw "Out of bounds: $pageName/$targetName $(ConvertTo-Json $rect -Compress)"}
+            }
+            if($scrollPanel){
+                $panel=$bounds.$scrollPanel;$header=$bounds."$scrollPanel-header";$body=$bounds."$scrollPanel-body";$footer=$bounds."$scrollPanel-footer";$content=$bounds."$scrollPanel-content"
+                if($body.height -lt 120 -or $header.y -lt $panel.y -or ($header.y+$header.height) -gt ($body.y+1) -or ($body.y+$body.height) -gt ($footer.y+1) -or ($footer.y+$footer.height) -gt ($panel.y+$panel.height+1)){throw "Package dialog header, body or footer clipped: $pageName"}
+                if($null -eq $content -or $content.width -le 0 -or ($content.x+$content.width) -gt ($body.x+$body.width+1)){throw "Package dialog content width invalid: $pageName"}
+                if($pageName -notin @('package-import','package-bulk-export-empty') -and $content.height -le ($body.height+1)){throw "Long fixture did not overflow its scroll viewport: $pageName"}
+                $rowPrefix=switch($pageName){'workbench-action-picker'{'action-picker-row'};'package-import-preview'{'unified-import-row'};'package-bulk-export'{'bulk-export-row'}}
+                if($rowPrefix){
+                    $cards=@($bounds.PSObject.Properties | Where-Object {$_.Name -like "$rowPrefix-*"} | ForEach-Object {$_.Value})
+                    if($cards.Count -ne 48){throw "Expected 48 short and long fixture rows: $pageName ($($cards.Count) measured)"}
+                    $first=$cards[0]; $edge=$first.x+$first.width
+                    foreach($card in $cards){
+                        if([math]::Abs($card.x-$first.x) -gt 1 -or [math]::Abs(($card.x+$card.width)-$edge) -gt 1 -or $card.x -lt $body.x -or ($body.x+$body.width-$edge) -lt 17 -or $card.width -lt ($body.width-65)){throw "Scroll rows are not aligned to the viewport: $pageName $(ConvertTo-Json $card -Compress)"}
+                    }
+                    if($pageName -eq 'workbench-action-picker'){
+                        $tails=@($bounds.PSObject.Properties | Where-Object {$_.Name -like 'action-picker-tail-*'} | ForEach-Object {$_.Value})
+                        if($tails.Count -ne $cards.Count -or @($tails | Where-Object {[math]::Abs(($_.x+$_.width)-($edge-15)) -gt 1 -or [math]::Abs($_.width-112) -gt 1}).Count){throw 'Action picker insert and status column is not aligned'}
+                    }
+                }
+            }
+            if($pageName -eq 'package-header-collapsed'){
+                $settings=$bounds.'open-settings-header';$export=$bounds.'header-bulk-export';$import=$bounds.'header-unified-import';$divider=$bounds.'window-controls-divider'
+                $firstGap=$export.x-$settings.x-$settings.width;$secondGap=$import.x-$export.x-$export.width;$dividerGap=$divider.x-$import.x-$import.width
+                if([math]::Abs($settings.y-$import.y) -gt 1 -or [math]::Abs($export.y-$import.y) -gt 1 -or $firstGap -lt 2 -or $firstGap -gt 8 -or $secondGap -lt 2 -or $secondGap -gt 8 -or $dividerGap -lt 6 -or $dividerGap -gt 20){throw 'Collapsed title bar actions must remain aligned to each other and the window controls'}
             }
             $workbenchRoot=$bounds.'workbench-root'
             if($pageName -eq 'workbench-editor' -or ($pageName -eq 'workbench-editor-chat' -and $workbenchRoot.width -ge 1060)){
@@ -94,6 +126,10 @@ try {
                 if($workbenchRoot.width -lt 1060){
                     if($null -ne $editor -or [math]::Abs($chat.width-$workbenchRoot.width) -gt 1){throw 'Narrow chat must take the complete editing area'}
                 }elseif($null -eq $editor -or ($editor.x+$editor.width) -gt ($chat.x+1) -or $chat.width -lt 300){throw 'Wide chat must sit beside the workflow editor'}
+            }
+            if($pageName -eq 'workbench-run'){
+                $dialog=$bounds.'workbench-run-dialog';$scroll=$bounds.'workbench-run-scroll';$footer=$bounds.'workbench-run-footer'
+                if($scroll.height -lt 100 -or ($scroll.y+$scroll.height) -gt ($footer.y+1) -or ($footer.y+$footer.height) -gt ($dialog.y+$dialog.height+1)){throw 'Run wizard content and footer must stay inside the dialog'}
             }
             if($pageName -eq 'workbench-scroll'){
                 $panel=$bounds.'workbench-flow-panel';$list=$bounds.'workbench-flow-list'
@@ -174,7 +210,7 @@ try {
             if($pageName -like 'settings*'){
                 $controlProps=@($bounds.PSObject.Properties | Where-Object {$_.Name -like 'settings-control:*'})
                 # Rows built with ui::row emit these probes; pages of cards (plugins) do not.
-                $rowPages=@('settings','settings-general','settings-sources','settings-lyric-sources','settings-tag-sources','settings-cover-sources','settings-download-sources')
+                $rowPages=@('settings','settings-general','settings-audio-outputs','settings-sources','settings-lyric-sources','settings-tag-sources','settings-cover-sources','settings-download-sources')
                 if($controlProps.Count -eq 0 -and $pageName -in $rowPages){throw "Settings rows are missing layout probes: $pageName"}
                 $edges=@($controlProps | ForEach-Object {[math]::Round($_.Value.x+$_.Value.width,1)} | Select-Object -Unique)
                 if($edges.Count -gt 1 -and (($edges | Measure-Object -Maximum).Maximum-($edges | Measure-Object -Minimum).Minimum) -gt 1){throw "Settings controls not aligned: $edges"}
@@ -194,8 +230,14 @@ try {
     }
     $pageSet = $Pages -join '-'
     if ($pageSet.Length -gt 80) {
-        $hashBytes = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($pageSet))
-        $pageSet = 'batch-' + [Convert]::ToHexString($hashBytes).Substring(0, 12).ToLowerInvariant()
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try {
+            $hashBytes = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($pageSet))
+        }
+        finally {
+            $sha.Dispose()
+        }
+        $pageSet = 'batch-' + [BitConverter]::ToString($hashBytes).Replace('-', '').Substring(0, 12).ToLowerInvariant()
     }
     $reportName = "results-$Size-sidebar$SidebarWidth-$pageSet.json"
     $results | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $acceptanceRoot $reportName) -Encoding utf8

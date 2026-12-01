@@ -18,16 +18,18 @@
 
 ### 2.1 头部元数据字段
 
+`@inputs`、`@outputs`、`@output_labels` 和 `@capabilities` 接受历史单行 JSON，也接受逐行带 `*` 前缀的多行 JSON。导出的长 JSON 使用多行格式。动作设计器的「按脚本整理排版」按 `run` 内的点访问、静态字符串下标和对象解构排序。不能安全识别的脚本会保留原稿。
+
 ```js
 /** @musicdesk-action
  * @id user.export_lrc_sidecar
  * @name 批量导出同目录 LRC 歌词
  * @version 1.0.0
  * @description 读取音频内嵌歌词，可选转换为简体后写入同名 .lrc 文件
- * @capabilities tags_read, lyrics, fs_write
+ * @capabilities ["tags_read", "lyrics", "fs_write"]
  * @inputs [
- *   {"id":"overwrite","label":"覆盖已有 LRC","kind":"boolean","required":false,"default_value":false,"help":"默认仅补全缺少 LRC 的歌曲"},
- *   {"id":"to_simplified","label":"转换为简体中文","kind":"boolean","required":false,"default_value":true}
+ *   {"id":"overwrite","label":"覆盖已有 LRC","kind":"boolean","required":false,"default_value":"false","placeholder":"默认仅补全缺少 LRC 的歌曲"},
+ *   {"id":"to_simplified","label":"转换为简体中文","kind":"boolean","required":false,"default_value":"true"}
  * ]
  * @outputs [
  *   {"id":"lrc_path","label":"生成的 LRC 路径","kind":"file"}
@@ -43,11 +45,13 @@
 | `@name` | 是 | 界面展示名称 |
 | `@version` | 否 | 语义化版本号，默认 `1.0.0`（保留手动填写的版本号，不强制覆盖） |
 | `@group` | 否 | 自定义分组名称，与动作库分组管理及批量导入保留分组双向同步 |
+| `@target` | 否 | 动作目标。可用 `audio_file`、`music_library`、`playlist`、`workflow`、`system`。独立导入旧文件时默认 `audio_file` |
+| `@category` | 否 | 动作类别。可用 `trigger`、`filter`、`object_action`、`global_action`、`verify`。独立导入旧文件时默认 `object_action` |
 | `@description` | 否 | 动作功能与适用场景说明 |
-| `@capabilities` | 否 | 逗号分隔所需宿主权限，未声明时受限于动作声明列表 |
+| `@capabilities` | 否 | JSON 字符串数组，声明所需宿主能力 |
 | `@inputs` | 否 | JSON 数组，定义动作可接收参数与输入端口 |
 | `@outputs` | 否 | JSON 数组，定义可供下游节点对接的输出端口 |
-| `@outputLabels` | 否 | 可选 JSON 对象，自定义 `{ "output_id": "中文标签" }` |
+| `@output_labels` | 否 | 可选 JSON 对象，自定义 `{ "output_id": "中文标签" }` |
 
 ### 2.2 输入参数类型（`kind`）与自适应控件
 
@@ -65,9 +69,9 @@
 | `json` | JSON 结构化输入 / 上游连线（可承接对象、数组、曲目列表或文件列表） | 任意 JSON 值 |
 | `arguments` | 命令参数文本或 JSON 字符串数组 | `string` 或 `string[]` |
 
-流程中支持为单个步骤设置独立并发度（`parallelism`，范围 `1–32`，留空继承流程默认并发度），用于让批量下载（上限 8 并发）或自动标签匹配按需多线程提速。
+流程与步骤并行度范围均为 `1–64`，步骤留空时继承流程默认值。批量下载与逐曲后处理使用有界并发，后处理阶段按其中显式设置的最低并行度运行。
 
-每个 `@inputs` 元素可选填 `validation`。旧动作省略此字段时沿用原有类型检查。长度按 Unicode 字符计，数值与长度的边界包含端点。
+每个 `@inputs` 元素可选填 `advanced`（布尔值，默认 `false`，省略时不序列化以兼容旧文件）与 `validation`。标记为 `advanced: true` 且非“必填无默认值”的项会在流程步骤检查器与运行向导中默认折叠进「高级配置」并应用默认值（遇到校验错误时自动展开）；必填且没有默认值的参数会自动归入一般配置。旧动作省略 `validation` 时沿用原有类型检查。长度按 Unicode 字符计，数值与长度的边界包含端点。
 
 | `InputValidation` 字段 | JSON 类型 | 作用 |
 | --- | --- | --- |
@@ -253,6 +257,8 @@ async function run(ctx, item, input) {
 | `ctx.download.song(queryOrTrack, dir, qualityOrOptions?, skipExisting?)` | `(string \| object, string, string \| object?, boolean?)` | `DownloadOutcome` | 支持平台原生音质映射、自动降档与按目标大小选版（`targetSizeMb / sizeToleranceMb / skipIfOutOfRange / maxProbeDownloads / allowEffects`），返回实际档位、降档标志、落盘格式、实测字节数、`size_source`、`simulated` 与结构化 `error_code` |
 | `ctx.download.tracks(tracks, dir, qualityOrOptions?, skipExisting?)` | `(Track[], string, string \| object?, boolean?)` | `string[]` | 多线程并发批量下载（支持 `options.concurrency`，默认按设置并发），返回成功/复用文件路径列表 |
 | `ctx.download.tracksDetailed(tracks, dir, qualityOrOptions?, skipExisting?)` | `(Track[], string, string \| object?, boolean?)` | `{ ok, succeeded, reused, skipped, failed, files, items }` | 并发批量下载并返回逐曲结构化 `DownloadOutcome` 报告 |
+
+`Track` 保留 `title`、`artist`、`album`，在线解析还能提供 `id`、`platform`、`duration_seconds`、`position` 和 `playlist_title`。原生批量下载与脚本下载的来源参数都支持平台、插件 ID 和 `插件ID:子音源`。内置动作通过 `filename_template` 和 `connections` 覆盖下载设置，脚本在下载选项中使用 `filenameTemplate` 和 `connections`，连接数范围为 `1–16`。显式传入 `tracks: []` 时跳过下载。
 | `ctx.match.auto(path, options?)` | `(string, { scope?, overwrite?, embed_lyrics?, save_lrc? })` | `AutoMatchReport` | 分别报告 `tags`、`lyrics`、`cover` 三项写入状态（`written / kept_existing / not_found / disabled / failed`）、生效范围与缺失原因 |
 | `ctx.match.autoBatch(paths, options?)` | `(string[], { scope?, overwrite?, embed_lyrics?, save_lrc?, concurrency? })` | `{ ok, succeeded, failed, items }` | 多线程并发自动匹配并返回逐曲分项报告 |
 | `ctx.match.fetchMetadata(song, fields?)` | `(object, string[]?)` | `{ metadata, warnings }` | 仅拉取候选标签/歌词元数据，不写入音频文件 |
@@ -266,7 +272,7 @@ async function run(ctx, item, input) {
 | `ctx.http.getText(url, headers?)` | `(string, Record<string, string>?)` | `string` | 发起 HTTP/HTTPS GET 请求（20 秒超时、上限 2 MiB） |
 | `ctx.http.getJson(url, headers?)` | `(string, Record<string, string>?)` | `any` | 发起 GET 请求并自动解析 JSON 响应 |
 | `ctx.http.postJson(url, body, headers?)` | `(string, any, Record<string, string>?)` | `{ dryRun, status, data }` | `http`。仅接受 HTTP/HTTPS，禁止 URL 内嵌凭据和跟随重定向。超时 20 秒，请求和响应分别限 2 MiB。预览不发送请求，`status` 和 `data` 为 `null` |
-| `ctx.http.request(method, url, options?)` | `(string, string, { headers?, body?, json?, timeoutSeconds? }?)` | `{ dryRun, status, ok, headers, text, json }` | `http`。支持 `GET/HEAD/POST/PUT/DELETE`，写请求预览只模拟并记录权限明细 |
+| `ctx.http.request(method, url, options?)` | `(string, string, { headers?, body?, json?, timeoutSeconds?, followRedirects? }?)` | `{ dryRun, status, ok, url, headers, text, json }` | `http`。`url` 提供最终响应地址。GET/HEAD 默认跟随重定向，可用 `followRedirects: false` 查看初始响应。写请求预览只模拟 |
 | `ctx.http.downloadFile(url, dst, overwrite?)` | `(string, string, boolean?)` | `{ ok, path, bytes, dryRun }` | `http` + `fs_write`。下载远程文件到本地（上限 20 MiB），默认不覆盖已有目标 |
 | `ctx.app.getSettings()` | `()` | `object` | 读取脱敏后的应用配置（下载目录、并发数、来源开关与匹配字段，不含 API Key 或密钥） |
 | `ctx.app.listPlugins()` | `()` | `{ plugins, sourceOrders, disabledSources }` | 列出已安装的来源插件摘要与能力顺序 |
@@ -303,9 +309,9 @@ async function run(ctx, item, input) {
 ## 6. 沙箱安全边界与执行约束
 
 - 所有工作台脚本动作均在独立子进程 `musicdesk.exe --musicdesk-workbench-action-host` 中的 QuickJS 运行时执行，绝不在 UI 主线程运行。
-- 宿主在启动 worker 前校验请求大小。QuickJS 内存上限为 64 MiB，脚本执行预算为 28 秒，等待已授权外部进程的时间单独计入 worker 超时。样例和批量运行的响应分别限 256 KiB 和 2 MiB。worker 超时或取消时由宿主回收。
+- 宿主在启动 worker 前校验请求大小。QuickJS 内存上限为 64 MiB，脚本执行预算为 28 秒。正式运行时，宿主批量下载、自动匹配与已授权外部程序的等待时间单独计时。声明批量下载或自动匹配能力的动作整个 worker 最长运行 15 分钟，超时或取消时由宿主回收。
 - 预览与沙箱测试阶段传 `ctx.dryRun === true`；正式运行阶段对**逐文件脚本步骤**与**整流程脚本步骤**均传 `ctx.dryRun === false` 真实执行，并向歌单下载与自动匹配步骤透传系统凭据库 API Key 及运行期 `flow_inputs`。
-- 本地歌单文件读取受 4 MiB 上限保护，网易云 / QQ 音乐歌单链接按 `Url::host_str` 严格校验域名（仅允许 `163.com` / `y.qq.com` 及其子域）。
+- 本地歌单文件读取受 4 MiB 上限保护。网易云与 QQ 音乐分享文案可直接传入，解析受支持域名之间的短链重定向后提取歌单 ID。
 - 参数输入 `input` 会按 `@inputs` Schema 校验与类型还原；模板中的 `{input:...}` 与 `$from` 上游输出均在宿主层显式检验端口兼容性后注入；运行日志 `workbench-runs.jsonl` 同时兼容标准键（`timestamp`、`workflow_id`、`workflow_name`）与历史键（`at`、`flow_id`、`flow_name`）。
 
 ---
@@ -426,3 +432,6 @@ async function run(ctx, item, input) {
   return { kind: "skip" };
 }
 ```
+流程包内的 `workflows[].version` 是工作流程的版本号，独立于 `format_version`。旧包省略时按 `1.0.0` 读取。导入时按稳定 ID 更新。动作升级保留此前的修订，强制覆盖同一修订会更新该修订的内容。
+
+流程级脚本步骤可以设置 `review_output: true`。实际执行成功后，运行向导等待用户确认，然后将编辑后的输出交给后续的 `$from` 绑定或脚本的 `item.upstream`。预览与隔离验证直接使用脚本返回值。供内置下载预检的 `tracks` 可在已预检曲目中勾选，已用于文件或系统预检的其他字段使用预检值。逐文件动作目前沿用单文件执行模型。

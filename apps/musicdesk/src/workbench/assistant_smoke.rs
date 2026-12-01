@@ -205,7 +205,7 @@ impl MusicDesk {
                         .collect::<Vec<_>>()
                 );
                 ensure!(!root.join("archive").exists(), "预览写入了文件");
-                self.workbench_execute_from_dialog(cx);
+                self.workbench_execute_from_dialog(window, cx);
                 Ok(7)
             }
             7 if self.workbench_busy => Ok(stage),

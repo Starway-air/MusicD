@@ -14,6 +14,7 @@ mod edit_journal;
 mod extra_sources;
 mod file_actions;
 mod folder_dialog;
+mod import_version;
 mod index;
 mod layout;
 mod library;
@@ -25,6 +26,7 @@ mod lyrics;
 mod matching;
 mod ordering;
 mod overlays;
+mod packages;
 mod plugins;
 mod preferences;
 mod provider;
@@ -47,6 +49,9 @@ mod ttml_editor;
 mod ui;
 mod update;
 mod watcher;
+#[cfg(test)]
+#[path = "../../../vendor/gpui-component/src/input/wheel.rs"]
+mod wheel_boundary_tests;
 mod workbench;
 mod workbench_actions;
 mod workspace;
@@ -168,7 +173,6 @@ struct MusicDesk {
     tray: Option<tray::Tray>,
     focus_handle: gpui::FocusHandle,
     search_input: Entity<InputState>,
-    plugin_input: Entity<InputState>,
     plugin_rename: Entity<InputState>,
     plugin_package_rename_input: Entity<InputState>,
     plugin_editing_package: Option<String>,
@@ -184,9 +188,10 @@ struct MusicDesk {
     pref_filename_template_input: Entity<InputState>,
     pref_match_concurrency_input: Entity<InputState>,
     pref_workbench_threads_input: Entity<InputState>,
+    pref_download_show_advanced: bool,
     plugin_busy: bool,
-    plugin_downgrade_pending: Vec<String>,
-    plugin_downgrade_message: String,
+    package_import_busy: bool,
+    package_ui: packages::ui::PackageUiState,
     plugin_selected_group: Option<String>,
     plugin_selected: Option<String>,
     source_order_selected: HashMap<&'static str, std::collections::HashSet<String>>,
@@ -324,6 +329,8 @@ struct MusicDesk {
     lyric_structure_inputs: [Entity<InputState>; 9],
     lyric_structure_node: usize,
     lyric_calibration: calibration::Session,
+    calibration_cancel: Arc<AtomicBool>,
+    calibration_generation: u64,
     lyric_editor_open: bool,
     _input_subscriptions: Vec<Subscription>,
     lyric_document: lyrics::Document,
@@ -363,7 +370,6 @@ struct MusicDesk {
     audition_cancel: Arc<AtomicBool>,
     audition_generation: u64,
     audition_ticker_id: u64,
-    audition_loading_track: Option<audition::AuditionTrack>,
     audition_error: Option<String>,
     audition_queue: Vec<AuditionQueueEntry>,
     audition_queue_index: Option<usize>,
@@ -376,9 +382,12 @@ struct MusicDesk {
     audition_play_started: std::time::Instant,
     audition_lyrics_slot_width: std::rc::Rc<std::cell::Cell<f32>>,
     audition_lyrics: lyrics::Document,
+    audition_display_lines: Vec<lyrics::Line>,
     audition_lyrics_loading: bool,
     audition_lyric_line_idx: Option<usize>,
     audition_lyric_seq: u64,
+    audio_output_devices: Vec<String>,
+    audio_devices_loading: bool,
     hide_unplayable_search: bool,
     unplayable_songs: std::collections::HashSet<String>,
     dismissed_plugin_warnings: std::collections::HashSet<String>,
@@ -409,7 +418,7 @@ impl MusicDesk {
         let keyword = self.search_input.read(cx).value().to_string();
         let key = self.api_key.clone().unwrap_or_default();
         if !plugins::has_music_search_plugin() {
-            self.status = "尚未导入音乐搜索插件，请前往「设置 → 插件」导入".into();
+            self.status = "尚未导入音乐搜索插件，请前往「设置 → 扩展包」导入".into();
             cx.notify();
             return;
         }
@@ -545,7 +554,7 @@ impl MusicDesk {
         self.lyric_converted = false;
         self.lyric_journal.clear();
         self.lyric_mode = lyrics::Mode::Preview;
-        self.lyric_calibration.stop();
+        self.cancel_lyric_calibration();
         self.close_overlay(crate::overlays::Overlay::Calibration, cx);
         self.lyric_structure_node = 0;
         self.lyric_analysis_cancel.store(true, Ordering::Relaxed);
@@ -765,14 +774,17 @@ impl MusicDesk {
         .detach();
     }
 
-    pub(crate) fn lyric_playback(&self) -> Option<&lyrics::Playback> {
+    pub(crate) fn lyric_playback(&self) -> Option<&audition::AuditionPlayback> {
         let path = self.selected_library_path.as_deref()?;
         self.audition.playback_for_local(path)
     }
 
     pub(crate) fn stop_lyric_playback(&mut self) {
-        if let Some(path) = self.selected_library_path.clone() {
-            self.audition.stop_if_local(&path);
+        if let Some(path) = self.selected_library_path.as_deref()
+            && self.audition.matches_local(path)
+        {
+            self.reset_audition_request();
+            self.audition.stop();
         }
         self.lyric_last_followed_line = None;
     }
@@ -781,6 +793,7 @@ impl MusicDesk {
         self.reset_audition_request();
         self.audition_volume_menu_open = false;
         self.audition_lyrics = Default::default();
+        self.audition_display_lines.clear();
         self.audition_lyrics_loading = false;
         self.audition_lyric_line_idx = None;
         self.lyric_last_followed_line = None;
@@ -791,7 +804,6 @@ impl MusicDesk {
     fn reset_audition_request(&mut self) {
         self.audition_cancel.store(true, Ordering::Relaxed);
         self.audition_generation = self.audition_generation.wrapping_add(1);
-        self.audition_loading_track = None;
         self.audition_error = None;
         self.audition_scrub_dragging = false;
         self.audition_scrub_ratio = None;
@@ -903,7 +915,7 @@ impl MusicDesk {
     }
 
     fn leave_lyric_workspace(&mut self, cx: &mut Context<Self>) {
-        self.lyric_calibration.stop();
+        self.cancel_lyric_calibration();
         self.close_overlay(crate::overlays::Overlay::Calibration, cx);
         self.lyric_analysis_cancel.store(true, Ordering::Relaxed);
         self.cancel_timeline_drag();
@@ -935,13 +947,14 @@ impl MusicDesk {
     }
 
     fn set_audition_lyrics(&mut self, document: lyrics::Document, pos_ms: u64) {
+        self.audition_display_lines = lyrics::audition_lines(&document);
         self.audition_lyrics = document;
         self.audition_lyrics_loading = false;
         self.update_audition_lyric_line(pos_ms);
     }
 
     fn update_audition_lyric_line(&mut self, pos_ms: u64) {
-        let current = lyrics::display_line_state(&self.audition_lyrics.lines, pos_ms)
+        let current = lyrics::display_line_state(&self.audition_display_lines, pos_ms)
             .map(|(index, _, _)| index);
         if current != self.audition_lyric_line_idx {
             self.audition_lyric_line_idx = current;
@@ -980,7 +993,7 @@ impl MusicDesk {
                         let active = matches!(
                             snap.status,
                             audition::AuditionStatus::Playing | audition::AuditionStatus::Loading
-                        ) || this.audition_loading_track.is_some();
+                        );
                         this.update_audition_lyric_line(snap.position_ms);
                         if in_lyric_workbench
                             && matches!(snap.status, audition::AuditionStatus::Playing)
@@ -1020,43 +1033,22 @@ impl MusicDesk {
                             this.lyric_timeline.follow(pos, this.lyric_audio_duration);
                         }
                         if snap.finished {
-                            match this.audition_loop {
-                                audition::AuditionLoopMode::SingleLoop => {
-                                    if this.audition.replay_current().is_ok() {
-                                        this.audition_lyric_line_idx = None;
-                                        this.audition_lyric_seq =
-                                            this.audition_lyric_seq.wrapping_add(1);
-                                        this.lyric_last_followed_line = None;
-                                        if in_lyric_workbench && this.settings.lyric_follow_playback
-                                        {
-                                            this.scrollers.lyric_motion.request_snap(0);
-                                        }
-                                        cx.notify();
-                                        return true;
-                                    } else {
-                                        this.audition.pause();
-                                    }
+                            if this.audition_loop == audition::AuditionLoopMode::ListLoop
+                                && this.audition_queue.len() > 1
+                            {
+                                this.audition_step(1, cx);
+                            } else {
+                                this.audition_lyric_line_idx = None;
+                                this.audition_lyric_seq = this.audition_lyric_seq.wrapping_add(1);
+                                this.lyric_last_followed_line = None;
+                                if in_lyric_workbench && this.settings.lyric_follow_playback {
+                                    this.scrollers.lyric_motion.request_snap(0);
                                 }
-                                audition::AuditionLoopMode::ListLoop => {
-                                    if this.audition_queue.len() > 1 {
-                                        this.audition_step(1, cx);
-                                        return false;
-                                    } else if this.audition.replay_current().is_ok() {
-                                        this.audition_lyric_line_idx = None;
-                                        this.audition_lyric_seq =
-                                            this.audition_lyric_seq.wrapping_add(1);
-                                        this.lyric_last_followed_line = None;
-                                        if in_lyric_workbench && this.settings.lyric_follow_playback
-                                        {
-                                            this.scrollers.lyric_motion.request_snap(0);
-                                        }
-                                        cx.notify();
-                                        return true;
-                                    } else {
-                                        this.audition.pause();
-                                    }
-                                }
+                                let task =
+                                    this.audition.replay_current(this.audition_cancel.clone());
+                                this.complete_audition_load(task, generation, false, cx);
                             }
+                            return false;
                         }
                         cx.notify();
                         active && !snap.finished
@@ -1079,7 +1071,7 @@ impl MusicDesk {
         let next = ((current as isize + delta).rem_euclid(len as isize)) as usize;
         self.audition_queue_index = Some(next);
         match self.audition_queue[next].clone() {
-            AuditionQueueEntry::Local(path) => self.play_audition_local_inner(path, cx),
+            AuditionQueueEntry::Local(path) => self.play_audition_local_inner(path, None, cx),
             AuditionQueueEntry::Search(song) => self.play_audition_search_inner(song, cx),
         }
     }
@@ -1094,6 +1086,7 @@ impl MusicDesk {
         cx: &mut Context<Self>,
     ) {
         self.audition_lyrics = Default::default();
+        self.audition_display_lines.clear();
         self.audition_lyric_line_idx = None;
         self.audition_lyrics_loading = true;
         let api_key = self.api_key.clone().unwrap_or_default();
@@ -1163,6 +1156,7 @@ impl MusicDesk {
         cx: &mut Context<Self>,
     ) {
         self.audition_lyrics = Default::default();
+        self.audition_display_lines.clear();
         self.audition_lyric_line_idx = None;
         self.audition_lyrics_loading = true;
         let api_key = self.api_key.clone().unwrap_or_default();
@@ -1202,24 +1196,27 @@ impl MusicDesk {
     ) {
         let key = format!("local:{}", path.display());
         let snap = self.audition.snapshot();
-        if snap.track.as_ref().is_some_and(|t| t.key == key)
-            && matches!(
+        if snap.track.as_ref().is_some_and(|t| t.key == key) {
+            if snap.status == audition::AuditionStatus::Loading {
+                return;
+            }
+            if matches!(
                 snap.status,
                 audition::AuditionStatus::Playing | audition::AuditionStatus::Paused
-            )
-        {
-            self.audition.toggle_pause();
-            if matches!(
-                self.audition.snapshot().status,
-                audition::AuditionStatus::Playing
             ) {
-                self.start_audition_ticker(cx);
+                self.audition.toggle_pause();
+                if matches!(
+                    self.audition.snapshot().status,
+                    audition::AuditionStatus::Playing
+                ) {
+                    self.start_audition_ticker(cx);
+                }
+                cx.notify();
+                return;
             }
-            cx.notify();
-            return;
         }
         self.set_local_audition_queue(&path);
-        self.play_audition_local_inner(path, cx);
+        self.play_audition_local_inner(path, None, cx);
     }
 
     fn set_local_audition_queue(&mut self, path: &std::path::Path) {
@@ -1283,8 +1280,14 @@ impl MusicDesk {
         }
     }
 
-    fn play_audition_local_inner(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {
-        self.reset_audition_request();
+    fn play_audition_local_inner(
+        &mut self,
+        path: std::path::PathBuf,
+        seek_ms: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
+        let track = self.local_audition_track(path.clone());
+        self.begin_audition_load(track);
         self.audition.set_speed(
             if self.page == Page::Library
                 && self.lyric_editor_open
@@ -1296,41 +1299,148 @@ impl MusicDesk {
             },
         );
         let generation = self.audition_generation;
-        let audition_track = self.local_audition_track(path.clone());
-        let (title, artist, album) = (
-            audition_track.title.clone(),
-            audition_track.artist.clone(),
-            audition_track.album.clone(),
-        );
-        if let Err(err) = self.audition.play_local(audition_track, path.clone()) {
-            self.audition_error = Some(format!("试听失败：{err:#}"));
-            self.show_toast(&format!("无法试听该本地文件：{err:#}"), true, cx);
-        } else {
-            self.audition_play_started = std::time::Instant::now();
-            self.load_audition_lyrics_for_local(path, title, artist, album, generation, cx);
-            self.start_audition_ticker(cx);
+        let task = self
+            .audition
+            .open_local(path, seek_ms, self.audition_cancel.clone());
+        self.complete_audition_load(task, generation, true, cx);
+    }
+
+    pub(crate) fn cancel_lyric_calibration(&mut self) {
+        self.calibration_cancel.store(true, Ordering::Relaxed);
+        self.calibration_generation = self.calibration_generation.wrapping_add(1);
+        let had_calibration = self.lyric_calibration.is_running();
+        self.lyric_calibration.stop();
+        if had_calibration {
+            self.audition.stop();
         }
+    }
+
+    pub(crate) fn refresh_audio_output_devices(&mut self, cx: &mut Context<Self>) {
+        if self.audio_devices_loading {
+            return;
+        }
+        self.audio_devices_loading = true;
+        cx.notify();
+        let task = self.runtime.spawn_blocking(lyrics::list_output_devices);
+        cx.spawn(async move |this, cx| {
+            let devices = task.await.unwrap_or_default();
+            let _ = this.update(cx, |this, cx| {
+                this.audio_devices_loading = false;
+                this.audio_output_devices = devices;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn begin_audition_load(&mut self, track: audition::AuditionTrack) {
+        self.cancel_lyric_calibration();
+        self.reset_audition_request();
+        self.audition_cancel = Arc::new(AtomicBool::new(false));
+        self.audition.begin_loading(track);
+        self.audition_lyrics = Default::default();
+        self.audition_display_lines.clear();
+        self.audition_lyric_line_idx = None;
+        self.audition_lyrics_loading = false;
+    }
+
+    fn complete_audition_load(
+        &mut self,
+        task: anyhow::Result<audition::AudioLoad>,
+        generation: u64,
+        load_local_lyrics: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let cancel = self.audition_cancel.clone();
+        let task = self.runtime.spawn(async move {
+            match tokio::time::timeout(std::time::Duration::from_secs(15), task?).await {
+                Ok(result) => result?,
+                Err(_) => {
+                    cancel.store(true, Ordering::Relaxed);
+                    anyhow::bail!(
+                        "音频加载超时，请前往「设置 → 通用 → 音频输出设备」检查或切换输出设备"
+                    )
+                }
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await.unwrap_or_else(|error| Err(error.into()));
+            let _ = this.update(cx, |this, cx| {
+                if this.audition_generation != generation {
+                    return;
+                }
+                match this.audition.finish_loading(result) {
+                    Ok(()) => {
+                        this.audition_play_started = std::time::Instant::now();
+                        if this.background_mode {
+                            this.audition.pause();
+                        }
+                        let snap = this.audition.snapshot();
+                        if load_local_lyrics
+                            && let Some(track) = snap.track
+                            && let Some(path) = track.local_path
+                        {
+                            if this.page == Page::Library
+                                && this.lyric_editor_open
+                                && this.selected_library_path.as_deref() == Some(path.as_path())
+                            {
+                                this.set_audition_lyrics(
+                                    this.lyric_document.clone(),
+                                    snap.position_ms,
+                                );
+                                this.lyric_last_followed_line = None;
+                                if this.settings.lyric_follow_playback {
+                                    let line = lyrics::playing_line(
+                                        &this.lyric_document.lines,
+                                        snap.position_ms,
+                                    );
+                                    this.scrollers.lyric_motion.request_snap(line.unwrap_or(0));
+                                }
+                            } else {
+                                this.load_audition_lyrics_for_local(
+                                    path,
+                                    track.title,
+                                    track.artist,
+                                    track.album,
+                                    generation,
+                                    cx,
+                                );
+                            }
+                        }
+                        this.start_audition_ticker(cx);
+                    }
+                    Err(error) => {
+                        this.show_toast(&format!("试听失败：{error:#}"), true, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
     pub(crate) fn audition_search_song(&mut self, song: Song, cx: &mut Context<Self>) {
         let key = song.key();
         let snap = self.audition.snapshot();
-        if snap.track.as_ref().is_some_and(|t| t.key == key)
-            && matches!(
+        if snap.track.as_ref().is_some_and(|t| t.key == key) {
+            if snap.status == audition::AuditionStatus::Loading {
+                return;
+            }
+            if matches!(
                 snap.status,
                 audition::AuditionStatus::Playing | audition::AuditionStatus::Paused
-            )
-        {
-            self.audition.toggle_pause();
-            if matches!(
-                self.audition.snapshot().status,
-                audition::AuditionStatus::Playing
             ) {
-                self.start_audition_ticker(cx);
+                self.audition.toggle_pause();
+                if matches!(
+                    self.audition.snapshot().status,
+                    audition::AuditionStatus::Playing
+                ) {
+                    self.start_audition_ticker(cx);
+                }
+                cx.notify();
+                return;
             }
-            cx.notify();
-            return;
         }
         // Build queue from ordered visible search results.
         let ordered = search_order::ordered_indices(
@@ -1368,16 +1478,6 @@ impl MusicDesk {
 
     fn play_audition_search_inner(&mut self, song: Song, cx: &mut Context<Self>) {
         let key = song.key();
-        self.audition.set_speed(1.0);
-        self.audition_cancel.store(true, Ordering::Relaxed);
-        self.audition.stop();
-        self.audition_generation = self.audition_generation.wrapping_add(1);
-        let generation = self.audition_generation;
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.audition_cancel = cancel.clone();
-        self.audition_error = None;
-        self.audition_scrub_dragging = false;
-        self.audition_scrub_ratio = None;
         let track = audition::AuditionTrack {
             key: key.clone(),
             title: song.title.clone(),
@@ -1388,7 +1488,10 @@ impl MusicDesk {
             duration_hint_ms: song.duration_seconds.map(|s| s * 1000),
             local_path: None,
         };
-        self.audition_loading_track = Some(track.clone());
+        self.begin_audition_load(track);
+        self.audition.set_speed(1.0);
+        let generation = self.audition_generation;
+        let cancel = self.audition_cancel.clone();
         self.load_audition_lyrics_for_song(song.clone(), generation, cx);
         // Reuse already-resolved quality URL if available, otherwise resolve preferred/standard quality.
         let cached_url = self
@@ -1468,28 +1571,26 @@ impl MusicDesk {
                 if this.audition_generation != generation {
                     return;
                 }
-                this.audition_loading_track = None;
                 match result {
                     Ok(Ok(temp_file)) => {
                         this.unplayable_songs.remove(&song_key_for_fail);
-                        if let Err(err) = this.audition.play_cached_file(track, temp_file) {
-                            this.audition_error = Some(format!("试听解码失败：{err:#}"));
-                            this.show_toast(&format!("试听失败：{err:#}"), true, cx);
-                        } else {
-                            this.audition_play_started = std::time::Instant::now();
-                            this.start_audition_ticker(cx);
-                        }
+                        let task = this
+                            .audition
+                            .open_cached(temp_file, this.audition_cancel.clone());
+                        this.complete_audition_load(task, generation, false, cx);
                     }
                     Ok(Err(err)) => {
                         let msg = format!("{err:#}");
+                        let _ = this.audition.finish_loading(Err(err));
                         if !msg.contains("已取消") {
                             this.unplayable_songs.insert(song_key_for_fail);
                             this.audition_error = Some(format!("试听失败：{msg}"));
                             this.show_toast(&format!("试听失败：{msg}"), true, cx);
                         }
                     }
-                    Err(_) => {
-                        this.audition_error = Some("试听任务异常退出".into());
+                    Err(error) => {
+                        let _ = this.audition.finish_loading(Err(error.into()));
+                        this.show_toast("试听任务异常退出", true, cx);
                     }
                 }
                 cx.notify();
@@ -1657,7 +1758,7 @@ impl MusicDesk {
                 )
                 .into_any_element();
         }
-        let lines = &self.audition_lyrics.lines;
+        let lines = &self.audition_display_lines;
         if lines.is_empty() {
             return gpui::div()
                 .flex_1()
@@ -1684,7 +1785,7 @@ impl MusicDesk {
         };
         let slot_cell = self.audition_lyrics_slot_width.clone();
         let animations = ui::animations_enabled();
-        let (primary_el, secondary_text, progress) =
+        let (primary_el, secondary_text, romanization, progress) =
             if let Some((idx, active, next_idx)) = lyrics::display_line_state(lines, pos_ms) {
                 let line = &lines[idx];
                 let next = next_idx.and_then(|index| lines.get(index));
@@ -1775,10 +1876,12 @@ impl MusicDesk {
                 };
                 let secondary = if !line.translation.trim().is_empty() {
                     line.translation.trim().to_owned()
+                } else if !line.romanization.trim().is_empty() {
+                    String::new()
                 } else {
                     next.map(|line| line.text.clone()).unwrap_or_default()
                 };
-                (primary, secondary, progress)
+                (primary, secondary, line.romanization.trim(), progress)
             } else {
                 let first = lines
                     .iter()
@@ -1794,6 +1897,7 @@ impl MusicDesk {
                         .text_color(ui::tokens::text_secondary())
                         .into_any_element(),
                     String::new(),
+                    "",
                     0.,
                 )
             };
@@ -1815,6 +1919,19 @@ impl MusicDesk {
                         animations,
                     )
                     .line_height(px(15.))
+                    .text_color(ui::tokens::text_tertiary()),
+                )
+            })
+            .when(!romanization.is_empty(), |d| {
+                d.child(
+                    audition_marquee(
+                        romanization,
+                        10.,
+                        effective_slot_width,
+                        progress,
+                        animations,
+                    )
+                    .line_height(px(13.))
                     .text_color(ui::tokens::text_tertiary()),
                 )
             });
@@ -1860,10 +1977,9 @@ impl MusicDesk {
 
     pub(crate) fn render_audition_bar(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let snap = self.audition.snapshot();
-        let loading = self.audition_loading_track.clone();
         let error = self.audition_error.clone();
-        let track = loading.as_ref().or(snap.track.as_ref())?;
-        let is_loading = loading.is_some();
+        let track = snap.track.as_ref()?;
+        let is_loading = snap.status == audition::AuditionStatus::Loading;
         let is_playing = !is_loading && matches!(snap.status, audition::AuditionStatus::Playing);
         let dur_ms = snap.duration_ms.or(track.duration_hint_ms).unwrap_or(0);
         let live_pos_ms = if is_loading { 0 } else { snap.position_ms };
@@ -2423,6 +2539,35 @@ impl MusicDesk {
         .detach();
     }
 
+    pub(crate) fn start_package_sync_scheduler(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                let runtime = this.update(cx, |this, _| this.runtime.clone()).ok();
+                let Some(runtime) = runtime else {
+                    break;
+                };
+                let task = runtime.spawn(packages::update_due_packages(false));
+                if let Ok(Ok(summary)) = task.await
+                    && summary.updated_items > 0
+                {
+                    let alive = this
+                        .update(cx, |this, cx| {
+                            this.workbench_state = workbench::load_state();
+                            cx.notify();
+                        })
+                        .is_ok();
+                    if !alive {
+                        break;
+                    }
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(60))
+                    .await;
+            }
+        })
+        .detach();
+    }
+
     pub(crate) fn check_app_update(&mut self, manual: bool, cx: &mut Context<Self>) {
         if matches!(
             self.update_state,
@@ -2588,7 +2733,7 @@ impl MusicDesk {
         let update::UpdateState::Ready { info, path } = self.update_state.clone() else {
             return;
         };
-        self.audition.stop();
+        self.stop_audition(cx);
         self.lyric_calibration.stop();
         self.match_cancel.store(true, Ordering::Relaxed);
         for item in &self.downloads {
@@ -2670,7 +2815,9 @@ fn main() {
         println!(
             "{}",
             match result {
-                Ok(n) => serde_json::json!({"imported":n}),
+                Ok(plugins::PluginImport::Installed(n)) => serde_json::json!({"imported":n}),
+                Ok(plugins::PluginImport::Review(review)) =>
+                    serde_json::json!({"conflicts":review.conflicts}),
                 Err(e) => serde_json::json!({"error":e.to_string()}),
             }
         );
@@ -2722,6 +2869,11 @@ fn main() {
         .with_assets(ui::Assets)
         .run(|cx: &mut App| {
             gpui_component::init(cx);
+            #[cfg(debug_assertions)]
+            if std::env::args().nth(1).as_deref() == Some("--musicdesk-input-scroll-probe") {
+                smoke::input_scroll_probe(cx);
+                return;
+            }
             gpui_component::Theme::global_mut(cx).colors.background = gpui::transparent_black();
             cx.bind_keys([
                 gpui::KeyBinding::new("ctrl-\\", layout::ToggleSidebar, Some("MusicDesk")),
@@ -2736,12 +2888,6 @@ fn main() {
                     .build()
                     .expect("Tokio runtime should start"),
             );
-            runtime.spawn(async {
-                loop {
-                    let _ = plugins::update_due(false).await;
-                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-                }
-            });
             let initial_size = size(px(1180.), px(760.));
             #[cfg(debug_assertions)]
             let initial_size = std::env::var("MUSICDESK_TEST_WINDOW_SIZE")
@@ -2796,11 +2942,6 @@ fn main() {
                             overlays: overlays::OverlayStack::default(),
                             focus_handle: cx.focus_handle(),
                             search_input,
-                            plugin_input: cx.new(|cx| {
-                                InputState::new(window, cx)
-                                    .multi_line()
-                                    .placeholder("订阅地址（每行一个） / LX 脚本")
-                            }),
                             plugin_rename: ui::wrapped_input(
                                 window,
                                 cx,
@@ -2855,9 +2996,10 @@ fn main() {
                                     settings.workbench_default_parallelism.to_string(),
                                 )
                             }),
+                            pref_download_show_advanced: false,
                             plugin_busy: false,
-                            plugin_downgrade_pending: Vec::new(),
-                            plugin_downgrade_message: String::new(),
+                            package_import_busy: false,
+                            package_ui: packages::ui::PackageUiState::new(window, cx),
                             plugin_selected_group: None,
                             plugin_selected: None,
                             source_order_selected: HashMap::new(),
@@ -3061,6 +3203,8 @@ fn main() {
                             }),
                             lyric_structure_node: 0,
                             lyric_calibration: Default::default(),
+                            calibration_cancel: Arc::new(AtomicBool::new(false)),
+                            calibration_generation: 0,
                             lyric_mode: lyrics::Mode::Preview,
                             lyric_editor_open: false,
                             _input_subscriptions: Vec::new(),
@@ -3113,11 +3257,14 @@ fn main() {
                             lyric_converted: false,
                             lyric_journal: edit_journal::Journal::default(),
                             lyric_last_followed_line: None,
-                            audition: audition::AuditionPlayer::new(),
+                            audition: {
+                                let mut player = audition::AuditionPlayer::new();
+                                player.set_output_device(settings.audio_output_device.clone());
+                                player
+                            },
                             audition_cancel: Arc::new(AtomicBool::new(false)),
                             audition_generation: 0,
                             audition_ticker_id: 0,
-                            audition_loading_track: None,
                             audition_error: None,
                             audition_queue: Vec::new(),
                             audition_queue_index: None,
@@ -3130,9 +3277,12 @@ fn main() {
                             audition_play_started: std::time::Instant::now(),
                             audition_lyrics_slot_width: std::rc::Rc::new(std::cell::Cell::new(0.)),
                             audition_lyrics: Default::default(),
+                            audition_display_lines: Vec::new(),
                             audition_lyrics_loading: false,
                             audition_lyric_line_idx: None,
                             audition_lyric_seq: 0,
+                            audio_output_devices: Vec::new(),
+                            audio_devices_loading: false,
                             hide_unplayable_search: true,
                             unplayable_songs: Default::default(),
                             dismissed_plugin_warnings: Default::default(),
@@ -3296,6 +3446,7 @@ fn main() {
                                                         cx.notify();
                                                     }
                                                     tray::Event::Quit => {
+                                                        this.cancel_lyric_calibration();
                                                         this.audition.stop();
                                                         this.match_cancel
                                                             .store(true, Ordering::Relaxed);
@@ -3326,12 +3477,12 @@ fn main() {
                                         if this.settings.close_to_tray && this.tray.is_some() {
                                             this.background_mode = true;
                                             this.audition.pause();
-                                            this.lyric_calibration.stop();
+                                            this.cancel_lyric_calibration();
                                             tray::set_visible(hwnd, false);
                                             true
                                         } else {
+                                            this.cancel_lyric_calibration();
                                             this.audition.stop();
-                                            this.lyric_calibration.stop();
                                             this.match_cancel.store(true, Ordering::Relaxed);
                                             for item in &this.downloads {
                                                 item.cancel.store(true, Ordering::Relaxed);
@@ -3363,8 +3514,10 @@ fn main() {
                         .detach();
                     }
                     view.update(cx, |this, cx| {
+                        this.refresh_audio_output_devices(cx);
                         this.start_library_watch(cx);
                         this.start_update_scheduler(cx);
+                        this.start_package_sync_scheduler(cx);
                     });
                     cx.new(|cx| gpui_component::Root::new(view.into(), window, cx))
                 },

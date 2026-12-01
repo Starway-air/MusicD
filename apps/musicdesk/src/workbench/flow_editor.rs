@@ -1,4 +1,5 @@
 use super::action_source::{self, PortCompatibility};
+use super::auto_layout::{self, Rect};
 use super::input_defaults::InputEditorScope;
 use super::{
     ActionInput, ActionOutput, CustomAction, FlowViewMode, InputKind, WorkFilePolicy,
@@ -15,7 +16,7 @@ use gpui_component::{
     popup_menu::PopupMenuExt,
     scroll::{Scrollbar, ScrollbarAxis},
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 struct FlowIssue {
     message: String,
@@ -32,6 +33,9 @@ struct NodeGeometry {
     h: f32,
     inputs: Vec<ActionInput>,
     outputs: Vec<(ActionOutput, String)>,
+    collapsible: usize,
+    pinned_inputs: usize,
+    expanded: bool,
 }
 
 fn output_display_label(action: &CustomAction, out: &ActionOutput) -> String {
@@ -44,28 +48,53 @@ fn output_display_label(action: &CustomAction, out: &ActionOutput) -> String {
 }
 
 const NODE_HEADER_H: f32 = 42.0;
-const NODE_PORTS_TOP: f32 = 52.0;
+const NODE_PORTS_TOP: f32 = NODE_HEADER_H + 9.;
 const NODE_PORT_ROW_H: f32 = 24.0;
 const NODE_PAD_BOTTOM: f32 = 14.0;
+
+struct GraphPorts<'a> {
+    edges: &'a [super::WorkflowEdge],
+    expanded: &'a HashSet<String>,
+    wiring: Option<(usize, InputKind)>,
+}
 
 fn compute_graph_layout(
     flow: &Workflow,
     revisions: &[CustomAction],
     available_w: f32,
+    ports: GraphPorts<'_>,
 ) -> (f32, f32, Vec<NodeGeometry>) {
-    let node_w: f32 = if available_w < 540.0 { 228.0 } else { 252.0 };
-    let gap_x: f32 = 68.0;
-    let gap_y: f32 = 38.0;
-    let pad: f32 = 22.0;
-    let cols = (((available_w - pad).max(node_w)) / (node_w + gap_x))
-        .floor()
-        .clamp(1.0, 3.0) as usize;
-
-    let mut heights = Vec::with_capacity(flow.steps.len());
-    let mut ports_pair = Vec::with_capacity(flow.steps.len());
-    for step in &flow.steps {
+    let mut nodes = Vec::with_capacity(flow.steps.len());
+    let mut phases = Vec::with_capacity(flow.steps.len());
+    for (index, step) in flow.steps.iter().enumerate() {
         let action = resolve_action(step, revisions);
-        let inputs = action.map(|a| a.inputs.clone()).unwrap_or_default();
+        phases.push(auto_layout::phase(action));
+        let expanded = ports.expanded.contains(&step.id);
+        let mut inputs = Vec::new();
+        let mut optional = Vec::new();
+        if let Some(action) = action {
+            for input in &action.inputs {
+                let folded = super::is_advanced_input(input)
+                    && !ports
+                        .edges
+                        .iter()
+                        .any(|edge| edge.to_step_id == step.id && edge.to_input == input.id)
+                    && !ports.wiring.is_some_and(|(source, kind)| {
+                        source < index
+                            && action_source::check_port_compatibility(kind, input.kind).is_usable()
+                    });
+                if folded {
+                    optional.push(input.clone());
+                } else {
+                    inputs.push(input.clone());
+                }
+            }
+        }
+        let collapsible = optional.len();
+        let pinned_inputs = inputs.len();
+        if expanded {
+            inputs.extend(optional);
+        }
         let outputs: Vec<(ActionOutput, String)> = action
             .map(|a| {
                 a.outputs
@@ -74,48 +103,58 @@ fn compute_graph_layout(
                     .collect()
             })
             .unwrap_or_default();
-        let rows = inputs.len().max(outputs.len()).max(1);
+        let rows = (inputs.len() + usize::from(collapsible > 0))
+            .max(outputs.len())
+            .max(1);
         let h = NODE_PORTS_TOP + rows as f32 * NODE_PORT_ROW_H + NODE_PAD_BOTTOM;
-        heights.push(h);
-        ports_pair.push((inputs, outputs));
-    }
-
-    let row_count = flow.steps.len().div_ceil(cols.max(1));
-    let mut row_heights = vec![0.0_f32; row_count.max(1)];
-    for (idx, h) in heights.iter().enumerate() {
-        let r = idx / cols;
-        row_heights[r] = row_heights[r].max(*h);
-    }
-    let mut row_tops = vec![pad; row_count.max(1)];
-    for r in 1..row_count {
-        row_tops[r] = row_tops[r - 1] + row_heights[r - 1] + gap_y;
-    }
-
-    let mut nodes = Vec::with_capacity(flow.steps.len());
-    for (idx, ((inputs, outputs), step)) in
-        ports_pair.into_iter().zip(flow.steps.iter()).enumerate()
-    {
-        let r = idx / cols;
-        let c = idx % cols;
-        let default_x = pad + c as f32 * (node_w + gap_x);
-        let default_y = row_tops[r];
-        let x = step.x.map(|v| v.max(12) as f32).unwrap_or(default_x);
-        let y = step.y.map(|v| v.max(12) as f32).unwrap_or(default_y);
+        let label_width = |text: &str| {
+            text.chars()
+                .map(|ch| if ch.is_ascii() { 6. } else { 11. })
+                .sum::<f32>()
+        };
+        let ports_width = inputs
+            .iter()
+            .map(|input| label_width(&input.label))
+            .chain(outputs.iter().map(|(_, label)| label_width(label)))
+            .fold(0., f32::max);
+        let title_width = label_width(&revision_label(step, revisions)) + 106.;
+        let w = (2. * ports_width + 62.)
+            .max(title_width)
+            .clamp(188., (available_w - 48.).clamp(188., 356.));
         nodes.push(NodeGeometry {
-            step_index: idx,
-            x,
-            y,
-            w: node_w,
-            h: heights[idx],
+            step_index: index,
+            x: 0.,
+            y: 0.,
+            w,
+            h,
             inputs,
             outputs,
+            collapsible,
+            pinned_inputs,
+            expanded,
         });
+    }
+
+    let layers = auto_layout::layers(flow, ports.edges, &phases);
+    let mut rectangles: Vec<_> = nodes
+        .iter()
+        .map(|node| Rect {
+            x: 0.,
+            y: 0.,
+            w: node.w,
+            h: node.h,
+        })
+        .collect();
+    auto_layout::place_layers(&layers, &mut rectangles, flow, available_w);
+    for (node, rectangle) in nodes.iter_mut().zip(rectangles) {
+        node.x = rectangle.x;
+        node.y = rectangle.y;
     }
 
     let max_right = nodes.iter().map(|n| n.x + n.w).fold(0.0_f32, f32::max);
     let max_bottom = nodes.iter().map(|n| n.y + n.h).fold(0.0_f32, f32::max);
-    let content_w = (max_right + 96.0).max(available_w);
-    let content_h = (max_bottom + 96.0).max(320.0);
+    let content_w = (max_right + 24.0).max(available_w);
+    let content_h = (max_bottom + 24.0).max(240.0);
     (content_w, content_h, nodes)
 }
 
@@ -133,6 +172,78 @@ fn output_port_anchor(node: &NodeGeometry, output_index: usize) -> Point<Pixels>
     )
 }
 
+#[cfg(test)]
+mod graph_tests {
+    use super::{GraphPorts, NODE_PORT_ROW_H, compute_graph_layout, input_port_anchor};
+    use crate::workbench::{
+        InputKind, Workflow, WorkflowEdge, WorkflowStep, builtin_action_definition,
+    };
+    use std::collections::HashSet;
+
+    #[test]
+    fn folded_advanced_ports_keep_bound_and_compatible_anchors() {
+        let mut action = builtin_action_definition("musicdesk.rename_file").unwrap();
+        action.id = "user.port_fixture".into();
+        let mut original = action.inputs[0].clone();
+        original.required = false;
+        original.advanced = true;
+        original.kind = InputKind::Text;
+        action.inputs = ["bound", "suggestion", "another"]
+            .into_iter()
+            .map(|id| {
+                let mut input = original.clone();
+                input.id = id.into();
+                input
+            })
+            .collect();
+        let flow = Workflow {
+            steps: ["source", "target"]
+                .into_iter()
+                .map(|id| WorkflowStep {
+                    id: id.into(),
+                    action_id: action.id.clone(),
+                    ..Default::default()
+                })
+                .collect(),
+            edges: vec![WorkflowEdge {
+                from_step_id: "source".into(),
+                to_step_id: "target".into(),
+                to_input: "bound".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let nodes = |expanded, wiring| {
+            compute_graph_layout(
+                &flow,
+                std::slice::from_ref(&action),
+                800.,
+                GraphPorts {
+                    edges: &flow.edges,
+                    expanded,
+                    wiring,
+                },
+            )
+            .2
+        };
+        let collapsed_steps = HashSet::new();
+        let expanded_steps = HashSet::from(["target".into()]);
+        let compact = nodes(&collapsed_steps, None);
+        assert_eq!(compact[1].inputs.len(), 1);
+        assert_eq!(compact[1].inputs[0].id, "bound");
+        assert_eq!(compact[1].collapsible, 2);
+        let expanded = nodes(&expanded_steps, None);
+        assert_eq!(expanded[1].inputs.len(), 3);
+        assert!(expanded[1].h > compact[1].h);
+        assert_eq!(
+            f32::from(input_port_anchor(&expanded[1], 1).y - input_port_anchor(&expanded[1], 0).y),
+            NODE_PORT_ROW_H
+        );
+        let wiring = nodes(&collapsed_steps, Some((0, InputKind::Text)));
+        assert_eq!(wiring[1].inputs.len(), 3);
+    }
+}
+
 fn compat_badge_colors(compat: PortCompatibility) -> (Rgba, Rgba) {
     match compat {
         PortCompatibility::Exact => (ui::tokens::success(), ui::tokens::accent_soft()),
@@ -143,6 +254,21 @@ fn compat_badge_colors(compat: PortCompatibility) -> (Rgba, Rgba) {
 }
 
 impl crate::MusicDesk {
+    fn flow_inspector_layout_width(&self, compact: bool) -> f32 {
+        if compact {
+            let maximum = (self.workspace_width * 0.49).clamp(224., 308.);
+            return self.workbench_ui.flow_inspector_width.clamp(212., maximum);
+        }
+        let chat_width = if self.workbench_chat_open && self.workspace_width >= 1060. {
+            self.workbench_ui.chat_drawer_width + 8.
+        } else {
+            0.
+        };
+        self.workbench_ui
+            .flow_inspector_width
+            .clamp(260., (self.workspace_width - chat_width - 280.).max(260.))
+    }
+
     fn step_field_error(
         &self,
         step: &WorkflowStep,
@@ -404,7 +530,7 @@ impl crate::MusicDesk {
             .position(|step| Some(step.id.as_str()) == self.workbench_selected_step.as_deref());
         let compact =
             self.compact_layout || (self.workbench_chat_open && self.workspace_width < 1095.);
-        let stacked_graph = self.workspace_width < 940.
+        let stacked_graph = self.workspace_width < 480.
             || (self.workbench_chat_open && self.workspace_width < 1180.);
         let section = self.workbench_flow_show_inputs;
         let view_mode = self.workbench_ui.flow_view_mode;
@@ -537,16 +663,7 @@ impl crate::MusicDesk {
 
         let inspector_open =
             view_mode == FlowViewMode::List || self.workbench_ui.flow_inspector_open;
-        let chat_w = if self.workbench_chat_open && !compact {
-            self.workbench_ui.chat_drawer_width
-        } else {
-            0.
-        };
-        let max_inspector = (self.workspace_width - chat_w - 280.).max(260.);
-        let inspector_w = self
-            .workbench_ui
-            .flow_inspector_width
-            .clamp(260., max_inspector);
+        let inspector_w = self.flow_inspector_layout_width(compact);
         let stacked_h = (self.workspace_height * 0.38).clamp(160., 240.);
         let inspector_pane = div()
             .map(|d| match view_mode {
@@ -694,11 +811,13 @@ impl crate::MusicDesk {
                     )
                     .when(inspector_open, |d| {
                         let anim_seq = self.workbench_ui.inspector_anim_seq;
-                        d.child(if view_mode == FlowViewMode::Graph {
-                            ui::slide_panel("wb-flow-inspector", true, anim_seq, inspector_pane)
-                        } else {
-                            inspector_pane.into_any_element()
-                        })
+                        d.child(
+                            if view_mode == FlowViewMode::Graph && !compact && !stacked_graph {
+                                ui::slide_panel("wb-flow-inspector", true, anim_seq, inspector_pane)
+                            } else {
+                                inspector_pane.into_any_element()
+                            },
+                        )
                     }),
             )
             .child(
@@ -806,6 +925,16 @@ impl crate::MusicDesk {
                             .is_ok_and(|value| (1..=64).contains(&value)))
                         .then(|| "应为 1–64".into()),
                     )),
+            )
+            .child(
+                div()
+                    .w(px(90.))
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(label("流程版本"))
+                    .child(TextInput::new(&self.workbench_ui.flow_version_input).w_full()),
             )
             .child(
                 div()
@@ -917,22 +1046,46 @@ impl crate::MusicDesk {
         stacked: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let chat_w = if self.workbench_chat_open && !compact {
-            self.workbench_ui.chat_drawer_width
+        let chat_w = if self.workbench_chat_open && self.workspace_width >= 1060. {
+            self.workbench_ui.chat_drawer_width + 8.
         } else {
             0.0
         };
         let inspector_w = if stacked || !self.workbench_ui.flow_inspector_open {
             0.0
-        } else if compact {
-            self.workbench_ui.flow_inspector_width.clamp(260.0, 320.0)
         } else {
-            self.workbench_ui
-                .flow_inspector_width
-                .clamp(260.0, (self.workspace_width - chat_w - 300.0).max(260.0))
+            self.flow_inspector_layout_width(compact) + 8.
         };
-        let avail_w = (self.workspace_width - chat_w - inspector_w - 48.0).max(340.0);
-        let (content_w, content_h, nodes) = compute_graph_layout(flow, revisions, avail_w);
+        let avail_w = (self.workspace_width - chat_w - inspector_w - 2.).max(220.);
+        let data_edges = auto_layout::data_edges(flow);
+        let wiring_from = self.workbench_ui.wiring_from.clone();
+        let wiring_from_pos = wiring_from.as_ref().and_then(|(step, _)| {
+            flow.steps
+                .iter()
+                .position(|candidate| candidate.id == *step)
+        });
+        let wiring_from_kind =
+            wiring_from
+                .as_ref()
+                .zip(wiring_from_pos)
+                .and_then(|((_, output), index)| {
+                    let action = resolve_action(&flow.steps[index], revisions)?;
+                    action
+                        .outputs
+                        .iter()
+                        .find(|candidate| candidate.id == *output)
+                        .map(|output| (output.kind, output_display_label(action, output)))
+                });
+        let (content_w, content_h, nodes) = compute_graph_layout(
+            flow,
+            revisions,
+            avail_w,
+            GraphPorts {
+                edges: &data_edges,
+                expanded: &self.workbench_ui.graph_advanced_expanded,
+                wiring: wiring_from_pos.zip(wiring_from_kind.as_ref().map(|(kind, _)| *kind)),
+            },
+        );
 
         let node_by_step: HashMap<&str, &NodeGeometry> = flow
             .steps
@@ -957,13 +1110,17 @@ impl crate::MusicDesk {
             curves.push(WireCurve {
                 from: point(px(a.x + a.w), px(a.y + 21.0)),
                 to: point(px(b.x), px(b.y + 21.0)),
-                color: ui::tokens::border(),
+                color: if selected == Some(a.step_index) || selected == Some(b.step_index) {
+                    ui::tokens::accent_line()
+                } else {
+                    ui::tokens::border()
+                },
                 dashed: true,
             });
         }
 
         // Explicit data-flow port edges
-        for edge in &flow.edges {
+        for edge in &data_edges {
             let (Some(from_node), Some(to_node)) = (
                 node_by_step.get(edge.from_step_id.as_str()),
                 node_by_step.get(edge.to_step_id.as_str()),
@@ -1055,7 +1212,7 @@ impl crate::MusicDesk {
                         stroke.cubic_bezier_to(
                             p3,
                             point(mid_y.x - px(28.0), mid_y.y),
-                            point(p3.x - px(54.0), p3.y - px(18.0 - loop_y * 0.4)),
+                            point(p3.x - px(54.0), p3.y),
                         );
                     }
                     if let Ok(path) = stroke.build() {
@@ -1080,23 +1237,6 @@ impl crate::MusicDesk {
         )
         .size_full();
 
-        let wiring_from = self.workbench_ui.wiring_from.clone();
-        let wiring_from_kind = wiring_from.as_ref().and_then(|(sid, oid)| {
-            flow.steps
-                .iter()
-                .find(|s| &s.id == sid)
-                .and_then(|s| resolve_action(s, revisions))
-                .and_then(|a| {
-                    a.outputs
-                        .iter()
-                        .find(|o| &o.id == oid)
-                        .map(|o| (o.kind, output_display_label(a, o)))
-                })
-        });
-        let wiring_from_pos = wiring_from
-            .as_ref()
-            .and_then(|(sid, _)| flow.steps.iter().position(|s| &s.id == sid));
-
         let node_elements: Vec<AnyElement> = flow
             .steps
             .iter()
@@ -1112,8 +1252,7 @@ impl crate::MusicDesk {
                     let flow_id = flow_id.clone();
                     let to_step_id = step_id.clone();
                     let to_input = inp.id.clone();
-                    let bound_edge = flow
-                        .edges
+                    let bound_edge = data_edges
                         .iter()
                         .find(|e| e.to_step_id == to_step_id && e.to_input == to_input);
                     let compat_banner =
@@ -1139,9 +1278,11 @@ impl crate::MusicDesk {
                         ui::tokens::border()
                     };
 
-                    div()
-                        .id(("graph-in-port", idx * 100 + in_idx))
+                    let port = div()
+                        .id(SharedString::from(format!("graph-in-{idx}-{}", inp.id)))
                         .h(px(NODE_PORT_ROW_H))
+                        .flex_none()
+                        .relative()
                         .flex()
                         .items_center()
                         .gap_1()
@@ -1176,7 +1317,15 @@ impl crate::MusicDesk {
                                 }
                             }
                         }))
-                        .child(div().size(px(8.)).rounded_full().flex_none().bg(dot_color))
+                        .child(
+                            div()
+                                .absolute()
+                                .left(px(-11.))
+                                .top(px(8.))
+                                .size(px(8.))
+                                .rounded_full()
+                                .bg(dot_color),
+                        )
                         .child(
                             div()
                                 .flex_1()
@@ -1196,7 +1345,10 @@ impl crate::MusicDesk {
                             let to_input = to_input.clone();
                             d.child(
                                 div()
-                                    .id(("graph-unwire", idx * 100 + in_idx))
+                                    .id(SharedString::from(format!(
+                                        "graph-unwire-{idx}-{}",
+                                        inp.id
+                                    )))
                                     .px_1()
                                     .rounded(px(3.))
                                     .cursor_pointer()
@@ -1218,7 +1370,18 @@ impl crate::MusicDesk {
                                         );
                                     })),
                             )
-                        })
+                        });
+                    if in_idx >= geom.pinned_inputs && ui::animations_enabled() {
+                        port.with_animation(
+                            SharedString::from(format!("graph-port-expand-{step_id}-{}", inp.id)),
+                            Animation::new(std::time::Duration::from_millis(140))
+                                .with_easing(ease_out_quint()),
+                            |port, delta| port.opacity(delta),
+                        )
+                        .into_any_element()
+                    } else {
+                        port.into_any_element()
+                    }
                 });
 
                 let out_ports =
@@ -1232,8 +1395,10 @@ impl crate::MusicDesk {
                             let step_id = step_id.clone();
                             let out_id = out.id.clone();
                             div()
-                                .id(("graph-out-port", idx * 100 + out_idx))
+                                .id(SharedString::from(format!("graph-out-{idx}-{out_idx}")))
                                 .h(px(NODE_PORT_ROW_H))
+                                .flex_none()
+                                .relative()
                                 .flex()
                                 .items_center()
                                 .justify_end()
@@ -1270,13 +1435,19 @@ impl crate::MusicDesk {
                                         })
                                         .child(out_label.clone()),
                                 )
-                                .child(div().size(px(8.)).rounded_full().flex_none().bg(
-                                    if is_wiring_src {
-                                        ui::tokens::accent()
-                                    } else {
-                                        ui::tokens::success()
-                                    },
-                                ))
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .right(px(-11.))
+                                        .top(px(8.))
+                                        .size(px(8.))
+                                        .rounded_full()
+                                        .bg(if is_wiring_src {
+                                            ui::tokens::accent()
+                                        } else {
+                                            ui::tokens::success()
+                                        }),
+                                )
                         });
 
                 let drag_x = geom.x.round() as i32;
@@ -1322,6 +1493,7 @@ impl crate::MusicDesk {
                         div()
                             .id(("graph-node-drag", idx))
                             .h(px(NODE_HEADER_H))
+                            .flex_none()
                             .px(px(10.))
                             .border_b_1()
                             .border_color(ui::tokens::border_soft())
@@ -1447,7 +1619,7 @@ impl crate::MusicDesk {
                                     .min_w_0()
                                     .flex()
                                     .flex_col()
-                                    .when(geom.inputs.is_empty(), |d| {
+                                    .when(geom.inputs.is_empty() && geom.collapsible == 0, |d| {
                                         d.child(
                                             div()
                                                 .h(px(NODE_PORT_ROW_H))
@@ -1458,7 +1630,42 @@ impl crate::MusicDesk {
                                                 .child("无输入端口"),
                                         )
                                     })
-                                    .children(in_ports),
+                                    .children(in_ports)
+                                    .when(geom.collapsible > 0, |column| {
+                                        let step_id = step_id.clone();
+                                        column.child(
+                                            div()
+                                                .id(("graph-advanced", idx))
+                                                .h(px(NODE_PORT_ROW_H))
+                                                .flex_none()
+                                                .flex()
+                                                .items_center()
+                                                .px_1()
+                                                .text_size(px(11.))
+                                                .text_color(ui::tokens::accent())
+                                                .cursor_pointer()
+                                                .rounded(px(4.))
+                                                .hover(|style| style.bg(ui::tokens::subtle()))
+                                                .child(if geom.expanded {
+                                                    "收起高级端口".into()
+                                                } else {
+                                                    format!("+ {} 项高级端口", geom.collapsible)
+                                                })
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation()
+                                                })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    let expanded = &mut this
+                                                        .workbench_ui
+                                                        .graph_advanced_expanded;
+                                                    if !expanded.remove(&step_id) {
+                                                        expanded.insert(step_id.clone());
+                                                    }
+                                                    cx.notify();
+                                                })),
+                                        )
+                                    }),
                             )
                             .child(
                                 div()
@@ -1764,7 +1971,7 @@ impl crate::MusicDesk {
         } else if stacked_graph {
             (self.workspace_width - 40.).max(320.)
         } else {
-            (self.workbench_ui.flow_inspector_width - 28.).max(240.)
+            self.flow_inspector_layout_width(compact) - 24. - ui::metrics::SCROLLBAR_GUTTER
         };
 
         let mut panel = div()
@@ -1846,55 +2053,7 @@ impl crate::MusicDesk {
                     | super::ActionImplementation::PowerOperation
             )
         });
-        if supports_step_parallelism {
-            let step_p_val = self
-                .workbench_ui
-                .step_parallelism_input
-                .read(cx)
-                .value()
-                .trim()
-                .to_owned();
-            let step_p_err = (!step_p_val.is_empty()
-                && !step_p_val
-                    .parse::<usize>()
-                    .is_ok_and(|value| (1..=64).contains(&value)))
-            .then(|| "步骤并行线程数应为 1–64 的整数（留空继承流程设置）".to_owned());
-            panel = panel.child(
-                div()
-                    .w_full()
-                    .p_2()
-                    .rounded(px(ui::metrics::RADIUS_CARD))
-                    .bg(ui::tokens::subtle())
-                    .border_1()
-                    .border_color(ui::tokens::border_soft())
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child("步骤独立并行度"),
-                            )
-                            .child(label(format!(
-                                "留空继承流程并行度（当前默认 {}，适合批量下载/标签匹配提速）",
-                                flow.parallelism
-                            ))),
-                    )
-                    .child(div().w(px(92.)).flex_none().child(validation_field(
-                        TextInput::new(&self.workbench_ui.step_parallelism_input).w_full(),
-                        step_p_err,
-                    ))),
-            );
-        }
+        let supports_review = action.is_some_and(super::supports_output_review);
         let outputs_block = action.filter(|a| !a.outputs.is_empty()).map(|a| {
             div()
                 .w_full()
@@ -1952,6 +2111,8 @@ impl crate::MusicDesk {
                         selected.unwrap_or(0),
                         revisions,
                         avail_width,
+                        supports_review,
+                        supports_step_parallelism,
                         cx,
                     ))
                     .when_some(outputs_block, |d, block| d.child(block))
@@ -2089,6 +2250,18 @@ impl crate::MusicDesk {
                                                 })),
                                             )
                                             .child(
+                                                ui::check_toggle(
+                                                    ("workbench-flow-input-advanced", index),
+                                                    "高级项",
+                                                    input.advanced,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.workbench_toggle_flow_input_advanced(
+                                                        index, cx,
+                                                    );
+                                                })),
+                                            )
+                                            .child(
                                                 ui::icon_button(
                                                     ("workbench-flow-input-remove", index),
                                                     "trash-2",
@@ -2128,21 +2301,12 @@ impl crate::MusicDesk {
         step_index: usize,
         revisions: &[CustomAction],
         available_width: f32,
+        supports_review: bool,
+        supports_step_parallelism: bool,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let inputs = workflow_action_inputs(step, revisions);
-        if inputs.is_empty() {
-            return vec![
-                div()
-                    .p_3()
-                    .rounded(px(ui::metrics::RADIUS_CARD))
-                    .bg(ui::tokens::subtle())
-                    .border_1()
-                    .border_color(ui::tokens::border_soft())
-                    .child(label("此步骤无需额外配置参数。"))
-                    .into_any_element(),
-            ];
-        }
+        let mut elements: Vec<AnyElement> = Vec::new();
 
         // Collect upstream step outputs for edge-binding popup menus
         let upstream_sources: Vec<UpstreamOutputGroup> = flow
@@ -2165,41 +2329,319 @@ impl crate::MusicDesk {
             })
             .collect();
 
-        let (columns, rows) = action_source::compute_adaptive_layout(&inputs, available_width);
-        rows.into_iter()
-            .enumerate()
-            .map(|(row_idx, cells)| {
+        let mut general_indices = Vec::new();
+        let mut advanced_indices = Vec::new();
+        for (idx, input) in inputs.iter().enumerate() {
+            if super::is_advanced_input(input) {
+                advanced_indices.push(idx);
+            } else {
+                general_indices.push(idx);
+            }
+        }
+        let action_usage = resolve_action(step, revisions).map(action_source::script_input_usage);
+        let layout = |indices: &[usize], width| {
+            action_source::adaptive_layout(
+                indices.iter().map(|&index| {
+                    let input = &inputs[index];
+                    let bound = step.parameters.get(&input.id).is_some_and(|value| {
+                        draft::runtime_binding(value).is_some()
+                            || draft::step_output_binding(value).is_some()
+                    }) || flow
+                        .edges
+                        .iter()
+                        .any(|edge| edge.to_step_id == step.id && edge.to_input == input.id);
+                    (
+                        input,
+                        bound
+                            || action_usage
+                                .as_ref()
+                                .is_some_and(|usage| usage.is_wide(&input.id)),
+                    )
+                }),
+                width,
+            )
+            .1
+        };
+
+        if inputs.is_empty() {
+            elements.push(
                 div()
-                    .id(("adaptive-param-row", row_idx))
-                    .w_full()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .children(cells.into_iter().map(|cell| {
-                        let input = &inputs[cell.index];
-                        self.render_single_parameter_card(
-                            flow,
-                            step,
-                            input,
-                            cell.index,
-                            cell.span >= columns,
-                            &upstream_sources,
-                            cx,
+                    .p_3()
+                    .rounded(px(ui::metrics::RADIUS_CARD))
+                    .bg(ui::tokens::subtle())
+                    .border_1()
+                    .border_color(ui::tokens::border_soft())
+                    .child(label("此步骤无需额外配置参数。"))
+                    .into_any_element(),
+            );
+        } else if !general_indices.is_empty() {
+            elements.extend(action_source::adaptive_rows(
+                layout(&general_indices, available_width),
+                |index| {
+                    let original = general_indices[index];
+                    self.render_single_parameter_card(
+                        flow,
+                        step,
+                        &inputs[original],
+                        original,
+                        &upstream_sources,
+                        cx,
+                    )
+                },
+            ));
+        }
+
+        let has_advanced_controls =
+            !advanced_indices.is_empty() || supports_review || supports_step_parallelism;
+        if has_advanced_controls {
+            let step_p_val = self
+                .workbench_ui
+                .step_parallelism_input
+                .read(cx)
+                .value()
+                .trim()
+                .to_owned();
+            let step_p_err = (supports_step_parallelism
+                && !step_p_val.is_empty()
+                && !step_p_val
+                    .parse::<usize>()
+                    .is_ok_and(|value| (1..=64).contains(&value)))
+            .then(|| "步骤并行线程数应为 1–64 的整数（留空继承流程设置）".to_owned());
+
+            let mut adv_customized = 0usize;
+            let mut adv_has_error = step_p_err.is_some();
+            if supports_review && step.review_output {
+                adv_customized += 1;
+            }
+            if supports_step_parallelism && !step_p_val.is_empty() {
+                adv_customized += 1;
+            }
+            for &orig_idx in &advanced_indices {
+                let input = &inputs[orig_idx];
+                let has_binding = step.parameters.get(&input.id).is_some_and(|v| {
+                    draft::runtime_binding(v).is_some() || draft::step_output_binding(v).is_some()
+                });
+                if has_binding {
+                    adv_customized += 1;
+                    continue;
+                }
+                if self.step_field_error(step, input, cx).is_some() {
+                    adv_has_error = true;
+                    adv_customized += 1;
+                    continue;
+                }
+                let raw = self
+                    .workbench_parameter_inputs
+                    .get(&input.id)
+                    .map(|f| f.read(cx).value().to_string())
+                    .unwrap_or_default();
+                match super::input_validation::field_value(input, &raw) {
+                    Ok(val) => {
+                        if super::value_differs_from_default(input, val.as_ref()) {
+                            adv_customized += 1;
+                        }
+                    }
+                    Err(_) => {
+                        adv_has_error = true;
+                        adv_customized += 1;
+                    }
+                }
+            }
+
+            let total_adv = advanced_indices.len()
+                + usize::from(supports_review)
+                + usize::from(supports_step_parallelism);
+            let expanded =
+                self.workbench_ui.step_advanced_expanded.contains(&step.id) || adv_has_error;
+            let summary = if expanded {
+                format!("共 {total_adv} 项 · 点击收起")
+            } else {
+                format!("共 {total_adv} 项 · 默认值已生效")
+            };
+
+            let mut adv_body: Vec<AnyElement> = Vec::new();
+            if expanded {
+                if supports_review {
+                    let flow_id = flow.id.clone();
+                    let step_id = step.id.clone();
+                    adv_body.push(
+                        ui::check_toggle(
+                            "flow-step-review-output",
+                            "运行后确认输出",
+                            step.review_output,
                         )
-                    }))
-                    .into_any_element()
-            })
-            .collect()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(step) = this
+                                .workbench_state
+                                .workflows
+                                .iter_mut()
+                                .find(|flow| flow.id == flow_id)
+                                .and_then(|flow| {
+                                    flow.steps.iter_mut().find(|step| step.id == step_id)
+                                })
+                            {
+                                step.review_output = !step.review_output;
+                            }
+                            this.workbench_persist(cx);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                    );
+                }
+                if supports_step_parallelism {
+                    adv_body.push(
+                        div()
+                            .w_full()
+                            .p_2()
+                            .rounded(px(ui::metrics::RADIUS_CARD))
+                            .bg(ui::tokens::subtle())
+                            .border_1()
+                            .border_color(ui::tokens::border_soft())
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child("步骤独立并行度"),
+                                    )
+                                    .child(label(format!(
+                                        "留空继承流程并行度（当前默认 {}）",
+                                        flow.parallelism
+                                    ))),
+                            )
+                            .child(div().w(px(92.)).flex_none().child(validation_field(
+                                TextInput::new(&self.workbench_ui.step_parallelism_input).w_full(),
+                                step_p_err,
+                            )))
+                            .into_any_element(),
+                    );
+                }
+                if !advanced_indices.is_empty() {
+                    adv_body.extend(action_source::adaptive_rows(
+                        layout(&advanced_indices, available_width - 24.),
+                        |index| {
+                            let original = advanced_indices[index];
+                            self.render_single_parameter_card(
+                                flow,
+                                step,
+                                &inputs[original],
+                                original,
+                                &upstream_sources,
+                                cx,
+                            )
+                        },
+                    ));
+                }
+                if adv_customized > 0 {
+                    let flow_id = flow.id.clone();
+                    let step_id = step.id.clone();
+                    let reset_defaults: Vec<(String, String)> = advanced_indices
+                        .iter()
+                        .filter_map(|&orig_idx| {
+                            let input = &inputs[orig_idx];
+                            let has_binding = step.parameters.get(&input.id).is_some_and(|v| {
+                                draft::runtime_binding(v).is_some()
+                                    || draft::step_output_binding(v).is_some()
+                            });
+                            (!has_binding).then(|| {
+                                let text = super::action_input_default(input)
+                                    .as_ref()
+                                    .map(super::value_to_input_text)
+                                    .unwrap_or_default();
+                                (input.id.clone(), text)
+                            })
+                        })
+                        .collect();
+                    adv_body.push(
+                        div()
+                            .w_full()
+                            .flex()
+                            .justify_end()
+                            .child(ui::button("step-advanced-reset", "恢复高级默认").on_click(
+                                cx.listener(move |this, _, window, cx| {
+                                    if let Some(step) = this
+                                        .workbench_state
+                                        .workflows
+                                        .iter_mut()
+                                        .find(|f| f.id == flow_id)
+                                        .and_then(|f| f.steps.iter_mut().find(|s| s.id == step_id))
+                                    {
+                                        step.review_output = false;
+                                        step.parallelism = None;
+                                    }
+                                    this.workbench_ui
+                                        .step_parallelism_input
+                                        .update(cx, |input, cx| {
+                                            input.set_value(String::new(), window, cx)
+                                        });
+                                    for (id, default_text) in &reset_defaults {
+                                        if let Some(field) = this.workbench_parameter_inputs.get(id)
+                                        {
+                                            let text = default_text.clone();
+                                            field.update(cx, |input, cx| {
+                                                input.set_value(text, window, cx)
+                                            });
+                                        }
+                                    }
+                                    let _ = this.workbench_save_parameter(cx);
+                                    this.workbench_persist(cx);
+                                    cx.notify();
+                                }),
+                            ))
+                            .into_any_element(),
+                    );
+                }
+            }
+
+            let toggle_step_id = step.id.clone();
+            elements.push(
+                ui::advanced_section(
+                    ui::advanced_toggle_row(
+                        SharedString::from(format!("step-adv-toggle-{}", step.id)),
+                        "高级配置",
+                        summary,
+                        adv_customized,
+                        adv_has_error,
+                        expanded,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this
+                            .workbench_ui
+                            .step_advanced_expanded
+                            .remove(&toggle_step_id)
+                        {
+                            this.workbench_ui
+                                .step_advanced_expanded
+                                .insert(toggle_step_id.clone());
+                        }
+                        cx.notify();
+                    })),
+                    expanded,
+                    adv_body,
+                )
+                .into_any_element(),
+            );
+        }
+
+        elements
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn render_single_parameter_card(
         &self,
         flow: &Workflow,
         step: &WorkflowStep,
         input: &ActionInput,
         input_index: usize,
-        full_span: bool,
         upstream_sources: &[UpstreamOutputGroup],
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -2252,13 +2694,8 @@ impl crate::MusicDesk {
 
         let card_shell = div()
             .id(("step-param-card", input_index))
-            .map(|d| {
-                if full_span {
-                    d.w_full().flex_none()
-                } else {
-                    d.flex_1().min_w(px(176.))
-                }
-            })
+            .w_full()
+            .min_w_0()
             .p_2()
             .rounded(px(ui::metrics::RADIUS_CARD))
             .bg(ui::tokens::raised())
@@ -2695,9 +3132,12 @@ impl crate::MusicDesk {
                 step.x = None;
                 step.y = None;
             }
+            self.workbench_ui.graph_pan = None;
+            self.workbench_ui.node_drag = None;
             self.scrollers
                 .workbench_graph
                 .set_offset(point(px(0.), px(0.)));
+            self.workbench_persist(cx);
             self.show_toast("已自动整理流程图节点位置", false, cx);
             cx.notify();
         }
@@ -2830,6 +3270,7 @@ impl crate::MusicDesk {
                     .max_w(px(780.))
                     .h(px((self.workspace_height - 48.).clamp(360., 580.)))
                     .max_h(px(640.))
+                    .children(ui::layout_probe("action-picker-panel"))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(ui::dialog_header(
                         "添加动作到流程",
@@ -2842,7 +3283,7 @@ impl crate::MusicDesk {
                                 }))
                                 .into_any_element(),
                         ),
-                    ))
+                    ).relative().children(ui::layout_probe("action-picker-panel-header")))
                     .child(
                         div()
                             .flex_none()
@@ -2878,6 +3319,12 @@ impl crate::MusicDesk {
                                 let cur_grp = picker.group_filter.clone();
                                 d.child(
                                     div()
+                                        .id("picker-groups")
+                                        .w_full()
+                                        .min_w_0()
+                                        .max_h(px(76.))
+                                        .overflow_x_hidden()
+                                        .overflow_y_scroll()
                                         .flex()
                                         .flex_wrap()
                                         .items_center()
@@ -2915,6 +3362,8 @@ impl crate::MusicDesk {
                                                 g.clone(),
                                                 active,
                                             )
+                                            .max_w_full()
+                                            .overflow_hidden()
                                             .on_click(cx.listener(
                                                 move |this, _, _, cx| {
                                                     if let Some(p) =
@@ -2931,9 +3380,13 @@ impl crate::MusicDesk {
                     )
                     .child(
                         div()
+                            .relative()
+                            .w_full()
+                            .min_w_0()
                             .flex_1()
                             .min_h_0()
                             .overflow_hidden()
+                            .children(ui::layout_probe("action-picker-panel-body"))
                             .child(if candidates.is_empty() {
                                 ui::empty_state(
                                     "search",
@@ -2945,12 +3398,16 @@ impl crate::MusicDesk {
                                 div()
                                     .size_full()
                                     .scrollable(ScrollbarAxis::Vertical)
+                                    .relative()
+                                    .w_full()
+                                    .min_w_0()
                                     .pl(px(20.))
-                                    .pr(px(26.))
+                                    .pr(px(20. + ui::metrics::SCROLLBAR_GUTTER))
                                     .py(px(14.))
                                     .flex()
                                     .flex_col()
                                     .gap(px(8.))
+                                    .children(ui::layout_probe("action-picker-panel-content"))
                                     .children(candidates.into_iter().enumerate().map(
                                         |(idx, action)| {
                                             let blocked =
@@ -2967,7 +3424,10 @@ impl crate::MusicDesk {
                                             );
                                             div()
                                                 .id(("flow-picker-item", idx))
+                                                .relative()
                                                 .w_full()
+                                                .min_w_0()
+                                                .children(ui::layout_probe(format!("action-picker-row-{idx}")))
                                                 .px(px(14.))
                                                 .py(px(11.))
                                                 .rounded(px(ui::metrics::RADIUS_CARD))
@@ -3022,6 +3482,9 @@ impl crate::MusicDesk {
                                                                 .gap(px(6.))
                                                                 .child(
                                                                     div()
+                                                                        .max_w_full()
+                                                                        .min_w_0()
+                                                                        .truncate()
                                                                         .text_size(px(13.5))
                                                                         .line_height(px(19.))
                                                                         .font_weight(
@@ -3037,6 +3500,9 @@ impl crate::MusicDesk {
                                                                     |row| {
                                                                         row.child(
                                                                             div()
+                                                                                .max_w_full()
+                                                                                .min_w_0()
+                                                                                .truncate()
                                                                                 .px(px(7.))
                                                                                 .py(px(1.))
                                                                                 .rounded(px(6.))
@@ -3075,6 +3541,9 @@ impl crate::MusicDesk {
                                                                 .gap(px(8.))
                                                                 .child(
                                                                     div()
+                                                                        .max_w_full()
+                                                                        .min_w_0()
+                                                                        .truncate()
                                                                         .text_size(px(11.5))
                                                                         .text_color(
                                                                             ui::tokens::text_tertiary(),
@@ -3095,6 +3564,9 @@ impl crate::MusicDesk {
                                                             |d| {
                                                                 d.child(
                                                                     div()
+                                                                        .w_full()
+                                                                        .min_w_0()
+                                                                        .overflow_hidden()
                                                                         .text_size(px(12.))
                                                                         .line_height(px(17.))
                                                                         .text_color(
@@ -3110,9 +3582,12 @@ impl crate::MusicDesk {
                                                         ),
                                                 )
                                                 .child(
-                                                    if blocked {
+                                                    div().relative().w(px(112.)).flex_none().flex().justify_end()
+                                                        .children(ui::layout_probe(format!("action-picker-tail-{idx}")))
+                                                        .child(if blocked {
                                                         div()
-                                                            .flex_none()
+                                                            .max_w_full()
+                                                            .truncate()
                                                             .px(px(8.))
                                                             .py(px(4.))
                                                             .rounded(px(6.))
@@ -3142,8 +3617,8 @@ impl crate::MusicDesk {
                                                                 12.,
                                                                 ui::tokens::accent(),
                                                             ))
-                                                            .child("添加")
-                                                    },
+                                                            .child("插入")
+                                                    }),
                                                 )
                                         },
                                     ))
@@ -3155,7 +3630,7 @@ impl crate::MusicDesk {
                             "显示 {count} / 共 {total_actions} 个动作 · 点击卡片插入，Esc 关闭"
                         )),
                         Vec::new(),
-                    )),
+                    ).relative().children(ui::layout_probe("action-picker-panel-footer"))),
             ))
             .into_any_element()
     }

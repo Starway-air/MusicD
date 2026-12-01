@@ -834,8 +834,10 @@ impl MusicDesk {
                     .child(
                         div()
                             .id("download-queue-content")
+                            .w_full()
+                            .min_w_0()
                             .pl(px(ui::metrics::GUTTER))
-                            .pr(px(ui::metrics::GUTTER + 6.))
+                            .pr(px(ui::metrics::GUTTER + ui::metrics::SCROLLBAR_GUTTER))
                             .when(self.downloads.is_empty(), |d| {
                                 d.child(empty("download", "队列为空", "从搜索页选择歌曲加入下载"))
                             })

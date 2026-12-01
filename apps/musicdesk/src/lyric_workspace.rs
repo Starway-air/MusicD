@@ -376,22 +376,12 @@ impl MusicDesk {
             cx.notify();
             return;
         }
-        if let Some(path) = self.selected_library_path.clone() {
+        if let Some(path) = self.selected_library_path.clone()
+            && !(self.audition.matches_local(&path)
+                && self.audition.snapshot().status == crate::audition::AuditionStatus::Loading)
+        {
             self.set_local_audition_queue(&path);
-            self.reset_audition_request();
-            let track = self.local_audition_track(path.clone());
-            self.audition.set_speed(self.lyric_speed);
-            match self.audition.play_local(track, path) {
-                Ok(()) => {
-                    self.set_audition_lyrics(self.lyric_document.clone(), 0);
-                    self.lyric_last_followed_line = None;
-                    if self.settings.lyric_follow_playback {
-                        self.scrollers.lyric_motion.request_snap(0);
-                    }
-                    self.start_audition_ticker(cx);
-                }
-                Err(e) => self.status = format!("播放失败：{e}"),
-            }
+            self.play_audition_local_inner(path, None, cx);
         }
         cx.notify();
     }
@@ -459,9 +449,6 @@ impl MusicDesk {
         }
     }
     fn lyric_jump(&mut self, time: u64, cx: &mut Context<Self>) {
-        if self.lyric_playback().is_none() {
-            self.lyric_play(cx);
-        }
         if self.lyric_playback().is_some() {
             match self.audition.seek_ms(time) {
                 Ok(()) => {
@@ -473,6 +460,9 @@ impl MusicDesk {
                 }
                 Err(e) => self.status = format!("跳转失败：{e}"),
             }
+        } else if let Some(path) = self.selected_library_path.clone() {
+            self.set_local_audition_queue(&path);
+            self.play_audition_local_inner(path, Some(time), cx);
         }
         self.lyric_last_followed_line = None;
         if self.settings.lyric_follow_playback {

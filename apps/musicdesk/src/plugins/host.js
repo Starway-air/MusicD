@@ -5,6 +5,37 @@ const host=(op,...args)=>{const r=JSON.parse(hostBridge(JSON.stringify({op,args}
 const { __kind: kind, __method: method, __arg: argument, __info: info, __strings: strings } = globalThis;
 const config = argument?.config ?? {};
 info.config = config;
+const foliumRegisteredSources = new Map();
+const foliumPageStores = new Map();
+const folium = Object.freeze({
+ sources: Object.freeze({
+  register(definition) {
+   if (!definition || typeof definition.id !== 'string' || !definition.capabilities) throw Error('invalid Folium source definition');
+   if (!Array.isArray(globalThis.__foliumDeclaredSources) || !globalThis.__foliumDeclaredSources.some(source=>source.id===definition.id)) throw Error('Folium source id is not declared in mod.json');
+   if (foliumRegisteredSources.has(definition.id)) throw Error('Folium source id registered more than once');
+   foliumRegisteredSources.set(definition.id, definition);
+   return Object.freeze({ id:`folium.${info.moduleId||info.name}.${definition.id}`, unregister(){foliumRegisteredSources.delete(definition.id)}, changed(){}, notify(){} });
+  },
+  supports(id, version) { return version===1 && ['search','songs','playback.audio','lyrics'].includes(id); },
+  error(code, message) { const error=Error(String(message)); error.code=code; return error; },
+  pageStore(id) {
+   let store=foliumPageStores.get(id);
+   if (!store) { const values=new Map(); store=Object.freeze({get:key=>values.get(key)??null,set:(key,value)=>value==null?values.delete(key):values.set(key,String(value)),delete:key=>values.delete(key)}); foliumPageStores.set(id,store); }
+   return store;
+  }
+ }),
+ i18n: Object.freeze({key:(i18nKey,params)=>({i18nKey,params}),text:key=>strings?.[key]??''})
+});
+let __foliumReady = false, __foliumInitStarted = false, __foliumInitError = null;
+globalThis.__activateFoliumSource = fn => {
+ __foliumInitStarted = true;
+ Promise.resolve()
+  .then(() => fn(folium))
+  .then(
+   () => { __foliumReady = true; },
+   err => { __foliumInitError = String(err?.message || err); }
+  );
+};
 const console=new Proxy({},{get:()=>()=>{}});
 const window=globalThis; window.addEventListener=()=>{};
 class TextEncoder {encode(t){return new Uint8Array(host('encode',String(t)))}}
@@ -52,6 +83,14 @@ function runTimer() {
 }
 const cache=new Map();const noop=()=>'';
 const response=(method,url,body,options,binary=false)=>host('http',method,String(url),body,options||{},binary);
+const fetch=(url,options={})=>Promise.resolve().then(()=>{
+ const result=response(String(options.method||'GET').toUpperCase(),url,options.body??null,options);
+ const headers=Object.freeze({get:name=>result.headers?.[String(name).toLowerCase()]??null,forEach:callback=>Object.entries(result.headers||{}).forEach(([key,value])=>callback(value,key))});
+ const bytes=Buffer.from(result.bodyBase64||'','base64');
+ return Object.freeze({ok:result.status>=200&&result.status<300,status:result.status,statusText:result.statusMessage,headers,
+  text:async()=>result.body,json:async()=>JSON.parse(result.body),arrayBuffer:async()=>bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength),
+ });
+});
 const Platform={
  app:{getInfo:()=>({name:'MusicDesk',versionName:'0.1',packageName:'MusicDesk',versionCode:1}),getUserAgent:()=> 'MusicDesk/0.1'},
  runtime:{getInfo:()=>({pluginApiVersion:5,hostApiVersion:4,engine:'QuickJS',supportedHostApis:[]})},
@@ -107,7 +146,7 @@ const lx={EVENT_NAMES:{request:'request',inited:'inited',updateAlert:'updateAler
  utils:{buffer:{from:(...a)=>Buffer.from(...a),bufToString:(b,f)=>Buffer.from(b).toString(f)},crypto:{md5:t=>host('md5',typeof t==='string'?t:Array.from(t)),randomBytes:n=>Buffer.from(host('random',n)),aesEncrypt:(b,mode,key,iv)=>Buffer.from(host('lxAES',Array.from(b),mode,Array.from(key),Array.from(iv||[]),true)),aesDecrypt:(b,mode,key,iv)=>Buffer.from(host('lxAES',Array.from(b),mode,Array.from(key),Array.from(iv||[]),false)),rsaEncrypt:(b,key)=>Buffer.from(host('rsa',Array.from(b),key))},zlib:{inflate:async b=>Buffer.from(host('zlib','inflate',Array.from(b))),deflate:async b=>Buffer.from(host('zlib','deflate',Array.from(b)))}}
 };
 const process = Object.freeze({ env: Object.freeze({}), platform: 'win32', versions: Object.freeze({}) });
-Object.assign(globalThis,{lx,Platform,app,runtime,console,Buffer,TextEncoder,TextDecoder,URL,URLSearchParams,setTimeout,clearTimeout,setInterval,clearInterval:clearTimeout,btoa,atob,window,global:globalThis,self:globalThis,process,__config:config});
+Object.assign(globalThis,{lx,Platform,app,runtime,console,Buffer,TextEncoder,TextDecoder,URL,URLSearchParams,setTimeout,clearTimeout,setInterval,clearInterval:clearTimeout,btoa,atob,fetch,window,global:globalThis,self:globalThis,process,__config:config,folium});
 let started = false;
 async function run() {
  try {
@@ -116,12 +155,29 @@ async function run() {
    if(!__lxReady||__lxReady.status===false)throw Error('LX initialization failed');
    if(method==='inspect')value=__lxReady;
    else {if(!__lxHandler)throw Error('LX handler missing');value=await __lxHandler({source:argument.source,action:argument.action||method,info:argument.info})}
+  }else if(kind==='FoliumSource'){
+   const source=foliumRegisteredSources.get(argument?.sourceId);
+   if(method==='inspect')value={ok:true,registered:[...foliumRegisteredSources.keys()],audioQualityLevels:source?.capabilities?.['playback.audio@1']?.audioQualityLevels??[]};
+   else {
+    const fn=source?.capabilities?.[argument?.capability]?.[method];
+    if(typeof fn!=='function')throw Error(`Folium capability method unavailable: ${method}`);
+    value=await fn(...(Array.isArray(argument?.args)?argument.args:[]));
+   }
   }else if(method==='inspect')value={ok:true};
   else {let fn=globalThis[method];if(typeof fn!=='function')throw Error('Unsupported capability');value=await fn(argument)}
   __result=JSON.stringify({value:value??null});
  }catch(e){__result=JSON.stringify({error:String(e?.message||e)})}
 }
 Object.defineProperty(globalThis, '__run', { value: () => {
+ if (kind === 'FoliumSource') {
+  if (__foliumInitError) {
+   __result = JSON.stringify({ error: __foliumInitError });
+   return true;
+  }
+  if (__foliumInitStarted && !__foliumReady) {
+   return runTimer();
+  }
+ }
  if (!started && (kind !== 'Lx' || __lxReady)) {
   started = true;
   run();

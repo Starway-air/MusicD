@@ -1,6 +1,6 @@
 # MusicD 项目协作与交接规则
 
-适用范围：本仓库。最后核对：2026-11-28。
+适用范围：本仓库。最后核对：2026-12-01。
 
 ## 先读什么
 
@@ -29,7 +29,7 @@
 - UI 以 quiet.md 为主要参考：全高玻璃侧栏、顶部集成窗控、收起/展开/拖宽、底部设置入口、系统深浅色、简洁图标和统一组件；应用内更新同样参考 quiet.md（GitHub Releases + SHA-256 校验 + 便携 EXE 安全自替换）。
 - 旧网页和 C#/.NET/Avalonia 方案已经被替代。Git 中可能仍有它们的删除记录，不恢复，也不重新引入这些运行时。
 - **零内置音乐搜索源**：软件本体不内置任何第三方音乐搜索源（原 ChKSz 搜索源已转为独立外部插件 `plugins/chksz-music-source.js`）；未导入启用任何 `musicUrl` 插件时自动隐藏侧栏「音乐搜索」「下载队列（空时）」及设置中「音乐来源」「下载」，默认进入「本地曲库」。
-- 自定义来源通过代码插件扩展。当前有 QuickJS 独立 worker，兼容 LX 下载脚本（适配 `pdone/lx-music-source` 等社区音源）与 Lyrico 标签/歌词/封面插件；正式 Rust 动态 SDK 与全部内置标签/歌词源迁移仍未实现。兼容范围见 architecture.md，不用配置表单冒充任意 API 适配。
+- 自定义来源通过代码插件扩展。当前有 QuickJS 独立 worker，兼容 LX 下载脚本（适配 `pdone/lx-music-source` 等社区音源）、Lyrico 标签/歌词/封面插件及 Folium 2 音源类 ZIP；Folium 当前仅映射 `search@1`、`songs@1`、`playback.audio@1`、`lyrics@1`，普通 UI 模组和其他能力不运行，清单要求未支持能力时必须拒绝导入。正式 Rust 动态 SDK 与全部内置标签/歌词源迁移仍未实现。兼容范围见 architecture.md，不用配置表单冒充任意 API 适配。
 
 ## Antigravity × 本机 `codex exec` 协作工作流
 
@@ -90,11 +90,15 @@
 - **工作台交互与 AI 自测闭环**：点击运行以居中模态弹窗打开运行向导（不切换整页）；动作库多选右键须完整保留多选集合并展示批量菜单；内置 AI 助手支持 120 轮工具调用并配备真实隔离沙箱工具（`verify_action_sandbox` / `verify_workflow_sandbox`），编写动作/流程后先通过编译与沙箱自测再交付。
 - 长列表使用虚拟化，封面按需加载并限额缓存；不把整库原始封面长期放入内存。创建时间是文件系统时间，不能标成首次导入时间。
 - 工作台与曲库扫描配置分离；未接入目录监视时导入文件夹只能称为快照。工作流执行前重建计划，任何重复或已存在目标都必须阻止覆盖；跨文件并行、单文件内步骤顺序执行。未实现的自定义动作必须显示为未支持，不能空跑或假报成功。
+- 歌单下载预览默认全选。重建计划时曲目列表变化须重新确认，显式空曲目列表须跳过下载。逐曲后处理遵守编排顺序，依赖标签的文件操作须在写入前重读并重新检查目标，内置重命名和移动同步处理同名外挂歌词。运行失败卡片提供「复制错误详情」，定位操作按错误步骤是否可用展示。
 - quiet.md 的 MIT 代码可复用并保留声明；Lucide 图标保留 ISC 声明。LDDC、Music Tag Web、Picard 等用于协议/行为参考，不能把未审核的 GPL 实现复制到当前 MIT 项目。
 
 新增插件归入导入包，更新保留 package_id/package_name 与能力策略；旧 catalog 字段必须默认迁移。来源页标明包名、插件名和稳定 ID，同名不等于同身份。手动候选分批追加并校验查询代次，首批可选，不等待其他来源；自动匹配仍全局评分。封面尺寸来自原图，render 中不解码，失败不得缓存成永久不可用。
 
 ## 已知易回归点
+
+- 歌单预览只显示选中数量，具体勾选集中在「筛选歌曲」二级页。流程级脚本启用 `review_output` 后，后续脚本只接收用户确认的输出。已用于文件或系统预检的字段保持锁定，下载曲目只允许从预检列表选择。
+- 流程、动作与来源插件导入使用稳定 ID 和版本比较。更高版本可原位更新。同版本或较低版本存在内容差异时须提供「强制覆盖」。旧流程包缺少 `version` 时按 `1.0.0` 处理。
 
 1. Windows 文件对话框必须经过 `folder_dialog::build(window)`。直接 `rfd.set_parent(window)` 会走 GPUI 未实现的 DisplayHandle 路径，曾导致选择文件夹闪退。
 2. Windows 打开/定位文件必须经过 `file_actions` 的隔离 helper。不要把 ShellExecuteW 或可能泵消息的 Shell 调用放回 GPUI 进程；定位使用 PIDL，不能恢复拼接 Explorer /select 参数。
@@ -116,7 +120,7 @@
 18. **封面瞬时失败、多目录策略与退出清理**：远程封面瞬时加载失败不得写入 `thumbnail_cache = None`；单目录切换 `auto_match` 后全局 `auto_tag_new_files` 应取全部目录的 `any`；切歌时取消旧 `candidate_scope` 并清空旧候选；最小化到托盘停止校准音频，正常退出须停止播放/校准、取消进行中的下载与匹配并释放托盘。
 19. **Release 零警告检查**：仅供 debug 夹具或测试使用的内部函数须标注 `#[cfg(debug_assertions)]` 或 `#[cfg(test)]`，避免 `--all-targets` 无告警而 `cargo build --release` 报 `dead_code`。
 20. **混合歌词跳转与间奏防回跳**：`lyrics::playing_line` 不得让无 `end_ms` 的逐行歌词（如片头作曲/作词介绍）在后续有 `end_ms` 的逐字句结束后重新胜出导致闪跳；试听栏必须使用 `lyrics::display_line_state` 区分片头与句间空隙/尾奏，禁止在 `playing_line == None` 时直接回落 `lines[0]`；ELRC/SPL 末词缺结束标记须按句末/下句时间补全，同时保持 TTML 并行声部与主/背景声部优先级。
-21. **单音频流统一管理与试听栏常驻同步**：本地试听与歌词工作台共用 `AuditionPlayer` 内的单一 `rodio` 音频流（`playback_for_local` 严格限定仅绑定本地无缓存轨，严禁把在线试听临时缓存文件暴露给工作台）；进入工作台套用 `lyric_speed`、离开复位 `1.0×`，进入歌词工作台播放后试听栏保持常驻显示并与工作台进度/播放/音量/歌词编辑双向实时同步。
+21. **单音频流统一管理、可配置输出设备与异步鼓点校准**：`AuditionPlayer` 的后台 `musicdesk-audio` 线程串行打开文件/校准采样与设备、初始化解码器并释放 `rodio` 音频流，支持 `AppSettings::audio_output_device`（`None` 为系统默认，设置页异步枚举可用输出设备，指定设备缺失时明确报错不静默回退）；严禁在 GPUI 主线程同步枚举声卡、创建 `Playback` 或析构 `OutputStream`（含鼓点校准 `start_lyric_calibration` 与关闭/取消校准均须通过 `open_samples` 与后台线程释放）。GPUI 保持异步加载（15 秒超时），切歌或停止后丢弃迟到结果。本地试听与歌词工作台共用同一播放控制句柄，`playback_for_local` 仅绑定本地无缓存轨。进入工作台套用 `lyric_speed`、离开复位 `1.0×`，试听栏保持常驻并与工作台进度、播放、音量和歌词编辑双向同步。
 22. **插件凭据读写校验、旧空配置与报错脱敏**：插件参数保存统一经 `plugins::save_plugin_config` 执行「写入系统凭据库 + 立即读回校验」，将 `keyring::Error`（含 Windows Credential Blob 2,560 字节限制等）映射为脱敏具体原因展示给用户，禁止吞错成笼统「保存失败」；`config_for` 在旧 `plugin.config` 非 JSON Object（如 `null`）时必须先归一为 `{}` 再合并凭据库字段。
 23. **多 `DownloadManager` 命名与连接配置一致性**：UI 队列 `MusicDesk.download_manager`、工作台脚本宿主 `host_api.rs` 与内置流程 `workbench/run_plan.rs` 各自持有下载管理器；新增下载连接数、命名模板或目录归档等设置时必须同步注入所有入口与预检路径预测，避免队列与工作台结果不一致。
 24. **Windows 日志打开与社区插件宿主兼容**：Windows 上 `.jsonl`/`.log` 无默认关联会导致 `ShellExecuteW` 返回 `31 (SE_ERR_NOASSOC)`，`file_actions` 对无关联或文本日志须自动回退 `notepad.exe`；`plugins/host.js` 内部变量须包进 IIFE 防与插件顶层 `const cache` 等重声明冲突，导入与执行均剥离 UTF-8 BOM 并仅暴露只读安全空壳 `process`；向 `windows_subsystem = "windows"` 产物验证 `--musicdesk-plugin-host` 时须使用显式关闭 stdin 的子进程调用。
@@ -129,8 +133,16 @@
 31. **下载补全与手动/工作台自动匹配来源一致性**：`matching::tag_download` 阶段 2 在请求扩展字段或存在空缺基础标签时须走与 `best_candidate` / `auto_match_detailed` 相同的 `searchSongs` 检索（覆盖全部启用内置来源与外部插件，且 `best_candidate` 保持 `EARLY_EXIT_SCORE >= 0.95` 流式早停），`matching::rank` 与 `best_candidate` 共用 `known_artist` / `search_query` / `title_similarity` / `artist_similarity` 归一化逻辑。
 32. **长文本表单防截断、换行清洗与 `SingleLine` 输入坑**：`gpui-component 0.3.1` 的 `InputMode::SingleLine` 恒将 `scroll_size.width` 置 0 并把 `offset.x` 夹紧回 `0`，导致长文本超出输入框后无法滚到末尾继续输入（且 `.pattern()`/`.validate()` 仅限 `SingleLine` 带 `debug_assert`）。表单文本输入（动作简介/ID/分组、参数输入、AI 模型配置、插件订阅地址/名称、文件名模板、标签及歌词文本）须统一通过 `ui::wrapped_input`（`AutoGrow` 换行+垂直滚动）并避免外层强行 `.h(32./34.)`（改用 `.min_h`），逻辑单行字段在 `InputEvent::Change` 或读取前经 `ui::normalize_wrapped_single_line` 清洗 `\r`/`\n`；回车触发提交的搜索框保持 `SingleLine`（或监听 `\n` 清洗并触发提交）。
 33. **通用排序体系、`SCROLLBAR_GUTTER` 留白与历史清理**：需要排序的列表统一复用 `ordering`（`move_selected_to_top` / `move_selected_step` / `reorder_by_key` / `reorder_to_end` / `apply_list_click`）与 `ui::{OrderDragItem, reorder_tail_drop_zone}`；来源管理页移除顶部批量工具栏、全选按钮与行内左侧复选框，支持整行拖拽及 `Ctrl` / `Shift` / `Ctrl+A` 多选（输入框聚焦时让位文本全选）后的**右键菜单**置顶/批量置顶、上下移与批量启用/关闭（行内控件 `on_mouse_down` `cx.stop_propagation()` 防干扰选择与拖拽）；凡使用 `.scrollable(ScrollbarAxis::Vertical)` 或 `smooth_scroll::vertical_bar` 的滚动容器与列表行必须预留 `ui::metrics::SCROLLBAR_GUTTER`（`18px`+）右侧内边距防止遮挡尾部开关与按钮；工作台 `Proposal`/`ProposedStep` 须识别 `workflow_id` 与 `steps[].enabled` 以完整承接 AI `patch_workflow_step` 工具输出。
+34. **统一扩展包（`.mdpkg`）与「一般 / 高级配置」分级规范**：所有导入入口（窗口顶栏窗控左侧 `header-unified-import` 入口，以及保留在设置「扩展包」、动作库、工作台首页的导入按钮）统一打开 `Overlay::UnifiedImport`，支持原生 `.mdpkg`（`.mdpkg.json` / `.mdpkg.zip`）、混合 `.zip` 及历史第三方格式（LX `.js`、Lyrico `.zip`/`catalog.json`、`.mdaction.js`、`.mdactions.json`、`.mdflow.json`）内容嗅探、两阶段预览确认、跨存储原子提交与订阅自动同步；扩展包归属与本地修改哈希保存在与 `settings.json` 同级的 `packages.json`（不污染 `CustomAction`/`Workflow` 导出格式），订阅更新默认不覆盖本地已修改项并标出冲突，删除扩展包或关联动作前须检测外部流程依赖并提示保护或强制删除；表单与设置按「一般 / 高级配置」分级（复用 `ui::advanced_toggle_row` / `ui::advanced_section` 与 `ActionInput.advanced` / `is_advanced_input`，必填且无默认值的项强制归入一般配置），高级配置默认折叠并应用默认值、有校验错误时自动展开并展示已自定义计数与「恢复默认」。
+35. **扩展包弹窗与单插件操作**。统一导入、整包卸载和单项删除警告使用 `ui::modal_scrim` 与受限面板，中间独立滚动，头部和底栏固定。通过 `close_overlay` 清除预览和待确认状态。删除单个来源插件须检查所有流程的显式引用，共用 `Overlay::PackageUninstall` 列出受影响的流程和步骤数。插件详情编辑单插件包订阅时同步写 `catalog.json` 与 `packages.json`，换地址使旧地址的在途包更新失效。共享订阅归扩展包详情管理。
+
+36. **文本框滚轮与工作台自动排版**。仓库内 `gpui-component 0.3.1` 通过 Cargo 路径覆盖修正输入控件本身。文本框只处理自身仍能滚动的方向，单行、未溢出和边界滚轮继续冒泡。工作台向导、检查器和动作布局预览共用按跨度分配宽度的表单网格。流程图合并显式边与 `$from` 引用，自适应分层且保留手动坐标，已连线和正在连接的兼容高级端口始终可见。`.mdaction.js` 的 JSON 元数据同时支持单行和带 JSDoc 前缀的多行格式。
+37. **Folium 2 音源全管线与 `data:` 协议边界**：Folium `search@1` 同时映射 `search`、`searchSongs` 与 `searchCovers`（参与下载搜索、标签候选、封面候选与来源排序），`songs@1` `getSong` 用于候选详情补全，`lyrics@1` 同时接入在线/直选与跨源歌词排序（`best_lyrics_ranked`）；`folium_client_script` 按 UTF-8 字符边界跳过注释与字符串后再拦截真实 `import`，并在 `host.js` 等待异步 `activate(folium)` 完成后再派发请求；下载器（`data:audio/*`，上限 192 MiB）与封面加载（`data:image/*`，上限 10 MiB）均支持 `data:` URI 解码与原子落盘。
 
 ## 构建和相称验证
+
+- 批量备份 ZIP 由 `musicdesk-backup.json` 与独立的 `packages/`、`actions/`、`workflows/` 条目组成。统一回导按原包身份分组，独立动作和流程不生成包归属。备份后台任务不得访问系统凭据库。疑似含硬编码凭据的音源须跳过并报告，其余资产继续打包。
+- 纵向 `Scrollable` 在 `vendor/gpui-component` 的视口内约束水平宽度，列表行使用 `w_full + min_w_0`，为叠加滚动条预留 `SCROLLBAR_GUTTER`。变更后验证 `workbench-action-picker`、`package-bulk-export` 与 `package-import-preview` 的短长行、固定头尾和操作列。
 
 稳定工具链、Rust 2024、Windows MSVC，锁定依赖以 `Cargo.lock` 为准。在 PowerShell 中从仓库根目录运行：
 

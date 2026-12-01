@@ -1,4 +1,4 @@
-use super::{change, import, import_confirmed, update_due};
+use super::change;
 use crate::ui;
 use crate::{preferences::SettingsPage, *};
 use anyhow::{Context as _, Result, bail};
@@ -156,7 +156,133 @@ impl MusicDesk {
     }
 
     fn render_plugin_config(&self, plugin: &super::Plugin, cx: &mut Context<Self>) -> Div {
-        let has_fields = config_fields(&plugin.manifest).next().is_some();
+        let all_fields: Vec<_> = config_fields(&plugin.manifest).collect();
+        let has_fields = !all_fields.is_empty();
+        let mut general_rows: Vec<AnyElement> = Vec::new();
+        let mut advanced_rows: Vec<AnyElement> = Vec::new();
+        let mut adv_customized = 0usize;
+
+        for (key, field) in all_fields {
+            let Some(input) = self.plugin_field_inputs.get(key) else {
+                continue;
+            };
+            let visible = self.plugin_secret_visible.contains(key);
+            let toggle_key = key.to_owned();
+            let title = config_field_title(key, field);
+            let required = field["required"].as_bool().unwrap_or(false);
+            let has_default = !field["defaultValue"].is_null()
+                && !field["defaultValue"]
+                    .as_str()
+                    .is_some_and(|s| s.trim().is_empty());
+            let is_advanced =
+                field["advanced"].as_bool().unwrap_or(false) && (!required || has_default);
+            if is_advanced {
+                let current = input.read(cx).value();
+                let default_text = config_field_text(&field["defaultValue"]);
+                if current.as_str() != default_text {
+                    adv_customized += 1;
+                }
+            }
+            let row = div()
+                .id(SharedString::from(format!(
+                    "plugin-field:{}:{key}",
+                    plugin.id
+                )))
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(crate::workspace::label(if required {
+                    format!("{title} *")
+                } else {
+                    title.to_owned()
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().flex_1().min_w_0().child(TextInput::new(input)))
+                        .when(config_field_secret(field), |d| {
+                            d.child(
+                                ui::icon_button_active(
+                                    SharedString::from(format!(
+                                        "plugin-secret:{}:{key}",
+                                        plugin.id
+                                    )),
+                                    if visible { "eye-off" } else { "eye" },
+                                    if visible {
+                                        "隐藏明文"
+                                    } else {
+                                        "显示明文"
+                                    },
+                                    visible,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        let masked =
+                                            if this.plugin_secret_visible.remove(&toggle_key) {
+                                                true
+                                            } else {
+                                                this.plugin_secret_visible
+                                                    .insert(toggle_key.clone());
+                                                false
+                                            };
+                                        if let Some(input) =
+                                            this.plugin_field_inputs.get(&toggle_key)
+                                        {
+                                            input.update(cx, |input, cx| {
+                                                input.set_masked(masked, window, cx)
+                                            });
+                                        }
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                        }),
+                )
+                .into_any_element();
+            if is_advanced {
+                advanced_rows.push(row);
+            } else {
+                general_rows.push(row);
+            }
+        }
+
+        if has_fields {
+            advanced_rows.push(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(crate::workspace::label(
+                        "原始 JSON 配置（保存时合并表单与 JSON，以表单为准）",
+                    ))
+                    .child(TextInput::new(&self.plugin_config).h(px(150.)))
+                    .into_any_element(),
+            );
+        }
+
+        let adv_summary = if advanced_rows.len() > 1 {
+            format!("{} 项高级参数与 JSON", advanced_rows.len() - 1)
+        } else {
+            "原始 JSON 配置".to_owned()
+        };
+        let adv_header = ui::advanced_toggle_row(
+            SharedString::from(format!("plugin-raw-config:{}", plugin.id)),
+            "高级配置",
+            adv_summary,
+            adv_customized,
+            false,
+            self.plugin_show_raw_json,
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.plugin_show_raw_json = !this.plugin_show_raw_json;
+            cx.notify();
+        }));
+
         ui::group(
             Some("来源参数"),
             vec![
@@ -170,646 +296,23 @@ impl MusicDesk {
                     .relative()
                     .children(ui::layout_probe("plugin-config-form"))
                     .child(crate::workspace::label("参数保存在系统凭据库"))
-                    .children(config_fields(&plugin.manifest).filter_map(|(key, field)| {
-                        let input = self.plugin_field_inputs.get(key)?;
-                        let visible = self.plugin_secret_visible.contains(key);
-                        let toggle_key = key.to_owned();
-                        let title = config_field_title(key, field);
-                        let required = field["required"].as_bool().unwrap_or(false);
-                        Some(
-                            div()
-                                .id(SharedString::from(format!(
-                                    "plugin-field:{}:{key}",
-                                    plugin.id
-                                )))
-                                .w_full()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(crate::workspace::label(if required {
-                                    format!("{title} *")
-                                } else {
-                                    title.to_owned()
-                                }))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(
-                                            div().flex_1().min_w_0().child(TextInput::new(input)),
-                                        )
-                                        .when(config_field_secret(field), |d| {
-                                            d.child(
-                                                ui::icon_button_active(
-                                                    SharedString::from(format!(
-                                                        "plugin-secret:{}:{key}",
-                                                        plugin.id
-                                                    )),
-                                                    if visible { "eye-off" } else { "eye" },
-                                                    if visible {
-                                                        "隐藏明文"
-                                                    } else {
-                                                        "显示明文"
-                                                    },
-                                                    visible,
-                                                )
-                                                .on_click(cx.listener(
-                                                    move |this, _, window, cx| {
-                                                        let masked = if this
-                                                            .plugin_secret_visible
-                                                            .remove(&toggle_key)
-                                                        {
-                                                            true
-                                                        } else {
-                                                            this.plugin_secret_visible
-                                                                .insert(toggle_key.clone());
-                                                            false
-                                                        };
-                                                        if let Some(input) = this
-                                                            .plugin_field_inputs
-                                                            .get(&toggle_key)
-                                                        {
-                                                            input.update(cx, |input, cx| {
-                                                                input.set_masked(masked, window, cx)
-                                                            });
-                                                        }
-                                                        cx.notify();
-                                                    },
-                                                )),
-                                            )
-                                        }),
-                                ),
-                        )
-                    }))
+                    .children(general_rows)
                     .when(has_fields, |d| {
-                        d.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    ui::icon_button_active(
-                                        SharedString::from(format!(
-                                            "plugin-raw-config:{}",
-                                            plugin.id
-                                        )),
-                                        if self.plugin_show_raw_json {
-                                            "chevron-up"
-                                        } else {
-                                            "chevron-down"
-                                        },
-                                        if self.plugin_show_raw_json {
-                                            "收起高级 JSON 编辑"
-                                        } else {
-                                            "展开高级 JSON 编辑"
-                                        },
-                                        self.plugin_show_raw_json,
-                                    )
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            this.plugin_show_raw_json = !this.plugin_show_raw_json;
-                                            cx.notify();
-                                        },
-                                    )),
-                                )
-                                .child(crate::workspace::label("高级 JSON 配置")),
-                        )
+                        d.child(ui::advanced_section(
+                            adv_header,
+                            self.plugin_show_raw_json,
+                            advanced_rows,
+                        ))
                     })
-                    .when(!has_fields || self.plugin_show_raw_json, |d| {
-                        d.when(has_fields, |d| {
-                            d.child(crate::workspace::label(
-                                "保存时合并表单与 JSON。同一参数在两处修改时，以表单为准。",
-                            ))
-                        })
-                        .child(TextInput::new(&self.plugin_config).h(px(160.)))
+                    .when(!has_fields, |d| {
+                        d.child(TextInput::new(&self.plugin_config).h(px(160.)))
                     })
                     .into_any_element(),
             ],
         )
     }
 
-    pub(crate) fn plugin_import(&mut self, input: String, cx: &mut Context<Self>) {
-        if self.plugin_busy {
-            return;
-        }
-        self.plugin_busy = true;
-        self.plugin_downgrade_pending.clear();
-        self.plugin_downgrade_message.clear();
-        self.settings_status = "正在导入并检查插件…".into();
-        let inputs = if input.trim_start().starts_with("http")
-            && input.lines().all(|l| {
-                l.trim().is_empty()
-                    || l.trim().starts_with("https://")
-                    || l.trim().starts_with("http://")
-            }) {
-            input
-                .lines()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect()
-        } else {
-            vec![input]
-        };
-        self.plugin_import_many_task(inputs, cx);
-    }
-    fn plugin_import_many_task(&mut self, inputs: Vec<String>, cx: &mut Context<Self>) {
-        let task = self.runtime.spawn(async move {
-            let mut total = 0;
-            let mut failures = 0;
-            let mut pending = Vec::new();
-            let mut downgrade_messages = Vec::new();
-            for input in inputs {
-                match import(input.clone()).await {
-                    Ok(n) => total += n,
-                    Err(error) if error.to_string().starts_with("VERSION_DOWNGRADE:") => {
-                        downgrade_messages.push(
-                            error
-                                .to_string()
-                                .trim_start_matches("VERSION_DOWNGRADE:")
-                                .to_owned(),
-                        );
-                        pending.push(input);
-                    }
-                    Err(_) => failures += 1,
-                }
-            }
-            (total, failures, pending, downgrade_messages.join("；"))
-        });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
-                this.plugin_busy = false;
-                this.settings_status = match result {
-                    Ok((n, failed, pending, message)) => {
-                        this.plugin_downgrade_pending = pending;
-                        this.plugin_downgrade_message = message;
-                        format!("已导入 {n} 个来源，失败 {failed} 项；已接入对应来源设置")
-                    }
-                    _ => "导入失败，请检查文件、地址、网络或协议版本；已有来源未被替换".into(),
-                };
-                cx.notify()
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-    fn plugin_confirm_downgrade(&mut self, cx: &mut Context<Self>) {
-        if self.plugin_busy || self.plugin_downgrade_pending.is_empty() {
-            return;
-        }
-        self.plugin_busy = true;
-        let inputs = std::mem::take(&mut self.plugin_downgrade_pending);
-        self.plugin_downgrade_message.clear();
-        let task = self.runtime.spawn(async move {
-            let mut total = 0;
-            let mut failures = 0;
-            for input in inputs {
-                match import_confirmed(input).await {
-                    Ok(count) => total += count,
-                    Err(_) => failures += 1,
-                }
-            }
-            (total, failures)
-        });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
-                this.plugin_busy = false;
-                this.settings_status = match result {
-                    Ok((count, 0)) => format!("已覆盖安装 {count} 个来源"),
-                    Ok((count, failed)) => format!("已覆盖 {count} 个来源，失败 {failed} 项"),
-                    Err(_) => "低版本覆盖安装失败，原有来源保持不变".into(),
-                };
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-    pub(crate) fn plugin_pick_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.plugin_busy || self.folder_dialog_open {
-            return;
-        }
-        self.folder_dialog_open = true;
-        let dialog = crate::folder_dialog::build(window).add_filter("来源插件", &["js", "zip"]);
-        cx.spawn(async move |this, cx| {
-            let files = dialog.pick_files().await;
-            let _ = this.update(cx, |this, cx| {
-                this.folder_dialog_open = false;
-                if let Some(files) = files {
-                    if this.plugin_busy {
-                        this.settings_status = "正在处理其他插件任务，请稍候".into();
-                        cx.notify();
-                        return;
-                    }
-                    this.plugin_busy = true;
-                    this.plugin_import_many_task(
-                        files
-                            .into_iter()
-                            .map(|f| f.path().display().to_string())
-                            .collect(),
-                        cx,
-                    );
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-    pub(crate) fn render_plugin_preferences(&self, cx: &mut Context<Self>) -> Div {
-        let plugins = super::summaries().plugins;
-        let total_plugins = plugins.len();
-        let search_plugins = plugins.iter().filter(|p| p.supports("musicUrl")).count();
-        let meta_plugins = plugins
-            .iter()
-            .filter(|p| {
-                p.supports("searchSongs") || p.supports("getLyrics") || p.supports("searchCovers")
-            })
-            .count();
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .w_full()
-                    .p(px(14.))
-                    .rounded(px(ui::metrics::RADIUS_CARD))
-                    .border_1()
-                    .border_color(ui::tokens::border_soft())
-                    .bg(ui::tokens::subtle())
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(format!(
-                                        "已安装 {total_plugins} 个插件 · 音乐搜索源 {search_plugins} 个 · 标签/歌词/封面源 {meta_plugins} 个"
-                                    )),
-                            )
-                            .child(crate::workspace::label(if search_plugins == 0 {
-                                "尚未启用搜索源；导入 LX 音源或外部插件后解锁搜索与下载"
-                            } else {
-                                "点击导入包可配置参数、子音源开关或重命名"
-                            })),
-                    ),
-            )
-            .child(ui::group(Some("导入来源"), vec![
-                div()
-                    .px(px(16.))
-                    .py(px(14.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.))
-                    .child(crate::workspace::label("支持 LX .js、Lyrico ZIP 与订阅链接（导入后将运行脚本）"))
-                    .child(
-                        div()
-                            .w_full()
-                            .rounded(px(ui::metrics::RADIUS_CONTROL))
-                            .border_1()
-                            .border_color(ui::tokens::border_soft())
-                            .bg(ui::tokens::subtle())
-                            .px(px(10.))
-                            .py(px(8.))
-                            .child(TextInput::new(&self.plugin_input).h(px(64.))),
-                    )
-                    .child(div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(
-                            ui::icon_button_primary(
-                                "plugin-import-url",
-                                "download",
-                                if self.plugin_busy {
-                                    "正在处理导入…"
-                                } else {
-                                    "从上方地址或脚本导入 / 订阅"
-                                },
-                                !self.plugin_busy,
-                            )
-                            .when(!self.plugin_busy, |d| {
-                                d.on_click(cx.listener(|this, _, _, cx| {
-                                    this.plugin_import(
-                                        this.plugin_input.read(cx).value().to_string(),
-                                        cx,
-                                    );
-                                }))
-                            }),
-                        )
-                        .child(ui::icon_button("plugin-import-file", "file-input", "导入本地 JS / ZIP")
-                            .on_click(cx.listener(|this, _, window, cx| this.plugin_pick_file(window, cx))))
-                        .child(ui::icon_button("plugin-import-clipboard", "plus", "从剪贴板导入地址或 LX 脚本")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                                    this.plugin_import(text, cx);
-                                }
-                            })))
-                        .child(ui::icon_button(
-                            "plugin-update",
-                            "refresh-cw",
-                            if self.plugin_busy { "正在更新插件" } else { "检查订阅更新" },
-                        )
-                            .when(!self.plugin_busy, |d| d.on_click(cx.listener(|this, _, _, cx| {
-                                this.plugin_busy = true;
-                                let task = this.runtime.spawn(update_due(true));
-                                cx.spawn(async move |this, cx| {
-                                    let result = task.await;
-                                    let _ = this.update(cx, |this, cx| {
-                                        this.plugin_busy = false;
-                                        this.settings_status = match result {
-                                            Ok(Ok(n)) => format!("更新完成，替换 {n} 个来源；失败项保留旧版"),
-                                            _ => "检查更新失败，已保留旧版".into(),
-                                        };
-                                        cx.notify();
-                                    });
-                                }).detach();
-                                cx.notify();
-                            }))))
-                            .when(self.plugin_busy, |d| d.opacity(0.35).cursor_default())
-                    )
-                    .into_any_element(),
-            ]))
-            .when(!self.plugin_downgrade_pending.is_empty(), |d| {
-                d.child(ui::group(
-                    Some("版本确认"),
-                    vec![
-                        div()
-                            .p_3()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(crate::workspace::label("检测到本地文件版本低于已安装版本"))
-                            .child(crate::workspace::label(self.plugin_downgrade_message.clone()))
-                            .child(
-                                div()
-                                    .flex()
-                                    .justify_end()
-                                    .gap_2()
-                                    .child(ui::button("cancel-plugin-downgrade", "取消").on_click(cx.listener(|this, _, _, cx| {
-                                        this.plugin_downgrade_pending.clear();
-                                        this.plugin_downgrade_message.clear();
-                                        cx.notify();
-                                    })))
-                                    .child(ui::primary_button("confirm-plugin-downgrade", "replace", "仍然覆盖").on_click(cx.listener(|this, _, _, cx| {
-                                        this.plugin_confirm_downgrade(cx);
-                                    }))),
-                            )
-                            .into_any_element(),
-                    ],
-                ))
-            })
-            .when(plugins.is_empty(), |d| {
-                d.child(
-                    div()
-                        .w_full()
-                        .py(px(12.))
-                        .rounded(px(ui::metrics::RADIUS_CARD))
-                        .border_1()
-                        .border_color(ui::tokens::border_soft())
-                        .child(ui::empty_state(
-                            "blocks",
-                            "暂无来源插件",
-                            "在上方粘贴脚本或订阅链接，或从本地导入 .js / .zip 插件",
-                        )),
-                )
-            })
-            .children({
-                let unhealthy: Vec<_> = super::unhealthy_plugins(3)
-                    .into_iter()
-                    .filter(|h| !self.dismissed_plugin_warnings.contains(&h.health_key))
-                    .collect();
-                unhealthy.into_iter().enumerate().map(|(wi, health)| {
-                    let pid = health.plugin_id.clone();
-                    let sub_code = health.sub_source_code.clone();
-                    let hkey = health.health_key.clone();
-                    let pname = health.plugin_name.clone();
-                    let dismiss_id = health.health_key.clone();
-                    let disable_label = if health.sub_source_code.is_some() {
-                        "禁用此子音源"
-                    } else {
-                        "立即禁用"
-                    };
-                    div()
-                        .id(ElementId::Name(format!("plugin-list-unhealthy-{wi}").into()))
-                        .w_full()
-                        .p(px(12.))
-                        .rounded(px(ui::metrics::RADIUS_CARD))
-                        .border_1()
-                        .border_color(ui::tokens::danger())
-                        .bg(theme_rgba(0xd8565614, 0xf0736f1c))
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(10.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(200.))
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.))
-                                .child(
-                                    div()
-                                        .text_size(px(13.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(ui::tokens::danger())
-                                        .child(format!(
-                                            "音源「{}」已连续失效 {} 次，建议禁用",
-                                            health.plugin_name, health.consecutive_failures
-                                        )),
-                                )
-                                .when(!health.last_error.is_empty(), |d| {
-                                    d.child(crate::workspace::label(format!(
-                                        "最近错误：{}",
-                                        health.last_error
-                                    )))
-                                }),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.))
-                                .child(
-                                    ui::icon_button_danger(
-                                        ElementId::Name(format!("plugin-list-disable-{wi}").into()),
-                                        "ban",
-                                        disable_label,
-                                    )
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.disable_unhealthy_plugin(
-                                            pid.clone(),
-                                            sub_code.clone(),
-                                            hkey.clone(),
-                                            pname.clone(),
-                                            cx,
-                                        );
-                                    })),
-                                )
-                                .child(
-                                    ui::icon_button(
-                                        ElementId::Name(format!("plugin-list-dismiss-{wi}").into()),
-                                        "x",
-                                        "暂不提醒",
-                                    )
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.dismissed_plugin_warnings.insert(dismiss_id.clone());
-                                        cx.notify();
-                                    })),
-                                ),
-                        )
-                })
-            })
-            .children({
-                let mut groups = std::collections::BTreeMap::<String, Vec<super::Plugin>>::new();
-                for p in plugins { groups.entry(p.group_key()).or_default().push(p); }
-                groups.into_iter().enumerate().map(|(i, (key, rows))| {
-                    let title = rows[0].group_name();
-                    let capabilities = [ ("musicUrl", "下载"), ("searchSongs", "标签"), ("getLyrics", "歌词"), ("searchCovers", "封面") ].into_iter().filter(|(cap,_)| rows.iter().any(|p| p.capabilities.iter().any(|c| c == cap))).map(|(_,s)| s).collect::<Vec<_>>().join(" / ");
-                    let errors = rows.iter().filter(|p| p.last_error.is_some()).count();
-                    let editing = self.plugin_editing_package.as_deref() == Some(key.as_str());
-                    if editing {
-                        let save_key = key.clone();
-                        div()
-                            .id(ElementId::Name(format!("plugin-package-edit-{i}").into()))
-                            .w_full()
-                            .px(px(16.))
-                            .py(px(12.))
-                            .rounded(px(ui::metrics::RADIUS_CARD))
-                            .border_1()
-                            .border_color(ui::tokens::accent_line())
-                            .bg(ui::tokens::raised())
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(TextInput::new(&self.plugin_package_rename_input).min_h(px(32.))),
-                            )
-                            .child(
-                                ui::icon_button_primary(
-                                    ElementId::Name(format!("plugin-package-save-{i}").into()),
-                                    "check",
-                                    "保存包名称",
-                                    true,
-                                )
-                                .size(px(32.))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let next = this
-                                        .plugin_package_rename_input
-                                        .read(cx)
-                                        .value()
-                                        .trim()
-                                        .to_owned();
-                                    match super::rename_package(&save_key, &next) {
-                                        Ok(()) => {
-                                            this.plugin_editing_package = None;
-                                            this.settings_status = if next.is_empty() {
-                                                "已恢复默认插件名称".into()
-                                            } else {
-                                                format!("已重命名为「{next}」")
-                                            };
-                                            this.show_toast(&this.settings_status.clone(), false, cx);
-                                        }
-                                        Err(err) => {
-                                            this.settings_status = format!("重命名失败：{err:#}");
-                                        }
-                                    }
-                                    cx.notify();
-                                })),
-                            )
-                            .child(
-                                ui::icon_button(
-                                    ElementId::Name(format!("plugin-package-cancel-{i}").into()),
-                                    "x",
-                                    "取消重命名",
-                                )
-                                .size(px(32.))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.plugin_editing_package = None;
-                                    cx.notify();
-                                })),
-                            )
-                            .into_any_element()
-                    } else {
-                        let edit_key = key.clone();
-                        let edit_title = title.clone();
-                        let nav_key = key.clone();
-                        let nav_interval = rows[0].interval_hours.to_string();
-                        ui::row(
-                            title,
-                            Some(format!(
-                                "{} 个插件 · {}{}",
-                                rows.len(),
-                                capabilities,
-                                if errors > 0 {
-                                    format!(" · {errors} 项更新失败")
-                                } else {
-                                    String::new()
-                                }
-                            )),
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(4.))
-                                .child(
-                                    ui::icon_button(
-                                        ElementId::Name(format!("plugin-package-rename-{i}").into()),
-                                        "pencil",
-                                        "重命名此插件/导入包",
-                                    )
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        cx.stop_propagation();
-                                        this.plugin_editing_package = Some(edit_key.clone());
-                                        this.plugin_package_rename_input.update(cx, |s, cx| {
-                                            s.set_value(edit_title.clone(), window, cx);
-                                        });
-                                        cx.notify();
-                                    })),
-                                )
-                                .child(ui::icon("chevron-right", 16., crate::workspace::muted())),
-                        )
-                        .id(ElementId::Name(format!("plugin-package-{i}").into()))
-                        .cursor_pointer()
-                        .rounded(px(ui::metrics::RADIUS_CARD))
-                        .border_1()
-                        .border_color(ui::tokens::border_soft())
-                        .bg(ui::tokens::raised())
-                        .hover(|s| s.bg(ui::tokens::subtle()))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.plugin_selected_group = Some(nav_key.clone());
-                            this.plugin_interval
-                                .update(cx, |s, cx| s.set_value(nav_interval.clone(), window, cx));
-                            this.plugin_package_rename_input.update(cx, |s, cx| {
-                                s.set_value(rows[0].group_name(), window, cx);
-                            });
-                            this.navigate_settings(SettingsPage::PluginGroup, cx);
-                        }))
-                        .into_any_element()
-                    }
-                })
-            })
-    }
-    fn render_plugin_row(
+    pub(crate) fn render_plugin_row(
         &self,
         i: usize,
         p: super::Plugin,
@@ -939,242 +442,9 @@ impl MusicDesk {
         }))
     }
 
-    pub(crate) fn render_plugin_group(&self, cx: &mut Context<Self>) -> Div {
-        let key = self.plugin_selected_group.clone().unwrap_or_default();
-        let plugins = super::summaries()
-            .plugins
-            .into_iter()
-            .filter(|p| p.group_key() == key)
-            .collect::<Vec<_>>();
-        let Some(first) = plugins.first() else {
-            return div().child("导入包已移除");
-        };
-        let ids = plugins.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
-        let enabled = plugins.iter().all(|p| p.enabled);
-        let auto = plugins
-            .iter()
-            .filter(|p| p.subscription.is_some())
-            .all(|p| p.auto_update);
-        let subscriptions = plugins.iter().any(|p| p.subscription.is_some());
-        let enable_ids = ids.clone();
-        let auto_ids = ids.clone();
-        let update_ids = ids.clone();
-        let remove_ids = ids.clone();
-        let interval_ids = ids;
-        let rename_group_key = key.clone();
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(crate::workspace::heading(first.group_name()))
-            .child(ui::group(
-                Some("导入包"),
-                vec![
-                    ui::row(
-                        "显示名称",
-                        Some("自定义在插件列表中的显示名称（留空恢复默认）".into()),
-                        div()
-                            .w(px((self.workspace_width * 0.4).clamp(150., 300.)))
-                            .min_w_0()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(div().flex_1().min_w(px(85.)).child(
-                                TextInput::new(&self.plugin_package_rename_input).h(px(30.)),
-                            ))
-                            .child(
-                                ui::icon_button_primary(
-                                    "package-rename-save",
-                                    "check",
-                                    "保存导入包名称",
-                                    true,
-                                )
-                                .size(px(30.))
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        let next = this
-                                            .plugin_package_rename_input
-                                            .read(cx)
-                                            .value()
-                                            .trim()
-                                            .to_owned();
-                                        match super::rename_package(&rename_group_key, &next) {
-                                            Ok(()) => {
-                                                this.settings_status = if next.is_empty() {
-                                                    "已恢复默认导入包名称".into()
-                                                } else {
-                                                    format!("已重命名为「{next}」")
-                                                };
-                                                this.show_toast(
-                                                    &this.settings_status.clone(),
-                                                    false,
-                                                    cx,
-                                                );
-                                            }
-                                            Err(err) => {
-                                                this.settings_status =
-                                                    format!("重命名失败：{err:#}");
-                                            }
-                                        }
-                                        cx.notify();
-                                    },
-                                )),
-                            ),
-                    )
-                    .into_any_element(),
-                    ui::row(
-                        "启用包内插件",
-                        Some("能力开关与优先级请在各来源页配置".into()),
-                        ui::switch("package-enabled", enabled).on_click(cx.listener(
-                            move |_, _, _, cx| {
-                                let _ = change(|c| {
-                                    for p in &mut c.plugins {
-                                        if enable_ids.contains(&p.id) {
-                                            p.enabled = !enabled;
-                                        }
-                                    }
-                                });
-                                cx.notify();
-                            },
-                        )),
-                    )
-                    .into_any_element(),
-                    ui::row(
-                        "检查更新",
-                        Some(
-                            if self.plugin_busy {
-                                "正在执行其他更新任务"
-                            } else if subscriptions {
-                                "检查并更新包内订阅插件"
-                            } else {
-                                "本地包请重新导入新版文件"
-                            }
-                            .into(),
-                        ),
-                        ui::icon_button(
-                            "package-update",
-                            "refresh-cw",
-                            if self.plugin_busy {
-                                "正在执行其他插件更新操作"
-                            } else if subscriptions {
-                                "更新整个导入包"
-                            } else {
-                                "本地包请重新导入新版文件更新"
-                            },
-                        )
-                        .when(!self.plugin_busy && subscriptions, |d| {
-                            d.on_click(cx.listener(move |this, _, _, cx| {
-                                this.plugin_update_ids(update_ids.clone(), cx)
-                            }))
-                        })
-                        .when(self.plugin_busy || !subscriptions, |d| {
-                            d.opacity(0.35).cursor_default()
-                        }),
-                    )
-                    .into_any_element(),
-                ],
-            ))
-            .when(subscriptions, |d| {
-                d.child(ui::group(
-                    Some("订阅策略"),
-                    vec![
-                        ui::row(
-                            "自动检查更新",
-                            None,
-                            ui::switch("package-auto", auto).on_click(cx.listener(
-                                move |_, _, _, cx| {
-                                    let _ = change(|c| {
-                                        for p in &mut c.plugins {
-                                            if auto_ids.contains(&p.id) && p.subscription.is_some()
-                                            {
-                                                p.auto_update = !auto;
-                                            }
-                                        }
-                                    });
-                                    cx.notify();
-                                },
-                            )),
-                        )
-                        .into_any_element(),
-                        ui::row(
-                            "更新间隔",
-                            Some("小时 · 统一应用到此包内插件".into()),
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .w(px(80.))
-                                        .child(TextInput::new(&self.plugin_interval)),
-                                )
-                                .child(
-                                    ui::icon_button("package-interval", "save", "保存更新间隔")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            match this
-                                                .plugin_interval
-                                                .read(cx)
-                                                .value()
-                                                .parse::<u64>()
-                                            {
-                                                Ok(hours) if (1..=8760).contains(&hours) => {
-                                                    this.settings_status = change(|c| {
-                                                        for p in &mut c.plugins {
-                                                            if interval_ids.contains(&p.id) {
-                                                                p.interval_hours = hours;
-                                                            }
-                                                        }
-                                                    })
-                                                    .map(|_| "已保存更新间隔".into())
-                                                    .unwrap_or_else(|e| super::diagnostic(&e));
-                                                }
-                                                _ => {
-                                                    this.settings_status =
-                                                        "更新间隔应为 1–8760 小时".into()
-                                                }
-                                            };
-                                            cx.notify();
-                                        })),
-                                ),
-                        )
-                        .into_any_element(),
-                    ],
-                ))
-            })
-            .child(ui::group(
-                Some("包内插件"),
-                plugins
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, p)| self.render_plugin_row(i, p, cx).into_any_element())
-                    .collect(),
-            ))
-            .child(ui::row(
-                "卸载整个导入包",
-                Some("移除包内插件及其保存的参数".into()),
-                ui::icon_button("package-remove", "trash-2", "卸载整个导入包").on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        match change(|c| c.plugins.retain(|p| !remove_ids.contains(&p.id))) {
-                            Ok(()) => {
-                                for id in &remove_ids {
-                                    if let Ok(entry) = super::credential_entry(id) {
-                                        let _ = entry.delete_credential();
-                                    }
-                                }
-                                this.plugin_selected_group = None;
-                                this.navigate_settings(SettingsPage::Plugins, cx);
-                                this.settings_status = "已卸载导入包".into();
-                            }
-                            Err(e) => this.settings_status = super::diagnostic(&e),
-                        };
-                        cx.notify();
-                    }),
-                ),
-            ))
-    }
     pub(crate) fn render_plugin_details(&self, cx: &mut Context<Self>) -> Div {
+        use crate::packages::{self, PluginSubscriptionChange};
+
         let Some(p) = super::summaries()
             .plugins
             .into_iter()
@@ -1186,9 +456,14 @@ impl MusicDesk {
         let rename_id = id.clone();
         let reset_name_id = id.clone();
         let original_name = p.name.clone();
-        let has_subscription = p.subscription.is_some();
+        let shared_subscription = p
+            .subscription
+            .as_ref()
+            .and_then(|_| packages::shared_plugin_subscription_owner(&id));
+        let has_subscription = p.subscription.is_some() && shared_subscription.is_none();
         let auto = id.clone();
-        let remove = id.clone();
+        let auto_update = p.auto_update;
+        let remove = p.clone();
         let sub_sources = p.declared_sub_sources();
         let lx_summary = if !sub_sources.is_empty() {
             let parts: Vec<String> = sub_sources
@@ -1434,7 +709,19 @@ impl MusicDesk {
                     })
                     .collect(),
             ))
-            .when(p.subscription.is_some(), |d| {
+            .when_some(shared_subscription, |d, package_id| {
+                d.child(
+                    ui::navigation_row(
+                        "plugin-shared-subscription",
+                        "扩展包订阅",
+                        Some("在扩展包详情管理共享订阅".into()),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_package_by_id(&package_id, window, cx);
+                    })),
+                )
+            })
+            .when(has_subscription, |d| {
                 d.child(ui::group(
                     Some("订阅更新"),
                     vec![
@@ -1442,13 +729,13 @@ impl MusicDesk {
                             "自动检查更新",
                             Some("按订阅地址获取插件更新".into()),
                             ui::switch("plugin-auto-update", p.auto_update).on_click(cx.listener(
-                                move |_, _, _, cx| {
-                                    let _ = change(|c| {
-                                        if let Some(p) = c.plugins.iter_mut().find(|p| p.id == auto)
-                                        {
-                                            p.auto_update = !p.auto_update
-                                        }
-                                    });
+                                move |this, _, _, cx| {
+                                    this.settings_status = packages::set_plugin_subscription(
+                                        &auto,
+                                        PluginSubscriptionChange::AutoUpdate(!auto_update),
+                                    )
+                                    .map(|_| "订阅更新策略已保存".into())
+                                    .unwrap_or_else(|error| super::diagnostic(&error));
                                     cx.notify()
                                 },
                             )),
@@ -1477,35 +764,25 @@ impl MusicDesk {
                                     )
                                     .on_click(cx.listener({
                                         let subscription_id = id.clone();
-                                        move |this, _, _, cx| {
+                                        move |this, _, window, cx| {
+                                            ui::normalize_wrapped_single_line(
+                                                &this.plugin_subscription,
+                                                window,
+                                                cx,
+                                            );
                                             let value = this
                                                 .plugin_subscription
                                                 .read(cx)
                                                 .value()
                                                 .trim()
                                                 .to_owned();
-                                            let valid =
-                                                reqwest::Url::parse(&value).is_ok_and(|url| {
-                                                    matches!(url.scheme(), "http" | "https")
-                                                });
-                                            if !valid {
-                                                this.settings_status =
-                                                    "请输入有效的 HTTP(S) 订阅地址".into();
-                                            } else {
-                                                this.settings_status = change(|c| {
-                                                    if let Some(plugin) = c
-                                                        .plugins
-                                                        .iter_mut()
-                                                        .find(|p| p.id == subscription_id)
-                                                    {
-                                                        plugin.subscription = Some(
-                                                            super::install::normalize_url(&value),
-                                                        );
-                                                    }
-                                                })
+                                            this.settings_status =
+                                                packages::set_plugin_subscription(
+                                                    &subscription_id,
+                                                    PluginSubscriptionChange::Address(value),
+                                                )
                                                 .map(|_| "订阅地址已更新".into())
-                                                .unwrap_or_else(|e| super::diagnostic(&e));
-                                            }
+                                                .unwrap_or_else(|error| super::diagnostic(&error));
                                             cx.notify();
                                         }
                                     })),
@@ -1532,13 +809,7 @@ impl MusicDesk {
                     .child(
                         ui::icon_button("remove-plugin", "trash-2", "移除来源与已保存参数")
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                let _ = change(|c| c.plugins.retain(|p| p.id != remove));
-                                if let Ok(entry) = super::credential_entry(&remove) {
-                                    let _ = entry.delete_credential();
-                                }
-                                this.navigate_settings(SettingsPage::Plugins, cx);
-                                this.plugin_selected = None;
-                                cx.notify()
+                                this.request_plugin_delete(&remove, cx);
                             })),
                     )
                     .child(
@@ -1564,16 +835,11 @@ impl MusicDesk {
                                         None
                                     };
                                     super::save_plugin_config(&id, &config)?;
-                                    if let Some(hours) =
-                                        hours.filter(|hours| *hours != p.interval_hours)
-                                    {
-                                        change(|c| {
-                                            if let Some(p) =
-                                                c.plugins.iter_mut().find(|p| p.id == id)
-                                            {
-                                                p.interval_hours = hours
-                                            }
-                                        })
+                                    if let Some(hours) = hours {
+                                        packages::set_plugin_subscription(
+                                            &id,
+                                            PluginSubscriptionChange::IntervalHours(hours),
+                                        )
                                         .context("来源参数已保存，更新间隔写入失败")?;
                                     }
                                     Ok(config)
@@ -2403,10 +1669,10 @@ impl MusicDesk {
                         .child(ui::empty_state(
                             "plug",
                             "尚未导入音乐搜索插件",
-                            "软件不内置任何音乐搜索源，请前往「插件」页面导入 LX 音源或外部插件",
+                            "软件不内置任何音乐搜索源，请前往「设置 → 扩展包」导入 LX 音源或外部插件",
                         ))
                         .child(
-                            ui::button("go-plugins-from-sources", "前往插件管理").on_click(
+                            ui::button("go-plugins-from-sources", "前往扩展包管理").on_click(
                                 cx.listener(|this, _, _, cx| {
                                     this.navigate_settings(SettingsPage::Plugins, cx);
                                 }),

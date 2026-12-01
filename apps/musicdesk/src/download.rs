@@ -293,7 +293,7 @@ impl DownloadManager {
                 .user_agent(concat!("MusicDesk/", env!("CARGO_PKG_VERSION")))
                 .connect_timeout(Duration::from_secs(12))
                 .build()?,
-            limit: Arc::new(AtomicUsize::new(max_parallel.clamp(1, 32))),
+            limit: Arc::new(AtomicUsize::new(max_parallel.clamp(1, 64))),
             active: Arc::new(AtomicUsize::new(0)),
             connections: Arc::new(AtomicUsize::new(1)),
             naming: Arc::new(RwLock::new((
@@ -304,7 +304,7 @@ impl DownloadManager {
     }
 
     pub fn configure(&self, parallel: usize, connections: usize) {
-        self.limit.store(parallel.clamp(1, 32), Ordering::Relaxed);
+        self.limit.store(parallel.clamp(1, 64), Ordering::Relaxed);
         self.connections
             .store(connections.clamp(1, 16), Ordering::Relaxed);
     }
@@ -615,6 +615,51 @@ impl DownloadManager {
             .await
     }
 
+    fn decode_data_audio(data_url: &str) -> Result<Vec<u8>> {
+        const MAX_DATA_AUDIO_BYTES: usize = 192 * 1024 * 1024;
+        let (metadata, data) = data_url.split_once(',').context("下载 data URL 无效")?;
+        if !metadata.starts_with("audio/") {
+            bail!("下载 data URL 不是音频内容");
+        }
+        let bytes = if metadata.split(';').any(|part| part == "base64") {
+            use base64::Engine;
+            let compact = data.trim();
+            if compact.len() / 4 * 3 > MAX_DATA_AUDIO_BYTES + 3 {
+                bail!("下载音频文件过大");
+            }
+            base64::engine::general_purpose::STANDARD
+                .decode(compact)
+                .or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(compact))
+                .context("下载 data URL base64 解码失败")?
+        } else {
+            let mut decoded = Vec::with_capacity(data.len().min(MAX_DATA_AUDIO_BYTES));
+            let encoded = data.as_bytes();
+            let mut index = 0;
+            while index < encoded.len() {
+                if encoded[index] == b'%' {
+                    let hex = std::str::from_utf8(
+                        encoded
+                            .get(index + 1..index + 3)
+                            .context("下载 data URL 转义无效")?,
+                    )?;
+                    decoded.push(u8::from_str_radix(hex, 16)?);
+                    index += 3;
+                } else {
+                    decoded.push(encoded[index]);
+                    index += 1;
+                }
+                if decoded.len() > MAX_DATA_AUDIO_BYTES {
+                    bail!("下载音频文件过大");
+                }
+            }
+            decoded
+        };
+        if bytes.is_empty() || bytes.len() > MAX_DATA_AUDIO_BYTES {
+            bail!("下载音频文件为空或过大");
+        }
+        Ok(bytes)
+    }
+
     async fn stage_transfer(
         &self,
         descriptor: &DownloadDescriptor,
@@ -627,10 +672,16 @@ impl DownloadManager {
         if cancel.load(std::sync::atomic::Ordering::Relaxed) {
             bail!("已取消");
         }
-        let url = Url::parse(&descriptor.url).context("下载链接无效")?;
-        if !matches!(url.scheme(), "https" | "http") {
-            bail!("下载链接必须使用 HTTP 或 HTTPS");
-        }
+        let data_audio = descriptor.url.strip_prefix("data:");
+        let parsed_url = if data_audio.is_none() {
+            let url = Url::parse(&descriptor.url).context("下载链接无效")?;
+            if !matches!(url.scheme(), "https" | "http") {
+                bail!("下载链接必须使用 HTTP 或 HTTPS");
+            }
+            Some(url)
+        } else {
+            None
+        };
         let parent = download_parent(directory, relative, true)
             .await
             .context("创建下载目录失败")?
@@ -641,6 +692,43 @@ impl DownloadManager {
             .context("下载文件名无效")?;
         let (destination, temporary, mut output) = reserve_path(&parent, file_name).await?;
 
+        if let Some(data_url) = data_audio {
+            let result = async {
+                if cancel.load(Ordering::Relaxed) {
+                    bail!("已取消");
+                }
+                let bytes = Self::decode_data_audio(data_url)?;
+                if cancel.load(Ordering::Relaxed) {
+                    bail!("已取消");
+                }
+                output.write_all(&bytes).await.context("写入下载文件失败")?;
+                let total = bytes.len() as u64;
+                on_progress(total, Some(total));
+                Ok::<_, anyhow::Error>(())
+            }
+            .await;
+            let flushed = output.flush().await;
+            drop(output);
+            let result = result.and(flushed.map_err(anyhow::Error::from));
+            if let Err(error) = result {
+                remove_partial(&temporary).await;
+                return Err(error);
+            }
+            let bytes = match fs::metadata(&temporary).await {
+                Ok(info) => info.len(),
+                Err(error) => {
+                    remove_partial(&temporary).await;
+                    return Err(error).context("无法读取下载文件大小");
+                }
+            };
+            return Ok(StagedDownload {
+                destination,
+                temporary,
+                bytes,
+            });
+        }
+
+        let url = parsed_url.expect("non-data URL validated above");
         let result = async {
             let mut response = self.full_response(url.clone(), cancel).await?;
             let total = response
@@ -1549,5 +1637,70 @@ mod tests {
             std::process::id(),
             COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ))
+    }
+
+    #[tokio::test]
+    async fn data_audio_url_downloads_rejects_invalid_and_respects_cancel() {
+        let manager = DownloadManager::new(1).unwrap();
+        let dir = unique_temp_dir("musicdesk-data-audio");
+        let song = Song {
+            provider_id: "folium",
+            platform: "custom",
+            source_name: "Folium 音源",
+            id: "1".into(),
+            title: "DataTrack".into(),
+            artist: "Artist".into(),
+            album: String::new(),
+            duration_seconds: None,
+            cover_url: None,
+        };
+        let valid = DownloadDescriptor {
+            url: "data:audio/wav;base64,UklGRg==".into(),
+            format: "wav".into(),
+            song: song.clone(),
+            embedded_lyrics: None,
+            size_bytes: None,
+        };
+        let progress = std::sync::Mutex::new(Vec::new());
+        let path = manager
+            .download(&valid, &dir, &AtomicBool::new(false), |done, total| {
+                progress.lock().unwrap().push((done, total));
+            })
+            .await
+            .unwrap();
+        assert_eq!(fs::read(&path).await.unwrap(), b"RIFF");
+        assert_eq!(progress.lock().unwrap().last(), Some(&(4, Some(4))));
+
+        let invalid_mime = DownloadDescriptor {
+            url: "data:text/plain;base64,SGVsbG8=".into(),
+            ..valid.clone()
+        };
+        assert!(
+            manager
+                .download(&invalid_mime, &dir, &AtomicBool::new(false), |_, _| {})
+                .await
+                .is_err()
+        );
+
+        let empty_payload = DownloadDescriptor {
+            url: "data:audio/wav;base64,".into(),
+            ..valid.clone()
+        };
+        assert!(
+            manager
+                .download(&empty_payload, &dir, &AtomicBool::new(false), |_, _| {})
+                .await
+                .is_err()
+        );
+
+        let cancelled = AtomicBool::new(true);
+        assert!(
+            manager
+                .download(&valid, &dir, &cancelled, |_, _| {})
+                .await
+                .is_err()
+        );
+        assert!(partial_files(&dir).is_empty());
+        fs::remove_dir_all(dir).await.unwrap();
     }
 }

@@ -26,7 +26,8 @@ pub struct Session {
     pub bpm: u32,
     pub judge: Judge,
     pub offsets: BTreeMap<i64, f64>,
-    pub audio: Option<crate::lyrics::Playback>,
+    pub sink: Option<std::sync::Arc<rodio::Sink>>,
+    pub loading: bool,
     pub down: Option<f64>,
     pub result: Option<Measurement>,
     pub message: String,
@@ -37,7 +38,8 @@ impl Default for Session {
             bpm: 120,
             judge: Judge::Down,
             offsets: BTreeMap::new(),
-            audio: None,
+            sink: None,
+            loading: false,
             down: None,
             result: None,
             message: "先听四拍，再跟随鼓点按空格或 G；有效跟拍至少十二次。".into(),
@@ -90,19 +92,43 @@ impl Session {
             deviation_ms: deviation,
         })
     }
-    pub fn start(&mut self) -> anyhow::Result<()> {
+    pub fn active_sink(&self) -> Option<&std::sync::Arc<rodio::Sink>> {
+        self.sink.as_ref()
+    }
+    pub fn is_running(&self) -> bool {
+        self.loading || self.active_sink().is_some()
+    }
+    pub fn begin_async_start(&mut self) -> (Vec<f32>, u32) {
         self.stop();
         self.offsets.clear();
         self.result = None;
-        self.audio = Some(crate::lyrics::Playback::samples(
-            metronome(self.bpm),
-            48000,
-        )?);
-        self.message = "先听四拍；随后跟拍十六次，空格或 G 均可。".into();
-        Ok(())
+        self.loading = true;
+        self.message = "正在初始化音频输出设备…".into();
+        (metronome(self.bpm), 48000)
+    }
+    pub fn finish_async_start(
+        &mut self,
+        result: Result<crate::audition::AuditionPlayback, String>,
+    ) -> Result<(), String> {
+        self.loading = false;
+        match result {
+            Ok(playback) => {
+                playback.sink.play();
+                self.sink = Some(playback.sink);
+                self.message = "先听四拍；随后跟拍十六次，空格或 G 均可。".into();
+                Ok(())
+            }
+            Err(err) => {
+                self.message = format!("无法启动校准音频：{err}");
+                Err(err)
+            }
+        }
     }
     pub fn stop(&mut self) {
-        self.audio = None;
+        self.loading = false;
+        if let Some(sink) = self.sink.take() {
+            sink.stop();
+        }
         self.down = None;
     }
     pub fn press(&mut self) {
@@ -110,9 +136,8 @@ impl Session {
             return;
         }
         let Some(ms) = self
-            .audio
-            .as_ref()
-            .map(|a| a.sink.get_pos().as_secs_f64() * 1000.)
+            .active_sink()
+            .map(|sink| sink.get_pos().as_secs_f64() * 1000.)
         else {
             return;
         };
@@ -126,9 +151,8 @@ impl Session {
             return;
         };
         let Some(end) = self
-            .audio
-            .as_ref()
-            .map(|a| a.sink.get_pos().as_secs_f64() * 1000.)
+            .active_sink()
+            .map(|sink| sink.get_pos().as_secs_f64() * 1000.)
         else {
             return;
         };
@@ -194,6 +218,24 @@ mod tests {
             let i = 24000 + beat * 24000;
             assert!(samples[i..i + 240].iter().any(|s| s.abs() > 0.1));
         }
+    }
+    #[test]
+    fn async_start_lifecycle_tracks_loading_and_recovers_on_failure() {
+        let mut session = Session::default();
+        assert!(!session.is_running());
+        let (samples, rate) = session.begin_async_start();
+        assert_eq!(rate, 48000);
+        assert!(!samples.is_empty());
+        assert!(session.loading);
+        assert!(session.is_running());
+        assert!(
+            session
+                .finish_async_start(Err("device busy".into()))
+                .is_err()
+        );
+        assert!(!session.loading);
+        assert!(!session.is_running());
+        assert!(session.message.contains("device busy"));
     }
 }
 

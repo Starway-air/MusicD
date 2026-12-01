@@ -1,5 +1,5 @@
 use super::{
-    ActionImplementation, CustomAction, WorkbenchState, builtin_action_definition,
+    ActionImplementation, CustomAction, WorkbenchState, WorkflowBundle, builtin_action_definition,
     builtin_action_ids, current_builtin_definition, is_builtin_action_id, resolve_action,
     state_path,
 };
@@ -9,6 +9,175 @@ use serde::de::DeserializeOwned;
 use std::{fs, io::ErrorKind, path::Path};
 
 impl WorkbenchState {
+    pub(crate) fn flow_import_conflicts(&self, bundle: &WorkflowBundle) -> Vec<String> {
+        bundle
+            .workflows
+            .iter()
+            .filter_map(|incoming| {
+                let current = self
+                    .workflows
+                    .iter()
+                    .find(|current| current.id == incoming.id)?;
+                let mut same_content = incoming.clone();
+                same_content.version.clone_from(&current.version);
+                crate::import_version::requires_override(
+                    &incoming.version,
+                    &current.version,
+                    &same_content != current,
+                )
+                .then(|| {
+                    format!(
+                        "流程「{}」 {} → {}",
+                        current.name, current.version, incoming.version
+                    )
+                })
+            })
+            .chain(
+                bundle
+                    .custom_actions
+                    .iter()
+                    .filter_map(|action| self.action_import_conflict(action)),
+            )
+            .collect()
+    }
+
+    pub(crate) fn install_imported_bundle(
+        &mut self,
+        bundle: WorkflowBundle,
+        force: bool,
+    ) -> Result<()> {
+        bundle.validate()?;
+        let conflicts = self.flow_import_conflicts(&bundle);
+        if !force && !conflicts.is_empty() {
+            bail!("{}，需要确认覆盖", conflicts.join("；"));
+        }
+        let mut package_heads = std::collections::HashMap::<String, String>::new();
+        for action in &bundle.custom_actions {
+            let version = package_heads
+                .entry(action.id.clone())
+                .or_insert_with(|| action.version.clone());
+            if !crate::import_version::requires_override(&action.version, version, true) {
+                version.clone_from(&action.version);
+            }
+        }
+        for action in bundle.custom_actions {
+            if package_heads.get(&action.id) == Some(&action.version) {
+                self.install_imported_action(action, force)?;
+            } else {
+                let pinned = self.revisions().into_iter().find(|installed| {
+                    installed.id == action.id && installed.version == action.version
+                });
+                if pinned
+                    .as_ref()
+                    .is_some_and(|installed| installed != &action)
+                {
+                    self.action_history.retain(|installed| {
+                        installed.id != action.id || installed.version != action.version
+                    });
+                    if let Some(index) = self.custom_actions.iter().position(|installed| {
+                        installed.id == action.id && installed.version == action.version
+                    }) {
+                        self.custom_actions.remove(index);
+                    }
+                    self.action_history.push(action);
+                } else {
+                    self.install_revision(action, false)?;
+                }
+            }
+        }
+        for flow in bundle.workflows {
+            if let Some(current) = self
+                .workflows
+                .iter_mut()
+                .find(|current| current.id == flow.id)
+            {
+                let mut comparable = flow.clone();
+                comparable.version.clone_from(&current.version);
+                if comparable != *current
+                    || !crate::import_version::requires_override(
+                        &flow.version,
+                        &current.version,
+                        true,
+                    )
+                {
+                    *current = flow;
+                }
+            } else {
+                self.workflows.push(flow);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn action_import_conflict(&self, incoming: &CustomAction) -> Option<String> {
+        let revisions = self.revisions();
+        let head = revisions
+            .iter()
+            .find(|installed| installed.id == incoming.id)?;
+        let pinned_conflict = revisions.iter().any(|installed| {
+            installed.id == incoming.id
+                && installed.version == incoming.version
+                && installed != incoming
+        });
+        let mut same_content = incoming.clone();
+        same_content.version.clone_from(&head.version);
+        (pinned_conflict
+            || crate::import_version::requires_override(
+                &incoming.version,
+                &head.version,
+                &same_content != head,
+            ))
+        .then(|| {
+            format!(
+                "动作「{}」 {} → {}",
+                incoming.name, head.version, incoming.version
+            )
+        })
+    }
+
+    pub(crate) fn install_imported_action(
+        &mut self,
+        action: CustomAction,
+        force: bool,
+    ) -> Result<()> {
+        if let Some(conflict) = self.action_import_conflict(&action)
+            && !force
+        {
+            bail!("{conflict}，需要确认覆盖");
+        }
+        if let Some(head) = self.custom_actions.iter().find(|head| head.id == action.id) {
+            if head == &action {
+                return Ok(());
+            }
+            let mut comparable = action.clone();
+            comparable.version.clone_from(&head.version);
+            if !force
+                && &comparable == head
+                && crate::import_version::requires_override(&action.version, &head.version, true)
+            {
+                return self.install_revision(action, false);
+            }
+        }
+        for actions in [&mut self.custom_actions, &mut self.action_history] {
+            if let Some(index) = actions
+                .iter()
+                .position(|old| old.id == action.id && old.version == action.version)
+            {
+                actions.remove(index);
+            }
+        }
+        if let Some(head) = self
+            .custom_actions
+            .iter_mut()
+            .find(|head| head.id == action.id)
+        {
+            self.action_history.push(std::mem::replace(head, action));
+        } else {
+            self.custom_actions.push(action);
+        }
+        Ok(())
+    }
+
     pub(crate) fn revisions(&self) -> Vec<CustomAction> {
         let mut actions = self.custom_actions.clone();
         for default in builtin_action_ids()
@@ -229,6 +398,16 @@ pub fn save_state(state: &mut WorkbenchState) -> Result<()> {
 }
 
 #[cfg(test)]
+pub(crate) fn load_state_at(path: &Path) -> Result<WorkbenchState> {
+    load(path)
+}
+
+#[cfg(test)]
+pub(crate) fn save_state_at(path: &Path, state: &mut WorkbenchState) -> Result<()> {
+    save(path, state)
+}
+
+#[cfg(test)]
 mod tests {
     use super::{builtin_action_definition, fs, load, save};
     use crate::workbench::{
@@ -375,7 +554,8 @@ mod tests {
             label: "曲目".into(),
             kind: crate::workbench::InputKind::TrackList,
             required: false,
-            default_value: None,
+            advanced: true,
+            default_value: Some("[]".into()),
             placeholder: None,
             choices: Vec::new(),
             validation: None,
@@ -404,10 +584,13 @@ mod tests {
             shutdown.implementation,
             crate::workbench::ActionImplementation::PowerOperation
         );
+        assert!(run_prog.inputs.iter().any(|input| input.advanced));
+        assert!(shutdown.inputs.iter().any(|input| input.advanced));
         let migrated_custom = items.iter().find(|a| a.id == "user.organize").unwrap();
         assert_eq!(
             migrated_custom.inputs.last().unwrap().kind,
             crate::workbench::InputKind::Json
         );
+        assert!(migrated_custom.inputs.last().unwrap().advanced);
     }
 }

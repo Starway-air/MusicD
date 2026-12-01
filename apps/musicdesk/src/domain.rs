@@ -42,7 +42,7 @@ impl Song {
         format!("{}:{}:{}", self.provider_id, self.platform, self.id)
     }
     pub fn qualities(&self) -> Vec<AudioQuality> {
-        if self.provider_id == "lx" {
+        if matches!(self.provider_id, "lx" | "folium") {
             return crate::plugins::bridge::supported_qualities(self);
         }
         qualities_for(self.platform).to_vec()
@@ -216,7 +216,7 @@ pub fn normalize_quality_for_platform(
 }
 
 pub(crate) fn native_quality(song: &Song, requested: &str) -> Option<String> {
-    if song.provider_id != "lx" {
+    if !matches!(song.provider_id, "lx" | "folium") {
         return normalize_quality_for_platform(song.platform, song.provider_id, requested)
             .map(str::to_owned);
     }

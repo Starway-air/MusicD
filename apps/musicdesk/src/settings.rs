@@ -130,6 +130,8 @@ pub struct AppSettings {
     pub library_sort_descending: bool,
     pub download_sources: DownloadSources,
     pub search_sort: SearchSort,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_output_device: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -191,6 +193,7 @@ impl Default for AppSettings {
             library_sort_descending: false,
             download_sources: DownloadSources::default(),
             search_sort: SearchSort::Source,
+            audio_output_device: None,
         }
     }
 }
@@ -231,6 +234,12 @@ pub fn load_settings() -> AppSettings {
     settings.download_connections = settings.download_connections.clamp(1, 16);
     settings.workbench_default_parallelism = settings.workbench_default_parallelism.clamp(1, 64);
     settings.sidebar_width = sidebar_width(settings.sidebar_width, 1400.);
+    settings.audio_output_device = settings
+        .audio_output_device
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned);
     if settings.library_folders.is_empty()
         && let Some(path) = settings.library_directory.clone()
     {
@@ -570,5 +579,30 @@ mod independent_source_tests {
         assert_eq!(restored.lyric_sources.order()[0], 2);
         assert!(!restored.lyric_sources.enabled(0));
         assert!(!restored.lyric_follow_playback);
+    }
+
+    #[test]
+    fn audio_output_device_deserializes_and_normalizes_whitespace() {
+        let default_settings: AppSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(default_settings.audio_output_device, None);
+        let with_device: AppSettings =
+            serde_json::from_str(r#"{"audio_output_device":"  Headphones  "}"#).unwrap();
+        assert_eq!(
+            with_device
+                .audio_output_device
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+            Some("Headphones")
+        );
+        let blank: AppSettings = serde_json::from_str(r#"{"audio_output_device":"   "}"#).unwrap();
+        assert!(
+            blank
+                .audio_output_device
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_none()
+        );
     }
 }
