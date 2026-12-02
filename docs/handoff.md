@@ -2,6 +2,37 @@
 
 最后核对日期为 2026-12-02。项目规则见 [AGENTS.md](../AGENTS.md)，工作台定义和宿主 API 文档见 [workbench-scripts.md](workbench-scripts.md)，界面约定见 [ui-workflows.md](ui-workflows.md)。
 
+## 多平台 GitHub Release 流水线与安装/便携双包（参考 `quiet.md`） · 2026-12-02
+
+- **Windows 安装包与便携包**：
+  - 新增 `packaging/windows/musicdesk.iss`（Inno Setup 6：当前用户免管理员安装、可选桌面快捷方式、干净卸载与占用进程自动关闭）与 `packaging/windows/package-windows.ps1`（PS 5.1/7 兼容，生成 `MusicDesk-<ver>-windows-x64-setup.exe`、`MusicDesk-<ver>-windows-x64-portable.zip`、`musicdesk.exe` 与 `musicdesk.exe.sha256`）。
+- **macOS `.app` / `.dmg` / `.zip` 打包**（`arm64` + `x86_64`）：
+  - 新增 `packaging/macos/Info.plist.template` 与 `packaging/macos/package-macos.sh`（自动生成 1024×1024 蓝底音符 `AppIcon.icns`，打包 `MusicDesk.app` 为 `MusicDesk-<ver>-macos-<arch>.dmg` 与 `MusicDesk-<ver>-macos-<arch>.zip`；默认 ad-hoc 签名，并支持配置 Apple Signing/Notary Secrets 进行正式签名与公证）。
+- **统一 CI / Release 工作流**：
+  - 新增 `.github/workflows/release.yml` 并移除旧 `.github/workflows/windows.yml`：push/PR 运行 Windows `fmt`/`clippy`/`test`/`release`；`v*` 标签或手动触发同时构建 `windows-latest`、`macos-14`（`arm64`）与 `macos-15-intel`（`x86_64`）；`v*` 标签生成 `SHA256SUMS.txt`、兼容现有 `update.rs` 的 `update-windows-x64.json` 以及 `update-macos-{arm64,x86_64}.json`，以 Draft + 分类下载表自动发布正式 Release。
+- **本地验证**：
+  - `packaging/windows/package-windows.ps1` 通过 PowerShell 5.1 AST 语法解析；`packaging/macos/Info.plist.template` 通过 XML 解析；`packaging/macos/package-macos.sh` 确认为纯 LF 行尾。
+  - 使用 `target/release/musicdesk.exe` 在 `target/packaging-test` 实跑 `packaging/windows/package-windows.ps1 -SkipInstaller`（本机未装 `ISCC.exe`）：输出 `MusicDesk-1.0.0-windows-x64-portable.zip`（`17,137,711` 字节，含 `MusicDesk\musicdesk.exe`、`README.md` 与 `licenses\` 共 10 个条目）、`musicdesk.exe`（`47,603,200` 字节）与 `musicdesk.exe.sha256`（验证 SHA-256 为 `36fb477dacbf3de4a5297438930eae4c4763304a16905912cfe69aade74acf6d`），临时测试目录已清理。
+  - 尚未在 macOS 宿主或 GitHub Hosted Runners 上实跑 `macos` 矩阵、`ISCC.exe` 与 `gh release` 上传（需推送后或打测试标签触发验证）。
+
+## 第二批优化：GitHub CI 修复、共享 HTTP 池、渲染缓存、补测/LRU 与 `MUSICDESK_PROFILE` · 2026-12-02
+
+- **GitHub CI Clippy 修复**：`apps/musicdesk/src/code_editor.rs` 将第 2372 行范围循环改写为 `.iter().enumerate().take(last_vis).skip(first_vis)`，消除 Rust 新版 Clippy 的 `clippy::needless-range-loop` 报错。
+- **共享 HTTP 连接池**（新增 `apps/musicdesk/src/http.rs`）：提供 `OnceLock` 单例 `client()`、`client_no_redirect()` 与 `blocking_client()`（`pool_idle_timeout(90s)`、`pool_max_idle_per_host(8)`、`connect_timeout(15s)`、`user_agent("MusicDesk/1.0")`）。迁移 `audition.rs`、`download.rs`、`matching.rs`、`provider.rs`、`update.rs`、`plugins/bridge.rs`、`workbench.rs`、`workbench/assistant.rs` 与可共享路径，原客户端级超时全部保留为请求级 `.timeout(...)`；保留需自定义 UA/短连接超时（`tag_sources.rs` 默认客户端）、禁重定向（`tag_sources::get_authenticated` 改用共享无重定向客户端、`host_api::post_json`）或按调用/平台动态重定向策略的特例（`plugins/engine.rs`、`plugins/install.rs`、`workbench/host_api.rs`、`workbench/run_plan.rs`）。
+- **渲染热路径优化**：
+  - `apps/musicdesk/src/ui.rs`：`marquee_hash` 改为直接对 `&ElementId` 与文本做 `Hash`，移除 `overflow_text` 每帧 `&format!("{id:?}")` 堆分配。
+  - `apps/musicdesk/src/plugins/mod.rs` 与 `apps/musicdesk/src/workspace.rs`：新增 `CATALOG_GENERATION`（`seed_test_plugin`/`change_catalog` 时递增），为 `source_label` 与 `song_source_key` 增加上限 512 条、按代次自动失效的 `thread_local!` 缓存；详情区复用 `song.source_label()` 局部变量。
+- **缩略图 LRU 缓存与回归补测**：
+  - `apps/musicdesk/src/thumbnails.rs`、`actions.rs`、`main.rs`：将 `thumbnail_cache` 升级为 `ThumbnailCache`（128 条 LRU 淘汰、远端瞬时失败不缓存、支持 `retain_some` 并同步清理 `thumbnail_dimensions`），新增 3 项缓存与编解码单测。
+  - `apps/musicdesk/src/packages/backup.rs`、`workbench/run_plan.rs`、`workbench/run_view.rs`：补齐资产清单与 `safe_plugin` 密钥脱敏/打包解析往返（3 项）、历史记录兼容/容错与截断（2 项）及错误详情聚合/文件名测试（2 项）。
+- **轻量计时探针 `MUSICDESK_PROFILE=1`**（新增 `apps/musicdesk/src/profile.rs`）：基于标准库 + `serde_json` 实现（关闭时零文件 I/O），开启后向配置目录旁 `musicdesk-profile.jsonl` 串行追加耗时事件（含 4 项转义/并发/关闭单测），接入 `main.rs`（`open_library_index`/`load_settings`）、`plugins/engine.rs`（worker `invoke`，仅记插件 ID/方法名，不记凭据）、`plugins/bridge.rs`（搜索聚合）与 `matching.rs`（自动匹配）。
+- **验证**（基于 `e5e4712`，`CARGO_INCREMENTAL=0` + `GPUI_FXC_PATH='D:\Windows Kits\10\bin\10.0.26100.0\x64\fxc.exe'`）：
+  - `cargo fmt --all -- --check`：通过
+  - `cargo clippy -p musicdesk --all-targets --locked --offline -j 2 -- -D warnings`：通过（**0 警告**）
+  - `cargo test -p musicdesk --locked --offline -j 2`（无沙箱回环端口执行）：**403 通过、0 失败、5 忽略**（较上批 `387` 新增 16 项回归测试）
+  - `cargo build -p musicdesk --locked --offline -j 2` 与 `cargo build -p musicdesk --release --locked --offline -j 2`：通过（**0 编译警告**，仅锁定依赖 `proc-macro-error2 v2.0.1` 未来兼容提示；`Cargo.toml`/`Cargo.lock` 未改动，`Cargo.lock` SHA-256 `66C9DC5124E04CB11221AD1E5381B81F4EC06A502AD93EDD05C9D69104E699E`）
+- **最新产物**：`dist/musicdesk-1.0.0-21.exe`，**47,603,200 字节**，SHA-256 `36FB477DACBF3DE4A5297438930EAE4C4763304A16905912CFE69AADE74ACF6D`（与 `target/release/musicdesk.exe` 同源，未关闭任何运行中进程）。
+
 ## 首批优化：原子落盘、版本统一、搜索扇出与 Release 配置 · 2026-12-02
 
 - **原子落盘**（新增 `apps/musicdesk/src/atomic_file.rs`）：`write_atomic` 以同目录临时文件 + `write_all`/`sync_all` + rename 替换目标，失败清理临时文件并保留旧内容；接入 `settings::save_settings`、`matching::write_sidecar` 与 `workbench/assistant.rs` 的 AI 历史保存。3 项单测覆盖覆盖写、跨目录创建与失败保留旧文件；`plugins::change_catalog`、`packages` 注册表与扫描 ledger 的既有 temp+rename 实现未改动。

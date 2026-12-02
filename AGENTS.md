@@ -1,6 +1,6 @@
 # MusicD 项目协作与交接规则
 
-适用范围：本仓库。最后核对：2026-12-01。
+适用范围：本仓库。最后核对：2026-12-02。
 
 ## 先读什么
 
@@ -17,7 +17,7 @@
 | [docs/architecture.md](docs/architecture.md) 的“自动化工作台” | 当前工作台的数据流、文件执行边界和未接入能力 |
 | [docs/workbench-scripts.md](docs/workbench-scripts.md) | 已实现的流程/动作模型、脚本沙箱契约与执行边界 |
 | [README.md](README.md) | 面向使用者的功能与启动说明 |
-| [.github/workflows/windows.yml](.github/workflows/windows.yml) | 实际生效的 Windows CI、构建产物和标签发布流程 |
+| [.github/workflows/release.yml](.github/workflows/release.yml) | 实际生效的多平台 CI、打包脚本与标签发布流程（Windows / macOS） |
 
 当前用户指令优先于本文件与历史决策。项目事实必须结合源码、工作区状态和实际验证；文档与源码不一致时，定位差异并修正文档，不把“原计划”当作“已完成”。
 

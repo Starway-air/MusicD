@@ -38,15 +38,21 @@ cargo test -p musicdesk --locked
 cargo build -p musicdesk --release --locked
 ```
 
-Windows CI 在 push、pull request 和手动触发时运行格式检查、严格 Clippy（`-D warnings`）、测试与 Release 构建，并上传短期构建产物；推送 `v*` 标签会自动创建 GitHub Release 并附带 `musicdesk.exe`、`musicdesk.exe.sha256` 与 `update-windows-x64.json`。实际流程以 [.github/workflows/windows.yml](.github/workflows/windows.yml) 为准。
+CI 在 push 与 pull request 时运行 Windows 格式检查、严格 Clippy（`-D warnings`）、测试与 Release 构建；在推送 `v*` 标签或手动触发 `workflow_dispatch` 时同步构建 Windows（x64）与 macOS（Apple Silicon `arm64` / Intel `x86_64`），并由 `v*` 标签自动发布 GitHub Release，包含：
+
+- Windows x64 安装版（`MusicDesk-<ver>-windows-x64-setup.exe`，Inno Setup）与便携版（`MusicDesk-<ver>-windows-x64-portable.zip` + 独立 `musicdesk.exe` / `musicdesk.exe.sha256` + `update-windows-x64.json`）
+- macOS Apple Silicon / Intel DMG 安装包（`MusicDesk-<ver>-macos-arm64.dmg` / `MusicDesk-<ver>-macos-x86_64.dmg`）与便携压缩包（`MusicDesk-<ver>-macos-arm64.zip` / `MusicDesk-<ver>-macos-x86_64.zip` + `update-macos-*.json`）
+- 统一校验清单 `SHA256SUMS.txt`
+
+本地打包可执行 `packaging/windows/package-windows.ps1`（Windows）与 `packaging/macos/package-macos.sh`（macOS），完整流水线以 [.github/workflows/release.yml](.github/workflows/release.yml) 为准。
 
 ## 当前限制
 
 - 音乐搜索、下载及部分需要凭据的外部元数据服务依赖用户自行导入的第三方插件或自备凭据；第三方服务可能限流、调整协议或暂时不可用。
 - 可执行动作包括目录快照、改名、移动、复制、歌单下载、标签匹配和受限 QuickJS 脚本。参数可配置自定义验证规则，运行历史可查看执行日志与错误。Windows 外部程序和电源动作须在预检后明确授权。
 - 工作台目录导入是文件快照，目前没有目录变更监听与后台触发。
-- Windows 是当前构建与验收平台；macOS/Linux 尚未完成整套构建和界面验收。
-- 便携 EXE 支持通过 GitHub Releases + SHA-256 校验自动替换更新，尚未引入代码签名证书。
+- Windows 是当前主要开发与界面验收平台；macOS 已接入 CI 构建与 DMG/ZIP 打包流水线，桌面端实机界面验收尚待在 macOS 环境确认。
+- 应用内自动替换更新目前在 Windows 便携 EXE 上可用；尚未引入 Windows/Apple 商业代码签名与公证证书（若未配置 Apple 证书 Secrets，macOS Release 包使用 ad-hoc 签名）。
 
 ## 许可
 
