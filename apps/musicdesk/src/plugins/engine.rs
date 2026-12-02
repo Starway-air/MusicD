@@ -1027,6 +1027,7 @@ pub(super) mod tests {
                     Err(error) => panic!("{error}"),
                 }
             };
+            socket.set_nonblocking(false).unwrap();
             socket
                 .set_read_timeout(Some(std::time::Duration::from_secs(4)))
                 .unwrap();

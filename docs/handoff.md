@@ -9,7 +9,7 @@
 - **macOS `.app` / `.dmg` / `.zip` 打包**（`arm64` + `x86_64`）：
   - 新增 `packaging/macos/Info.plist.template` 与 `packaging/macos/package-macos.sh`（自动生成 1024×1024 蓝底音符 `AppIcon.icns`，打包 `MusicDesk.app` 为 `MusicDesk-<ver>-macos-<arch>.dmg` 与 `MusicDesk-<ver>-macos-<arch>.zip`；默认 ad-hoc 签名，并支持配置 Apple Signing/Notary Secrets 进行正式签名与公证）。
 - **统一 CI / Release 工作流**：
-  - 新增 `.github/workflows/release.yml` 并移除旧 `.github/workflows/windows.yml`：push/PR 运行 Windows `fmt`/`clippy`/`test`/`release`；`v*` 标签或手动触发同时构建 `windows-latest`、`macos-14`（`arm64`）与 `macos-15-intel`（`x86_64`）；`v*` 标签生成 `SHA256SUMS.txt`、兼容现有 `update.rs` 的 `update-windows-x64.json` 以及 `update-macos-{arm64,x86_64}.json`，以 Draft + 分类下载表自动发布正式 Release。
+  - 新增 `.github/workflows/release.yml` 并移除旧 `.github/workflows/windows.yml`：push/PR 运行 Windows `fmt`/`clippy`/`test`/`release`；`v*` 标签或手动触发同时构建 `windows-latest`、`macos-15`（`arm64`）与 `macos-15-intel`（`x86_64`）；`v*` 标签生成 `SHA256SUMS.txt`、兼容现有 `update.rs` 的 `update-windows-x64.json` 以及 `update-macos-{arm64,x86_64}.json`，以 Draft + 分类下载表自动发布正式 Release。
 - **本地验证**：
   - `packaging/windows/package-windows.ps1` 通过 PowerShell 5.1 AST 语法解析；`packaging/macos/Info.plist.template` 通过 XML 解析；`packaging/macos/package-macos.sh` 确认为纯 LF 行尾。
   - 使用 `target/release/musicdesk.exe` 在 `target/packaging-test` 实跑 `packaging/windows/package-windows.ps1 -SkipInstaller`（本机未装 `ISCC.exe`）：输出 `MusicDesk-1.0.0-windows-x64-portable.zip`（`17,137,711` 字节，含 `MusicDesk\musicdesk.exe`、`README.md` 与 `licenses\` 共 10 个条目）、`musicdesk.exe`（`47,603,200` 字节）与 `musicdesk.exe.sha256`（验证 SHA-256 为 `36fb477dacbf3de4a5297438930eae4c4763304a16905912cfe69aade74acf6d`），临时测试目录已清理。

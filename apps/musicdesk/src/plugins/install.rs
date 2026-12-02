@@ -824,6 +824,7 @@ async fn chksz_credential_search_and_audio_probe_roundtrip() {
                 Err(error) => panic!("mock accept: {error}"),
             };
             requests += 1;
+            connection.set_nonblocking(false).unwrap();
             connection
                 .set_read_timeout(Some(Duration::from_secs(2)))
                 .unwrap();
