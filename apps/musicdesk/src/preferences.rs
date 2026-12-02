@@ -447,17 +447,6 @@ impl MusicDesk {
             )
             .into_any_element(),
             ui::row(
-                "关闭窗口后驻留后台",
-                Some("最小化到系统托盘并保持后台任务运行".into()),
-                ui::switch("close-to-tray", self.settings.close_to_tray).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.settings.close_to_tray = !this.settings.close_to_tray;
-                        this.persist_preferences(cx);
-                    },
-                )),
-            )
-            .into_any_element(),
-            ui::row(
                 "界面语言",
                 None,
                 div()
@@ -467,6 +456,23 @@ impl MusicDesk {
             )
             .into_any_element(),
         ];
+        if cfg!(target_os = "windows") {
+            let insert_at = rows.len().saturating_sub(1);
+            rows.insert(
+                insert_at,
+                ui::row(
+                    "关闭窗口后驻留后台",
+                    Some("最小化到系统托盘并保持后台任务运行".into()),
+                    ui::switch("close-to-tray", self.settings.close_to_tray).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.settings.close_to_tray = !this.settings.close_to_tray;
+                            this.persist_preferences(cx);
+                        },
+                    )),
+                )
+                .into_any_element(),
+            );
+        }
         let current_audio_label = match self.audition.output_device() {
             Some(name) if self.audio_output_devices.iter().any(|item| item == name) => {
                 name.to_owned()
@@ -1886,8 +1892,16 @@ impl MusicDesk {
                     .into_any_element(),
             ),
             UpdateState::Unsupported => (
-                "当前构建不支持自动替换，请手动下载更新".into(),
-                div().into_any_element(),
+                "当前平台暂不支持应用内自动替换，请前往 GitHub Releases 下载更新".into(),
+                ui::icon_button(
+                    "update-open-releases",
+                    "download",
+                    "打开 GitHub Releases 下载最新版本",
+                )
+                .on_click(|_, _, cx| {
+                    cx.open_url("https://github.com/Starway-air/MusicD/releases/latest");
+                })
+                .into_any_element(),
             ),
         };
         let mut rows: Vec<AnyElement> = vec![

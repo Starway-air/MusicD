@@ -367,6 +367,7 @@ pub fn icon_button_danger(
 }
 
 pub const WINDOW_CONTROLS_INSET: f32 = 158.;
+pub const MACOS_TRAFFIC_LIGHT_INSET: f32 = 82.;
 
 pub fn window_controls(window: &Window) -> Option<Div> {
     if cfg!(target_os = "macos") {

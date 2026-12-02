@@ -1694,7 +1694,11 @@ impl MusicDesk {
                             .min_w_0()
                             .child(
                                 div()
-                                    .font_family("Consolas")
+                                    .font_family(if cfg!(target_os = "macos") {
+                                        "Menlo"
+                                    } else {
+                                        "Consolas"
+                                    })
                                     .text_size(px(12.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .truncate()
@@ -1844,7 +1848,11 @@ impl MusicDesk {
                                 .min_h_0()
                                 .pr(px(ui::metrics::SCROLLBAR_GUTTER))
                                 .overflow_y_scroll()
-                                .font_family("Consolas")
+                                .font_family(if cfg!(target_os = "macos") {
+                                    "Menlo"
+                                } else {
+                                    "Consolas"
+                                })
                                 .text_size(px(11.))
                                 .text_color(ui::tokens::text_secondary())
                                 .whitespace_normal()

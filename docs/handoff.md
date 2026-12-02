@@ -2,6 +2,17 @@
 
 最后核对日期为 2026-12-02。项目规则见 [AGENTS.md](../AGENTS.md) 与 [release-semver.md](../.agents/rules/release-semver.md)，工作台定义和宿主 API 文档见 [workbench-scripts.md](workbench-scripts.md)，界面约定见 [ui-workflows.md](ui-workflows.md)。
 
+## `v1.0.1`：macOS 标题栏避让、退出生命周期、原生字体与界面打磨 · 2026-12-02
+
+- **macOS 标题栏红绿灯避让与快捷键**：
+  - [ui.rs](../apps/musicdesk/src/ui.rs) 新增 `MACOS_TRAFFIC_LIGHT_INSET = 82.`；[main.rs](../apps/musicdesk/src/main.rs) 为 `TitlebarOptions` 显式锚定 `traffic_light_position: Some(gpui::point(px(14.), px(17.)))` 并补充 `cmd-\` 快捷键。
+  - [layout.rs](../apps/musicdesk/src/layout.rs) 新增 `macos_leading_inset(window)`，非全屏 macOS 窗口自动为侧栏展开态与收起态顶栏预留 `82px` 左侧安全区（全屏与 Windows/Linux 保持 `18px`），彻底解决侧栏按钮与系统最小化/最大化红绿灯重叠问题，并使快捷键提示在 macOS 显示 `⌘\`。
+- **macOS 关闭退出、应用菜单、原生字体与设置清理**：
+  - [layout.rs](../apps/musicdesk/src/layout.rs) 与 [main.rs](../apps/musicdesk/src/main.rs) 注册全局 `layout::Quit` 动作、`cmd-q` 快捷键、macOS 原生菜单「MusicDesk → 退出 MusicDesk」，以及 `#[cfg(not(target_os = "windows"))]` 关窗清理退出逻辑（停止试听、取消鼓点校准/匹配/下载后退出进程）。
+  - [layout.rs](../apps/musicdesk/src/layout.rs)、[code_editor.rs](../apps/musicdesk/src/code_editor.rs) 与 [action_catalog.rs](../apps/musicdesk/src/workbench/action_catalog.rs) 在 macOS 下分别切换为 `.SystemUIFont` 与 `Menlo` 等宽字体。
+  - [preferences.rs](../apps/musicdesk/src/preferences.rs) 在非 Windows 平台隐藏无效的「关闭窗口后驻留后台」托盘开关，并在「设置 → 关于」`UpdateState::Unsupported` 状态提供直达 GitHub Releases 页面的下载按钮。
+- **版本递增**：遵循 SemVer 2.0.0 将 `Cargo.toml`、`Cargo.lock`（仅 `musicdesk` 包）与 `README.md` 递增为 `1.0.1`，准备推送 `v1.0.1` 标签触发全平台正式发布。
+
 ## SemVer 2.0.0 版本发布规范与 CI 门禁 · 2026-12-02
 
 - **工作区强制规则**：新增 [.agents/rules/release-semver.md](../.agents/rules/release-semver.md)，固化 [SemVer 2.0.0](https://semver.org/lang/zh-CN/) 格式与递增准则、已发布版本不可变（严禁覆写已有正式 Release 标签）以及 `Cargo.toml` / `Cargo.lock` / Git 标签 / 安装包名 / `update-*.json` 四处一致性要求（独立成规避免追加进已超过 24 KB 的 `AGENTS.md` 被截断）。

@@ -2052,7 +2052,11 @@ impl Element for CodeCanvasElement {
         let pad_top = px(8.);
         let pad_left = px(10.);
         let mono_font = Font {
-            family: SharedString::from("Consolas"),
+            family: SharedString::from(if cfg!(target_os = "macos") {
+                "Menlo"
+            } else {
+                "Consolas"
+            }),
             ..window.text_style().font()
         };
         let base_color: Hsla = ui::tokens::text().into();

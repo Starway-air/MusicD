@@ -8,7 +8,10 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 
-actions!(musicdesk, [ToggleSidebar, CloseSettings, SelectLibraryAll]);
+actions!(
+    musicdesk,
+    [ToggleSidebar, CloseSettings, SelectLibraryAll, Quit]
+);
 
 impl Render for MusicDesk {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -65,7 +68,11 @@ impl Render for MusicDesk {
             .relative()
             .size_full()
             .flex()
-            .font_family("Segoe UI")
+            .font_family(if cfg!(target_os = "macos") {
+                ".SystemUIFont"
+            } else {
+                "Segoe UI"
+            })
             .text_color(ink)
             .text_size(px(13.))
             // Paint the glass tint once. The sidebar itself has no extra background so DWM
@@ -302,7 +309,7 @@ impl Render for MusicDesk {
                 }),
             )
             .when(self.settings.sidebar_open, |d| {
-                d.child(self.workspace_sidebar(cx))
+                d.child(self.workspace_sidebar(window, cx))
             })
             .child(
                 div()
@@ -320,7 +327,7 @@ impl Render for MusicDesk {
                                 .border_color(theme_rgba(0x00000018, 0xffffff1a))
                         },
                     )
-                    .child(self.page_header(cx))
+                    .child(self.page_header(window, cx))
                     .child(
                         div()
                             .flex_1()
@@ -441,8 +448,21 @@ impl MusicDesk {
         cx.notify();
     }
 
+    fn macos_leading_inset(window: &Window) -> f32 {
+        if cfg!(target_os = "macos") && !window.is_fullscreen() {
+            ui::MACOS_TRAFFIC_LIGHT_INSET
+        } else {
+            18.
+        }
+    }
+
     fn header_navigation(&self, cx: &mut Context<Self>) -> Div {
         let open = self.settings.sidebar_open;
+        let shortcut = if cfg!(target_os = "macos") {
+            "⌘\\"
+        } else {
+            "Ctrl+\\"
+        };
         div()
             .flex()
             .items_center()
@@ -456,9 +476,9 @@ impl MusicDesk {
                         "panel-left-open"
                     },
                     if open {
-                        "收起侧栏 · Ctrl+\\"
+                        format!("收起侧栏 · {shortcut}")
                     } else {
-                        "展开侧栏 · Ctrl+\\"
+                        format!("展开侧栏 · {shortcut}")
                     },
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
@@ -489,14 +509,19 @@ impl MusicDesk {
             })
     }
 
-    fn page_header(&self, cx: &mut Context<Self>) -> Div {
+    fn page_header(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let leading = if !self.settings.sidebar_open {
+            Self::macos_leading_inset(window)
+        } else {
+            18.
+        };
         div()
             .h(px(ui::HEADER_H))
             .flex_none()
             .flex()
             .items_center()
             .gap(px(12.))
-            .pl(px(18.))
+            .pl(px(leading))
             .pr(px(if cfg!(target_os = "macos") {
                 18.
             } else {
@@ -587,7 +612,8 @@ impl MusicDesk {
             })
     }
 
-    fn workspace_sidebar(&self, cx: &mut Context<Self>) -> Div {
+    fn workspace_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let leading = Self::macos_leading_inset(window);
         let settings = self.page == Page::Settings;
         let glass = self.settings.glass_sidebar;
         let section_fg = if glass {
@@ -619,7 +645,8 @@ impl MusicDesk {
                     .flex_none()
                     .flex()
                     .items_center()
-                    .px(px(18.))
+                    .pl(px(leading))
+                    .pr(px(18.))
                     .title_bar()
                     .child(self.header_navigation(cx)),
             )

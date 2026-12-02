@@ -2878,8 +2878,16 @@ fn main() {
                 return;
             }
             gpui_component::Theme::global_mut(cx).colors.background = gpui::transparent_black();
+            cx.on_action(|_: &layout::Quit, cx| cx.quit());
+            #[cfg(target_os = "macos")]
+            cx.set_menus(vec![gpui::Menu {
+                name: "MusicDesk".into(),
+                items: vec![gpui::MenuItem::action("退出 MusicDesk", layout::Quit)],
+            }]);
             cx.bind_keys([
+                gpui::KeyBinding::new("cmd-q", layout::Quit, None),
                 gpui::KeyBinding::new("ctrl-\\", layout::ToggleSidebar, Some("MusicDesk")),
+                gpui::KeyBinding::new("cmd-\\", layout::ToggleSidebar, Some("MusicDesk")),
                 gpui::KeyBinding::new("escape", layout::CloseSettings, Some("MusicDesk")),
                 gpui::KeyBinding::new("ctrl-a", layout::SelectLibraryAll, Some("MusicDesk")),
                 gpui::KeyBinding::new("cmd-a", layout::SelectLibraryAll, Some("MusicDesk")),
@@ -2911,7 +2919,7 @@ fn main() {
                     titlebar: Some(gpui::TitlebarOptions {
                         title: Some("MusicDesk".into()),
                         appears_transparent: true,
-                        ..Default::default()
+                        traffic_light_position: Some(gpui::point(px(14.), px(17.))),
                     }),
                     ..Default::default()
                 },
@@ -3506,6 +3514,22 @@ fn main() {
                                 !hidden
                             });
                         }
+                    }
+                    #[cfg(not(target_os = "windows"))]
+                    {
+                        let weak = view.downgrade();
+                        window.on_window_should_close(cx, move |_, cx| {
+                            let _ = weak.update(cx, |this, _| {
+                                this.cancel_lyric_calibration();
+                                this.audition.stop();
+                                this.match_cancel.store(true, Ordering::Relaxed);
+                                for item in &this.downloads {
+                                    item.cancel.store(true, Ordering::Relaxed);
+                                }
+                            });
+                            cx.quit();
+                            true
+                        });
                     }
                     #[cfg(debug_assertions)]
                     if std::env::var_os("MUSICDESK_TEST_PICKER").is_some() {
