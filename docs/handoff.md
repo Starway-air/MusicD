@@ -1,6 +1,11 @@
 # 当前交接状态
 
-最后核对日期为 2026-12-02。项目规则见 [AGENTS.md](../AGENTS.md)，工作台定义和宿主 API 文档见 [workbench-scripts.md](workbench-scripts.md)，界面约定见 [ui-workflows.md](ui-workflows.md)。
+最后核对日期为 2026-12-02。项目规则见 [AGENTS.md](../AGENTS.md) 与 [release-semver.md](../.agents/rules/release-semver.md)，工作台定义和宿主 API 文档见 [workbench-scripts.md](workbench-scripts.md)，界面约定见 [ui-workflows.md](ui-workflows.md)。
+
+## SemVer 2.0.0 版本发布规范与 CI 门禁 · 2026-12-02
+
+- **工作区强制规则**：新增 [.agents/rules/release-semver.md](../.agents/rules/release-semver.md)，固化 [SemVer 2.0.0](https://semver.org/lang/zh-CN/) 格式与递增准则、已发布版本不可变（严禁覆写已有正式 Release 标签）以及 `Cargo.toml` / `Cargo.lock` / Git 标签 / 安装包名 / `update-*.json` 四处一致性要求（独立成规避免追加进已超过 24 KB 的 `AGENTS.md` 被截断）。
+- **CI 发布门禁**：[.github/workflows/release.yml](../.github/workflows/release.yml) 在 `windows` 与 `release` job 中增加 `Validate release tag matches SemVer 2.0.0 and Cargo.toml` 强校验步骤；当标签包含先行版本标识（`-`）时自动为 `gh release create` 附加 `--prerelease`，确保测试版不误触发稳定版 `/releases/latest` 更新。
 
 ## 多平台 GitHub Release 流水线与安装/便携双包（参考 `quiet.md`） · 2026-12-02
 
