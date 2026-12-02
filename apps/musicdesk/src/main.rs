@@ -15,6 +15,7 @@ mod edit_journal;
 mod extra_sources;
 mod file_actions;
 mod folder_dialog;
+mod http;
 mod index;
 mod layout;
 mod library;
@@ -29,6 +30,7 @@ mod overlays;
 mod packages;
 mod plugins;
 mod preferences;
+mod profile;
 mod provider;
 mod qrc;
 mod search_order;
@@ -281,7 +283,7 @@ struct MusicDesk {
     overlays: overlays::OverlayStack,
     cover_zoom: f32,
     cover_scroll: gpui::ScrollHandle,
-    thumbnail_cache: HashMap<String, Option<Arc<gpui::Image>>>,
+    thumbnail_cache: thumbnails::ThumbnailCache,
     thumbnail_dimensions: HashMap<String, (u32, u32)>,
     thumbnail_loading: std::collections::HashSet<String>,
     selected_paths: std::collections::HashSet<std::path::PathBuf>,
@@ -2921,11 +2923,16 @@ fn main() {
                     let album_input = ui::wrapped_input(window, cx, 1, 3, "专辑");
                     let lyrics_input =
                         cx.new(|cx| InputState::new(window, cx).multi_line().placeholder("歌词"));
-                    let library_index: Option<index::SharedIndex> =
+                    let library_index: Option<index::SharedIndex> = {
+                        let _span = profile::span("startup", "open_library_index");
                         index::LibraryIndex::open_default()
-                            .map(|index| Arc::new(std::sync::Mutex::new(index)));
+                            .map(|index| Arc::new(std::sync::Mutex::new(index)))
+                    };
                     let view = cx.new(|cx| {
-                        let settings = settings::load_settings();
+                        let settings = {
+                            let _span = profile::span("startup", "load_settings");
+                            settings::load_settings()
+                        };
                         ui::set_animations_enabled(settings.animations_enabled);
                         let dark_mode = settings.appearance.is_dark(matches!(
                             window.appearance(),

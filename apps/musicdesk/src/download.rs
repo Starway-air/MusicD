@@ -289,10 +289,7 @@ pub struct DownloadManager {
 impl DownloadManager {
     pub fn new(max_parallel: usize) -> Result<Self> {
         Ok(Self {
-            client: Client::builder()
-                .user_agent(concat!("MusicDesk/", env!("CARGO_PKG_VERSION")))
-                .connect_timeout(Duration::from_secs(12))
-                .build()?,
+            client: crate::http::client().clone(),
             limit: Arc::new(AtomicUsize::new(max_parallel.clamp(1, 64))),
             active: Arc::new(AtomicUsize::new(0)),
             connections: Arc::new(AtomicUsize::new(1)),

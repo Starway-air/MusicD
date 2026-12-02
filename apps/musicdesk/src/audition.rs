@@ -3,7 +3,7 @@ use futures_util::StreamExt;
 use std::{
     path::{Path, PathBuf},
     sync::{
-        Arc, OnceLock,
+        Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
@@ -609,19 +609,9 @@ pub async fn fetch_stream_to_temp(
     if !matches!(url.scheme(), "https" | "http") {
         bail!("试听链接必须使用 HTTP 或 HTTPS");
     }
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    let client = if let Some(client) = CLIENT.get() {
-        client.clone()
-    } else {
-        let client = reqwest::Client::builder()
-            .user_agent(concat!("MusicDesk/", env!("CARGO_PKG_VERSION")))
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(180))
-            .build()?;
-        CLIENT.get_or_init(|| client).clone()
-    };
+    let client = crate::http::client();
     let mut poll = tokio::time::interval(Duration::from_millis(150));
-    let request = client.get(url).send();
+    let request = client.get(url).timeout(Duration::from_secs(180)).send();
     tokio::pin!(request);
     let response = loop {
         tokio::select! {

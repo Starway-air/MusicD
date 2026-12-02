@@ -811,3 +811,188 @@ pub(super) async fn try_parse(
     }
     Ok(Some(groups))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workbench::{ActionImplementation, Workflow};
+
+    fn action(id: &str) -> CustomAction {
+        CustomAction {
+            id: id.into(),
+            name: format!("Action {id}"),
+            version: "1.0.0".into(),
+            description: String::new(),
+            group: String::new(),
+            target: Default::default(),
+            license: String::new(),
+            category: Default::default(),
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            output_labels: BTreeMap::new(),
+            resource_scope: Default::default(),
+            concurrency_policy: Default::default(),
+            idempotent: false,
+            error_policy: Default::default(),
+            permissions: Vec::new(),
+            implementation_hash: String::new(),
+            required_capabilities: None,
+            code: String::new(),
+            implementation: ActionImplementation::Rename {
+                pattern: "{title}.mp3".into(),
+            },
+        }
+    }
+
+    fn workflow(id: &str) -> Workflow {
+        Workflow {
+            id: id.into(),
+            name: format!("Workflow {id}"),
+            version: "1.0.0".into(),
+            ..Default::default()
+        }
+    }
+
+    fn zip_files(bytes: &[u8]) -> format::Files {
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut files = format::Files::new();
+        for index in 0..archive.len() {
+            let mut file = archive.by_index(index).unwrap();
+            let mut content = Vec::new();
+            std::io::Read::read_to_end(&mut file, &mut content).unwrap();
+            files.insert(file.name().to_owned(), content);
+        }
+        files
+    }
+
+    #[test]
+    fn inventory_lists_unowned_actions_and_workflows() {
+        let package = InstalledPackage {
+            id: "asset-package".into(),
+            name: "Asset Package".into(),
+            ..Default::default()
+        };
+        let state = WorkbenchState {
+            custom_actions: vec![action("custom-action")],
+            workflows: vec![workflow("custom-flow")],
+            ..Default::default()
+        };
+        let items = inventory(std::slice::from_ref(&package), &state);
+        assert!(
+            items
+                .iter()
+                .any(|item| item.group == Group::Packages && item.id == "asset-package")
+        );
+        assert!(
+            items
+                .iter()
+                .any(|item| item.group == Group::Actions && item.id == "custom-action")
+        );
+        assert!(
+            items
+                .iter()
+                .any(|item| item.group == Group::Workflows && item.id == "custom-flow")
+        );
+        assert_eq!(Group::ALL.len(), 3);
+    }
+
+    #[test]
+    fn safe_plugin_removes_config_secrets_from_exportable_plugin() {
+        let plugin = Plugin {
+            id: "secret-plugin".into(),
+            name: "Secret Plugin".into(),
+            custom_name: None,
+            version: "1.0.0".into(),
+            kind: crate::plugins::Kind::Lx,
+            enabled: true,
+            capabilities: Vec::new(),
+            disabled_capabilities: Vec::new(),
+            disabled_sub_sources: Vec::new(),
+            sources: Value::Null,
+            config: serde_json::json!({"apiKey": "sk-test-secret-key-12345", "region": "test"}),
+            manifest: serde_json::json!({"configFields": [{"key":"apiKey", "type":"password"}]}),
+            script: "exports.search = async () => []".into(),
+            subscription: None,
+            auto_update: false,
+            interval_hours: 24,
+            checked_at: 0,
+            updated_at: 0,
+            last_error: None,
+            package_id: "pkg".into(),
+            package_name: "Package".into(),
+        };
+        let safe = safe_plugin(&plugin).unwrap();
+        assert_eq!(safe.config, Value::Null);
+        assert!(
+            !serde_json::to_string(&safe)
+                .unwrap()
+                .contains("sk-test-secret-key-12345")
+        );
+        assert!(
+            safe_plugin(&Plugin {
+                script: "const apiKey = \"sk-test-secret-key-12345\"".into(),
+                ..plugin.clone()
+            })
+            .is_none()
+        );
+
+        let package = InstalledPackage {
+            id: "secret-package".into(),
+            name: "Secret Package".into(),
+            plugin_ids: vec![plugin.id.clone()],
+            ..Default::default()
+        };
+        let catalog = Catalog {
+            plugins: vec![plugin],
+            ..Default::default()
+        };
+        let selection = Selection::from([(Group::Packages, "secret-package".into())]);
+        let (archive, _) =
+            build(&[package], &catalog, &WorkbenchState::default(), &selection).unwrap();
+        assert!(
+            !archive
+                .windows(b"sk-test-secret-key-12345".len())
+                .any(|bytes| bytes == b"sk-test-secret-key-12345")
+        );
+    }
+
+    #[test]
+    fn build_selection_round_trips_only_selected_assets() {
+        let state = WorkbenchState {
+            custom_actions: vec![action("selected-action"), action("omitted-action")],
+            workflows: vec![workflow("selected-flow"), workflow("omitted-flow")],
+            ..Default::default()
+        };
+        let mut selection = Selection::new();
+        selection.insert((Group::Actions, "selected-action".into()));
+        selection.insert((Group::Workflows, "selected-flow".into()));
+        let (bytes, report) = build(&[], &Catalog::default(), &state, &selection).unwrap();
+        assert_eq!((report.actions, report.workflows), (1, 1));
+        let files = zip_files(&bytes);
+        let manifest: Manifest = serde_json::from_slice(&files[MANIFEST]).unwrap();
+        assert_eq!(manifest.actions.len(), 1);
+        assert_eq!(manifest.actions[0].entry.id, "selected-action");
+        assert_eq!(manifest.workflows.len(), 1);
+        assert_eq!(manifest.workflows[0].id, "selected-flow");
+        assert!(build(&[], &Catalog::default(), &state, &Selection::new()).is_err());
+
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let parsed = runtime
+            .block_on(try_parse(bytes, &[], false))
+            .unwrap()
+            .unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert!(parsed.iter().any(|group| {
+            group
+                .actions
+                .iter()
+                .any(|item| item.id == "selected-action")
+        }));
+        assert!(parsed.iter().any(|group| {
+            group
+                .workflows
+                .iter()
+                .any(|item| item.id == "selected-flow")
+        }));
+    }
+}

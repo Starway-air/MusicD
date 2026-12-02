@@ -1684,3 +1684,68 @@ fn run_row(row: &PreviewRow, finished: bool) -> Div {
     }
     card
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{PreviewRow, file_name, row_error_details};
+    use crate::workbench::run_plan::RunLogEntry;
+    use std::path::{Path, PathBuf};
+
+    fn sample_row(source: &str, error: Option<&str>, log: Vec<RunLogEntry>) -> PreviewRow {
+        PreviewRow {
+            source: PathBuf::from(source),
+            target: None,
+            error: error.map(str::to_owned),
+            log,
+        }
+    }
+
+    #[test]
+    fn row_error_details_collects_failed_entries_and_falls_back() {
+        let ok_row = sample_row("C:/music/ok.flac", None, Vec::new());
+        assert!(row_error_details(&ok_row).is_none());
+
+        let fallback_row = sample_row(
+            "C:/music/fallback.flac",
+            Some("目标已存在"),
+            vec![RunLogEntry {
+                step: None,
+                path: PathBuf::from("C:/music/fallback.flac"),
+                message: "检查通过".into(),
+                failed: false,
+            }],
+        );
+        let fallback = row_error_details(&fallback_row).expect("fallback error");
+        assert!(fallback.contains("fallback.flac"));
+        assert!(fallback.contains("目标已存在"));
+
+        let detailed_row = sample_row(
+            "C:/music/fail.flac",
+            Some("步骤失败"),
+            vec![
+                RunLogEntry {
+                    step: None,
+                    path: PathBuf::from("C:/music/fail.flac"),
+                    message: "跳过重命名".into(),
+                    failed: false,
+                },
+                RunLogEntry {
+                    step: None,
+                    path: PathBuf::from("C:/music/fail.flac"),
+                    message: "Access denied".into(),
+                    failed: true,
+                },
+            ],
+        );
+        let detail = row_error_details(&detailed_row).expect("detailed error");
+        assert!(detail.contains("Access denied"));
+        assert!(detail.contains("fail.flac"));
+        assert!(!detail.contains("跳过重命名"));
+    }
+
+    #[test]
+    fn file_name_returns_terminal_segment_or_fallback() {
+        assert_eq!(file_name(Path::new("C:/music/song.flac")), "song.flac");
+        assert_eq!(file_name(Path::new("")), "流程检查");
+    }
+}

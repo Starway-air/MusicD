@@ -2369,10 +2369,15 @@ impl Element for CodeCanvasElement {
             if let Some(placeholder) = &prepaint.placeholder_line {
                 let _ = placeholder.paint(point(text_origin_x, text_origin_y), lh, window, cx);
             } else {
-                for row in first_vis..last_vis {
+                for (row, line) in prepaint
+                    .shaped_lines
+                    .iter()
+                    .enumerate()
+                    .take(last_vis)
+                    .skip(first_vis)
+                {
                     let y = text_origin_y + lh * row as f32;
-                    let _ =
-                        prepaint.shaped_lines[row].paint(point(text_origin_x, y), lh, window, cx);
+                    let _ = line.paint(point(text_origin_x, y), lh, window, cx);
                 }
             }
 

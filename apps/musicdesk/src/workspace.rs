@@ -534,38 +534,43 @@ impl MusicDesk {
             .flex()
             .flex_col()
             .gap(px(10.))
-            .child(
-                ui::overflow_text(
-                    "search-detail-title",
-                    song.title.clone(),
-                    15.,
-                    FontWeight::SEMIBOLD,
-                    ui::tokens::text(),
-                    None,
-                    true,
-                )
-                .tooltip({
-                    let title = song.title.clone();
-                    let artist = song.artist.clone();
-                    let album = song.album.clone();
-                    let src = song.source_label();
-                    move |_, cx| {
-                        let summary = if album.trim().is_empty() {
-                            format!("{title}\n歌手：{artist}\n来源：{src}")
-                        } else {
-                            format!("{title}\n歌手：{artist}\n专辑：{album}\n来源：{src}")
-                        };
-                        cx.new(|_| Tooltip::new(summary)).into()
-                    }
-                }),
-            )
-            .child(
+            .child({
+                let src = song.source_label();
+                let album_summary = if song.album.trim().is_empty() {
+                    src.clone()
+                } else {
+                    format!("{} · {src}", song.album)
+                };
                 div()
                     .w_full()
                     .min_w_0()
                     .flex()
                     .flex_col()
                     .gap(px(2.))
+                    .child(
+                        ui::overflow_text(
+                            "search-detail-title",
+                            song.title.clone(),
+                            15.,
+                            FontWeight::SEMIBOLD,
+                            ui::tokens::text(),
+                            None,
+                            true,
+                        )
+                        .tooltip({
+                            let title = song.title.clone();
+                            let artist = song.artist.clone();
+                            let album = song.album.clone();
+                            move |_, cx| {
+                                let summary = if album.trim().is_empty() {
+                                    format!("{title}\n歌手：{artist}\n来源：{src}")
+                                } else {
+                                    format!("{title}\n歌手：{artist}\n专辑：{album}\n来源：{src}")
+                                };
+                                cx.new(|_| Tooltip::new(summary)).into()
+                            }
+                        }),
+                    )
                     .child(ui::overflow_text(
                         "search-detail-artist",
                         song.artist.clone(),
@@ -577,18 +582,14 @@ impl MusicDesk {
                     ))
                     .child(ui::overflow_text(
                         "search-detail-album",
-                        if song.album.trim().is_empty() {
-                            song.source_label()
-                        } else {
-                            format!("{} · {}", song.album, song.source_label())
-                        },
+                        album_summary,
                         12.,
                         FontWeight::NORMAL,
                         muted(),
                         None,
                         true,
-                    )),
-            )
+                    ))
+            })
             .child(
                 div()
                     .mt(px(6.))

@@ -9,7 +9,6 @@ use crate::domain::{
     TrackQualityOption, is_effect_quality, native_quality, qualities_for, quality_rank,
 };
 
-static CLIENT: std::sync::OnceLock<Client> = std::sync::OnceLock::new();
 static API_REQUESTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
 
 const API_ROOT: &str = "https://api.chksz.com";
@@ -197,18 +196,10 @@ impl ChkszProvider {
         !self.api_key.is_empty()
     }
     pub fn new(api_key: String) -> Result<Self> {
-        let client = if let Some(client) = CLIENT.get() {
-            client.clone()
-        } else {
-            let client = Client::builder()
-                .user_agent(concat!("MusicDesk/", env!("CARGO_PKG_VERSION")))
-                .connect_timeout(Duration::from_secs(12))
-                .timeout(Duration::from_secs(45))
-                .build()?;
-            let _ = CLIENT.set(client.clone());
-            client
-        };
-        Ok(Self { client, api_key })
+        Ok(Self {
+            client: crate::http::client().clone(),
+            api_key,
+        })
     }
 
     pub async fn search_all(&self, keyword: &str) -> Result<(Vec<Song>, Vec<String>)> {
@@ -547,7 +538,8 @@ impl ChkszProvider {
                 .client
                 .get(&url)
                 .query(&params)
-                .query(&[("apikey", &self.api_key)]);
+                .query(&[("apikey", &self.api_key)])
+                .timeout(Duration::from_secs(45));
             let response = request
                 .send()
                 .await

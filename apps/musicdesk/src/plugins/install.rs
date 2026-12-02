@@ -200,8 +200,12 @@ pub(crate) fn validate_download_url(url: &reqwest::Url) -> Result<()> {
 pub(crate) async fn download_bytes(url: &str, limit: usize) -> Result<Vec<u8>> {
     let url = reqwest::Url::parse(url)?;
     validate_download_url(&url)?;
+    // Redirects are validated per hop to prevent downloads leaving allowed hosts.
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(25))
+        .pool_idle_timeout(std::time::Duration::from_secs(90))
+        .pool_max_idle_per_host(8)
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .user_agent("MusicDesk/1.0")
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
             if let Err(error) = validate_download_url(attempt.url()) {
                 attempt.error(error.to_string())
@@ -212,7 +216,12 @@ pub(crate) async fn download_bytes(url: &str, limit: usize) -> Result<Vec<u8>> {
             }
         }))
         .build()?;
-    let mut response = client.get(url).send().await?.error_for_status()?;
+    let mut response = client
+        .get(url)
+        .timeout(std::time::Duration::from_secs(25))
+        .send()
+        .await?
+        .error_for_status()?;
     let mut data = Vec::new();
     while let Some(chunk) = response.chunk().await? {
         if chunk.len() > limit.saturating_sub(data.len()) {

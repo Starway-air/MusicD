@@ -95,14 +95,6 @@ struct GithubAsset {
     digest: Option<String>,
 }
 
-fn client(timeout: Duration) -> Result<Client> {
-    Ok(Client::builder()
-        .user_agent(concat!("MusicDesk/", env!("CARGO_PKG_VERSION")))
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(timeout)
-        .build()?)
-}
-
 fn digest_text(text: &str) -> Result<String> {
     let digest = text.split_whitespace().next().unwrap_or_default();
     if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -123,12 +115,17 @@ fn http_url(raw: &str) -> Result<Url> {
 }
 
 pub async fn check_latest(current_version: &str) -> Result<Option<ReleaseInfo>> {
-    let client = client(Duration::from_secs(30))?;
+    let client = crate::http::client();
     let override_url = std::env::var("MUSICDESK_UPDATE_URL")
         .ok()
         .filter(|value| !value.trim().is_empty());
     let url = http_url(override_url.as_deref().unwrap_or(MANIFEST_URL))?;
-    let response = client.get(url.clone()).send().await?.error_for_status();
+    let response = client
+        .get(url.clone())
+        .timeout(Duration::from_secs(30))
+        .send()
+        .await?
+        .error_for_status();
     match response {
         Ok(response) => {
             let manifest: Manifest = response.json().await.context("无法读取更新清单")?;
@@ -150,14 +147,18 @@ pub async fn check_latest(current_version: &str) -> Result<Option<ReleaseInfo>> 
             }))
         }
         Err(error) if error.status() == Some(StatusCode::NOT_FOUND) && override_url.is_none() => {
-            latest_from_api(&client, current_version).await
+            latest_from_api(client, current_version).await
         }
         Err(error) => Err(error).context("无法获取更新清单"),
     }
 }
 
 async fn latest_from_api(client: &Client, current_version: &str) -> Result<Option<ReleaseInfo>> {
-    let response = client.get(RELEASE_API).send().await?;
+    let response = client
+        .get(RELEASE_API)
+        .timeout(Duration::from_secs(30))
+        .send()
+        .await?;
     if response.status() == StatusCode::NOT_FOUND {
         return Ok(None);
     }
@@ -197,6 +198,7 @@ async fn latest_from_api(client: &Client, current_version: &str) -> Result<Optio
         }
         let text = client
             .get(http_url(&checksum.browser_download_url)?)
+            .timeout(Duration::from_secs(30))
             .send()
             .await?
             .error_for_status()?
@@ -255,10 +257,11 @@ async fn download_to(
         bail!("更新文件过大");
     }
     let expected_checksum = info.sha256.as_deref().map(digest_text).transpose()?;
-    let client = client(Duration::from_secs(600))?;
+    let client = crate::http::client();
     let request = client
         .get(http_url(&info.url)?)
         .header(reqwest::header::ACCEPT_ENCODING, "identity")
+        .timeout(Duration::from_secs(600))
         .send();
     let response = while_active(cancel, request).await??.error_for_status()?;
     let header_size = response.content_length().unwrap_or(0);

@@ -11,6 +11,11 @@ use std::{
     time::{Duration, Instant},
 };
 pub fn execute(request: Request) -> Result<Value> {
+    let plugin_id = request.plugin.id.clone();
+    let action = request.method.clone();
+    let _span = crate::profile::span_with_detail("plugin", "invoke", move || {
+        format!("plugin={plugin_id};action={action}")
+    });
     execute_with_limit(request, Duration::from_secs(30))
 }
 fn execute_with_limit(request: Request, limit: Duration) -> Result<Value> {
@@ -646,8 +651,8 @@ fn http(a: &[Value], maximum: Duration) -> Result<Value> {
             .clamp(1, 20000),
     )
     .min(maximum);
+    // Redirect policy is controlled per plugin invocation.
     let client = reqwest::blocking::Client::builder()
-        .timeout(timeout)
         .connect_timeout(Duration::from_secs(8).min(timeout))
         .redirect(if options["followRedirects"] == false {
             reqwest::redirect::Policy::none()
@@ -656,7 +661,9 @@ fn http(a: &[Value], maximum: Duration) -> Result<Value> {
         })
         .build()?;
     let method_str = text(method_val);
-    let mut request = client.request(reqwest::Method::from_bytes(method_str.as_bytes())?, url);
+    let mut request = client
+        .request(reqwest::Method::from_bytes(method_str.as_bytes())?, url)
+        .timeout(timeout);
     let mut has_content_type = false;
     let mut has_user_agent = false;
     if let Some(headers) = options["headers"].as_object() {

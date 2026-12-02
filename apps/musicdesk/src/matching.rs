@@ -638,19 +638,12 @@ async fn fetch_cover_uncached(url: &str) -> Result<Option<std::sync::Arc<Vec<u8>
         if !matches!(url.scheme(), "http" | "https") {
             bail!("封面地址协议不支持");
         }
-        static COVER_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-        let client = match COVER_CLIENT.get() {
-            Some(client) => client.clone(),
-            None => {
-                let client = reqwest::Client::builder()
-                    .timeout(std::time::Duration::from_secs(10))
-                    .user_agent(concat!("MusicDesk/", env!("CARGO_PKG_VERSION")))
-                    .build()?;
-                let _ = COVER_CLIENT.set(client.clone());
-                client
-            }
-        };
-        let response = client.get(url).send().await?.error_for_status()?;
+        let response = crate::http::client()
+            .get(url)
+            .timeout(std::time::Duration::from_secs(10))
+            .send()
+            .await?
+            .error_for_status()?;
         if response.content_length().is_some_and(|n| n > LIMIT as u64) {
             bail!("封面超过 10 MiB");
         }
@@ -1023,6 +1016,7 @@ pub async fn auto_match(
     track: &LibraryTrack,
     settings: &AppSettings,
 ) -> Result<Option<String>> {
+    let _span = crate::profile::span("matching", "auto_match");
     let (report, hard_failure) = match_details(provider, track, settings, "default").await?;
     if hard_failure {
         bail!("{}", report.message);
@@ -1048,6 +1042,7 @@ pub async fn auto_match_detailed(
     settings: &AppSettings,
     scope_label: &str,
 ) -> Result<AutoMatchDetailedReport> {
+    let _span = crate::profile::span("matching", "auto_match_detailed");
     match_details(provider, track, settings, scope_label)
         .await
         .map(|(report, _)| report)

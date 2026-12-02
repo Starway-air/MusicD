@@ -356,6 +356,27 @@ pub struct Catalog {
     pub disabled_sources: Vec<String>,
 }
 static STORE: OnceLock<Mutex<Catalog>> = OnceLock::new();
+static CATALOG_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn current_catalog_generation() -> u64 {
+    CATALOG_GENERATION.load(std::sync::atomic::Ordering::Acquire)
+}
+
+fn bump_catalog_generation() {
+    CATALOG_GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+}
+
+#[derive(Default)]
+struct SongLookupCache {
+    generation: u64,
+    labels: std::collections::HashMap<(&'static str, &'static str, &'static str, String), String>,
+    source_keys: std::collections::HashMap<(&'static str, &'static str, String), String>,
+}
+
+thread_local! {
+    static SONG_LOOKUP_CACHE: std::cell::RefCell<SongLookupCache> =
+        std::cell::RefCell::new(SongLookupCache::default());
+}
 pub fn root() -> PathBuf {
     crate::settings::settings_path()
         .parent()
@@ -379,6 +400,7 @@ pub(crate) fn seed_test_plugin(plugin: Plugin) {
     let mut state = store().lock().unwrap_or_else(|e| e.into_inner());
     if !state.plugins.iter().any(|item| item.id == plugin.id) {
         state.plugins.push(plugin);
+        bump_catalog_generation();
     }
 }
 pub(crate) fn installed(id: &str) -> Option<Plugin> {
@@ -462,6 +484,7 @@ pub(crate) fn change_catalog(f: impl FnOnce(&mut Catalog) -> Result<()>) -> Resu
     // Windows rename replaces an existing file atomically on supported filesystems.
     std::fs::rename(&temp, root().join("catalog.json"))?;
     *state = next;
+    bump_catalog_generation();
     Ok(())
 }
 pub fn now() -> u64 {
@@ -871,13 +894,32 @@ pub fn source_label(song: &crate::domain::Song) -> String {
     if !is_plugin(song) {
         return song.source_name.into();
     }
+    let generation = current_catalog_generation();
+    let cache_key = (
+        song.provider_id,
+        song.platform,
+        song.source_name,
+        song.id.clone(),
+    );
+    if let Some(hit) = SONG_LOOKUP_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if cache.generation != generation {
+            cache.generation = generation;
+            cache.labels.clear();
+            cache.source_keys.clear();
+            return None;
+        }
+        cache.labels.get(&cache_key).cloned()
+    }) {
+        return hit;
+    }
     let data = serde_json::from_str::<Value>(&song.id).unwrap_or_default();
     let label = data["sourceLabel"]
         .as_str()
         .map(str::trim)
         .filter(|label| !label.is_empty())
         .unwrap_or(song.source_name);
-    store()
+    let resolved = store()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .plugins
@@ -886,7 +928,18 @@ pub fn source_label(song: &crate::domain::Song) -> String {
         .map_or_else(
             || label.to_owned(),
             |p| format!("{} · {label}", p.display_name()),
-        )
+        );
+    SONG_LOOKUP_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if cache.generation != current_catalog_generation() {
+            return;
+        }
+        if cache.labels.len() >= 512 {
+            cache.labels.clear();
+        }
+        cache.labels.insert(cache_key, resolved.clone());
+    });
+    resolved
 }
 
 #[cfg(test)]
@@ -902,6 +955,51 @@ mod tests {
         assert!(p.supports("searchCovers"));
         p.enabled = false;
         assert!(!p.supports("searchCovers"));
+    }
+
+    #[test]
+    fn song_lookup_cache_invalidates_when_catalog_generation_changes() {
+        let plugin_id = "plugin-cache-test";
+        let mut plugin = fixture("test-cache-plugin", Kind::Lx);
+        plugin.id = plugin_id.into();
+        plugin.name = "Old Plugin".into();
+        {
+            let mut state = super::store().lock().unwrap_or_else(|e| e.into_inner());
+            state.plugins.retain(|p| p.id != plugin_id);
+            state.plugins.push(plugin);
+            super::bump_catalog_generation();
+        }
+
+        let song = crate::domain::Song {
+            provider_id: "lx",
+            platform: "tx",
+            source_name: "QQ 音乐",
+            id: serde_json::json!({
+                "plugin": plugin_id,
+                "sourceLabel": "QQ 音乐",
+            })
+            .to_string(),
+            title: "Song".into(),
+            artist: "Artist".into(),
+            album: String::new(),
+            duration_seconds: Some(180),
+            cover_url: None,
+        };
+        assert_eq!(super::source_label(&song), "Old Plugin · QQ 音乐");
+        assert_eq!(super::song_source_key(&song), plugin_id);
+
+        {
+            let mut state = super::store().lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(p) = state.plugins.iter_mut().find(|p| p.id == plugin_id) {
+                p.custom_name = Some("Renamed Plugin".into());
+            }
+            super::bump_catalog_generation();
+        }
+        assert_eq!(super::source_label(&song), "Renamed Plugin · QQ 音乐");
+
+        let mut state = super::store().lock().unwrap_or_else(|e| e.into_inner());
+        state.plugins.retain(|p| p.id != plugin_id);
+        super::bump_catalog_generation();
     }
 }
 
@@ -963,13 +1061,8 @@ pub fn source_rank(cap: &str, builtins: &[usize], key: &str) -> usize {
         .unwrap_or(usize::MAX)
 }
 pub fn song_source_key(song: &crate::domain::Song) -> String {
-    if is_plugin(song) {
-        serde_json::from_str::<Value>(&song.id)
-            .ok()
-            .and_then(|v| v["plugin"].as_str().map(str::to_owned))
-            .unwrap_or_default()
-    } else {
-        crate::tag_sources::PLATFORMS
+    if !is_plugin(song) {
+        return crate::tag_sources::PLATFORMS
             .iter()
             .position(|p| {
                 *p == if song.provider_id == "chksz" {
@@ -979,8 +1072,37 @@ pub fn song_source_key(song: &crate::domain::Song) -> String {
                 }
             })
             .map(builtin_key)
-            .unwrap_or_default()
+            .unwrap_or_default();
     }
+    let generation = current_catalog_generation();
+    let cache_key = (song.provider_id, song.platform, song.id.clone());
+    if let Some(hit) = SONG_LOOKUP_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if cache.generation != generation {
+            cache.generation = generation;
+            cache.labels.clear();
+            cache.source_keys.clear();
+            return None;
+        }
+        cache.source_keys.get(&cache_key).cloned()
+    }) {
+        return hit;
+    }
+    let resolved = serde_json::from_str::<Value>(&song.id)
+        .ok()
+        .and_then(|v| v["plugin"].as_str().map(str::to_owned))
+        .unwrap_or_default();
+    SONG_LOOKUP_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if cache.generation != current_catalog_generation() {
+            return;
+        }
+        if cache.source_keys.len() >= 512 {
+            cache.source_keys.clear();
+        }
+        cache.source_keys.insert(cache_key, resolved.clone());
+    });
+    resolved
 }
 pub fn song_download_source_key(song: &crate::domain::Song) -> String {
     let key = song_source_key(song);

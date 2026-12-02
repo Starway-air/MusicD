@@ -1,8 +1,62 @@
 //! Visible rows request bounded thumbnails. Original cover data is never kept for the whole library.
 use crate::*;
 use gpui::{prelude::*, *};
-use std::{io::Cursor, path::PathBuf};
+use std::{collections::HashMap, io::Cursor, path::PathBuf};
 static LOADS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
+#[derive(Default)]
+pub(crate) struct ThumbnailCache {
+    entries: HashMap<String, (Option<Arc<Image>>, u64)>,
+    tick: u64,
+}
+
+impl ThumbnailCache {
+    pub(crate) const MAX_ENTRIES: usize = 128;
+
+    pub(crate) fn contains_key(&self, key: &str) -> bool {
+        self.entries.contains_key(key)
+    }
+
+    pub(crate) fn get(&mut self, key: &str) -> Option<Option<Arc<Image>>> {
+        let (image, order) = self.entries.get_mut(key)?;
+        self.tick = self.tick.saturating_add(1);
+        *order = self.tick;
+        Some(image.clone())
+    }
+
+    pub(crate) fn insert(
+        &mut self,
+        key: String,
+        image: Option<Arc<Image>>,
+        is_local: bool,
+    ) -> bool {
+        if image.is_none() && !is_local {
+            return false;
+        }
+        if !self.entries.contains_key(&key)
+            && self.entries.len() >= Self::MAX_ENTRIES
+            && let Some(evict) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (_, order))| *order)
+                .map(|(k, _)| k.clone())
+        {
+            self.entries.remove(&evict);
+        }
+        self.tick = self.tick.saturating_add(1);
+        self.entries.insert(key, (image, self.tick));
+        true
+    }
+
+    pub(crate) fn retain_some(&mut self) {
+        self.entries.retain(|_, (image, _)| image.is_some());
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
 pub(crate) fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
@@ -90,27 +144,23 @@ impl MusicDesk {
                 let image = task.await.ok().flatten();
                 let _ = this.update(cx, |this, cx| {
                     this.thumbnail_loading.remove(&id);
-                    if image.is_none() && !is_local {
-                        cx.notify();
-                        return;
-                    }
-                    if this.thumbnail_cache.len() >= 128
-                        && let Some(key) = this.thumbnail_cache.keys().next().cloned()
-                    {
-                        this.thumbnail_cache.remove(&key);
-                    }
                     let image = image.map(|(image, dimensions)| {
                         this.thumbnail_dimensions.insert(id.clone(), dimensions);
                         image
                     });
+                    if !this.thumbnail_cache.insert(id, image, is_local) {
+                        cx.notify();
+                        return;
+                    }
                     this.thumbnail_dimensions
-                        .retain(|k, _| this.thumbnail_cache.contains_key(k) || k == &id);
-                    this.thumbnail_cache.insert(id, image);
+                        .retain(|k, _| this.thumbnail_cache.contains_key(k));
                     cx.notify();
                 });
             })
             .detach();
         }
+        let cached_image = self.thumbnail_cache.get(&key).flatten();
+        let has_image = cached_image.is_some();
         div()
             .relative()
             .size(px(size))
@@ -121,10 +171,9 @@ impl MusicDesk {
             .flex()
             .items_center()
             .justify_center()
-            .when_some(
-                self.thumbnail_cache.get(&key).and_then(Clone::clone),
-                |d, image| d.child(img(image).size_full().object_fit(ObjectFit::Cover)),
-            )
+            .when_some(cached_image, |d, image| {
+                d.child(img(image).size_full().object_fit(ObjectFit::Cover))
+            })
             .when(show_dimensions && size > 40., |d| {
                 d.when_some(self.thumbnail_dimensions.get(&key), |d, (w, h)| {
                     d.child(
@@ -141,15 +190,75 @@ impl MusicDesk {
                     )
                 })
             })
-            .when(
-                !self.thumbnail_cache.get(&key).is_some_and(Option::is_some),
-                |d| {
-                    d.child(ui::icon(
-                        "music-2",
-                        if size > 40. { 36. } else { 18. },
-                        theme_color(0x93969c, 0x909399),
-                    ))
-                },
-            )
+            .when(!has_image, |d| {
+                d.child(ui::icon(
+                    "music-2",
+                    if size > 40. { 36. } else { 18. },
+                    theme_color(0x93969c, 0x909399),
+                ))
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ThumbnailCache, dimensions, thumbnail};
+    use gpui::{Image, ImageFormat};
+    use std::{io::Cursor, sync::Arc};
+
+    fn test_image() -> Arc<Image> {
+        let mut png = Vec::new();
+        image::DynamicImage::new_rgba8(2, 2)
+            .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+            .expect("encode png");
+        Arc::new(Image::from_bytes(ImageFormat::Png, png))
+    }
+
+    #[test]
+    fn remote_failures_are_not_cached_while_local_empty_covers_are_prunable() {
+        let mut cache = ThumbnailCache::default();
+        assert!(!cache.insert("remote:bad:80".into(), None, false));
+        assert!(!cache.contains_key("remote:bad:80"));
+
+        assert!(cache.insert("local:missing:80".into(), None, true));
+        assert!(cache.insert("local:ok:80".into(), Some(test_image()), true));
+        assert_eq!(cache.len(), 2);
+
+        cache.retain_some();
+        assert!(!cache.contains_key("local:missing:80"));
+        assert!(cache.contains_key("local:ok:80"));
+    }
+
+    #[test]
+    fn lru_evicts_least_recently_used_entry_at_capacity() {
+        let mut cache = ThumbnailCache::default();
+        let img = test_image();
+        for i in 0..ThumbnailCache::MAX_ENTRIES {
+            assert!(cache.insert(format!("k{i}"), Some(img.clone()), true));
+        }
+        assert_eq!(cache.len(), ThumbnailCache::MAX_ENTRIES);
+
+        // Refresh k0 so k1 becomes the least recently used entry.
+        assert!(cache.get("k0").flatten().is_some());
+        assert!(cache.insert("k_new".into(), Some(img), true));
+
+        assert_eq!(cache.len(), ThumbnailCache::MAX_ENTRIES);
+        assert!(cache.contains_key("k0"));
+        assert!(!cache.contains_key("k1"));
+        assert!(cache.contains_key("k_new"));
+    }
+
+    #[test]
+    fn dimensions_and_thumbnail_handle_valid_and_invalid_bytes() {
+        let mut png = Vec::new();
+        image::DynamicImage::new_rgba8(120, 60)
+            .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+            .expect("encode png");
+        assert_eq!(dimensions(&png), Some((120, 60)));
+        let (_, original) = thumbnail(&png, 40).expect("thumbnail created");
+        assert_eq!(original, (120, 60));
+
+        assert!(dimensions(b"not an image").is_none());
+        assert!(thumbnail(b"not an image", 40).is_none());
     }
 }

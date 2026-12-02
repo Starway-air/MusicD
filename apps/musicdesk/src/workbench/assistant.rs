@@ -115,11 +115,7 @@ async fn completion_raw(
     messages: &[Value],
     tools: Option<&[Value]>,
 ) -> Result<Value> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(120))
-        .connect_timeout(Duration::from_secs(10))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()?;
+    let client = crate::http::client_no_redirect();
     let url = completion_url(&profile.endpoint)?;
     let mut body = json!({
         "model": profile.model,
@@ -130,7 +126,10 @@ async fn completion_raw(
         body["tools"] = Value::Array(tools.to_vec());
     }
     let send_once = |payload: &Value| {
-        let mut req = client.post(url.clone()).json(payload);
+        let mut req = client
+            .post(url.clone())
+            .timeout(Duration::from_secs(120))
+            .json(payload);
         if !key.is_empty() {
             req = req.bearer_auth(key);
         }

@@ -5787,12 +5787,10 @@ fn script_http_get_bytes(
     {
         bail!("仅支持无凭据的 HTTP/HTTPS 地址");
     }
-    let client = reqwest::blocking::Client::builder()
+    let mut req = crate::http::blocking_client()
+        .get(url)
         .timeout(std::time::Duration::from_secs(15))
-        .connect_timeout(std::time::Duration::from_secs(8))
-        .user_agent(run_plan::PLAYLIST_USER_AGENT)
-        .build()?;
-    let mut req = client.get(url);
+        .header(reqwest::header::USER_AGENT, run_plan::PLAYLIST_USER_AGENT);
     if let Some(map) = headers {
         for (k, v) in map {
             if let Some(val) = v.as_str() {

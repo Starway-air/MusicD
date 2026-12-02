@@ -490,12 +490,17 @@ fn post_json(args: &Value, dry_run: bool, effects: &mut Vec<Effect>) -> Result<V
         reqwest::header::CONTENT_TYPE,
         reqwest::header::HeaderValue::from_static("application/json"),
     );
+    // This mutating request must not follow redirects with a request body.
     let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(20))
+        .pool_idle_timeout(Duration::from_secs(90))
+        .pool_max_idle_per_host(8)
+        .connect_timeout(Duration::from_secs(15))
+        .user_agent("MusicDesk/1.0")
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
     let response = client
         .post(url)
+        .timeout(Duration::from_secs(20))
         .headers(headers)
         .body(body)
         .send()
@@ -1664,8 +1669,11 @@ fn http_request(args: &Value, dry_run: bool, effects: &mut Vec<Effect>) -> Resul
         .and_then(Value::as_u64)
         .unwrap_or(20)
         .clamp(1, 60);
+    // Redirect policy is selected from each action's runtime options.
     let mut builder = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(timeout))
+        .pool_idle_timeout(Duration::from_secs(90))
+        .pool_max_idle_per_host(8)
+        .connect_timeout(Duration::from_secs(15))
         .user_agent(super::run_plan::PLAYLIST_USER_AGENT);
     if mutating || !follow_redirects && opts.get("followRedirects").is_some() {
         builder = builder.redirect(reqwest::redirect::Policy::none());
@@ -1675,7 +1683,10 @@ fn http_request(args: &Value, dry_run: bool, effects: &mut Vec<Effect>) -> Resul
     if let Some(body) = body_bytes {
         req = req.body(body);
     }
-    let resp = req.send().map_err(reqwest::Error::without_url)?;
+    let resp = req
+        .timeout(Duration::from_secs(timeout))
+        .send()
+        .map_err(reqwest::Error::without_url)?;
     let status = resp.status();
     let final_url = resp.url().to_string();
     let resp_headers: serde_json::Map<String, Value> = resp
@@ -1721,12 +1732,10 @@ fn http_download_file(args: &Value, dry_run: bool, effects: &mut Vec<Effect>) ->
         )?;
         return Ok(json!({"ok": true, "path": target, "bytes": 0, "dryRun": true}));
     }
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(30))
-        .user_agent("MusicDesk-Action/2.0")
-        .build()?;
-    let resp = client
+    let resp = crate::http::blocking_client()
         .get(url)
+        .timeout(Duration::from_secs(30))
+        .header(reqwest::header::USER_AGENT, "MusicDesk-Action/2.0")
         .send()
         .map_err(reqwest::Error::without_url)?;
     if !resp.status().is_success() {

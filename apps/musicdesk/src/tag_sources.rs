@@ -50,6 +50,7 @@ pub const PLATFORMS: [&str; 11] = [
 fn client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
+        // Keep this source's legacy user agent and shorter connect timeout.
         reqwest::Client::builder()
             .user_agent("MusicDesk/0.1 (desktop tagger)")
             .timeout(Duration::from_secs(12))
@@ -1010,16 +1011,15 @@ pub(crate) async fn get_authenticated(
     }
     let _permit = REQUESTS.acquire().await?;
     // Credentials must never follow a server redirect to another host.
-    static AUTH: OnceLock<reqwest::Client> = OnceLock::new();
-    let auth = AUTH.get_or_init(|| {
-        reqwest::Client::builder()
-            .user_agent("MusicDesk/0.1 (desktop tagger)")
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(12))
-            .build()
-            .expect("TLS client")
-    });
-    let mut request = auth.get(parsed).header("X-API-Key", key).query(q);
+    let mut request = crate::http::client_no_redirect()
+        .get(parsed)
+        .header(
+            reqwest::header::USER_AGENT,
+            "MusicDesk/0.1 (desktop tagger)",
+        )
+        .header("X-API-Key", key)
+        .query(q)
+        .timeout(Duration::from_secs(12));
     if let Some(session) = session {
         request = request.header("X-LrcShare-Session", session);
     }

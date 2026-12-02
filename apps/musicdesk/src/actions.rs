@@ -992,7 +992,7 @@ impl MusicDesk {
         self.candidate_path = Some(path.clone());
         self.match_candidates.clear();
         self.match_candidates_all.clear();
-        self.thumbnail_cache.retain(|_, image| image.is_some());
+        self.thumbnail_cache.retain_some();
         self.chosen_candidate = None;
         let keyword = self.match_query.read(cx).value().to_string();
         let keyword = if keyword.trim().is_empty() {

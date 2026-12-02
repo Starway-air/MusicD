@@ -1396,10 +1396,10 @@ pub fn marquee_offset(overflow: f32, elapsed_secs: f32) -> f32 {
     }
 }
 
-fn marquee_hash(label: &str, text: &str) -> u64 {
+fn marquee_hash(id: &ElementId, text: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    label.hash(&mut h);
+    id.hash(&mut h);
     text.hash(&mut h);
     h.finish()
 }
@@ -1470,7 +1470,7 @@ pub fn overflow_text(
 ) -> Stateful<Div> {
     let id: ElementId = id.into();
     let text: SharedString = text.into();
-    let key = marquee_hash(&format!("{id:?}"), &text);
+    let key = marquee_hash(&id, &text);
     let (outer_w, inner_w, hovered_secs) = overflow_metrics(key);
     let overflow = if outer_w > 4. && inner_w > outer_w + 2. {
         inner_w - outer_w

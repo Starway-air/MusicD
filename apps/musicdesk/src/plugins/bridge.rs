@@ -740,6 +740,7 @@ pub(crate) async fn search_downloads_for_platform(
     keyword: &str,
     only_platform: Option<&str>,
 ) -> Result<Vec<Song>> {
+    let _span = crate::profile::span("plugin", "search_downloads");
     let folium_plugins = catalog()
         .plugins
         .into_iter()
@@ -1102,10 +1103,7 @@ fn map_lx_result(
 }
 
 async fn search_migu(keyword: &str) -> Result<Vec<Song>> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(8))
-        .build()?;
-    let json: Value = client
+    let json: Value = crate::http::client()
         .get("https://m.music.migu.cn/migu/remoting/scr_search_tag")
         .header("Referer", "https://m.music.migu.cn/")
         .query(&[
@@ -1114,6 +1112,7 @@ async fn search_migu(keyword: &str) -> Result<Vec<Song>> {
             ("pgc", "1"),
             ("rows", "30"),
         ])
+        .timeout(std::time::Duration::from_secs(8))
         .send()
         .await?
         .error_for_status()?
@@ -1238,17 +1237,7 @@ fn looks_like_error_payload(bytes: &[u8]) -> bool {
 /// Rejects HTTP 4xx/5xx and fake HTML/JSON/XML error responses up front, and
 /// extracts total file size from `Content-Range` or `Content-Length` when present.
 pub async fn probe_audio_url(url: &str) -> Result<Option<u64>> {
-    static PROBE_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    let client = if let Some(c) = PROBE_CLIENT.get() {
-        c.clone()
-    } else {
-        let built = reqwest::Client::builder()
-            .user_agent(concat!("MusicDesk/", env!("CARGO_PKG_VERSION")))
-            .connect_timeout(std::time::Duration::from_secs(5))
-            .timeout(std::time::Duration::from_secs(6))
-            .build()?;
-        PROBE_CLIENT.get_or_init(|| built).clone()
-    };
+    let client = crate::http::client();
     let parsed = reqwest::Url::parse(url).context("音频链接无效")?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err(crate::provider::QualityUnavailable("音频链接协议无效".into()).into());
@@ -1257,6 +1246,7 @@ pub async fn probe_audio_url(url: &str) -> Result<Option<u64>> {
     let mut response = client
         .get(parsed.clone())
         .header(reqwest::header::RANGE, "bytes=0-15")
+        .timeout(std::time::Duration::from_secs(6))
         .send()
         .await
         .map_err(reqwest::Error::without_url)?;
@@ -1267,6 +1257,7 @@ pub async fn probe_audio_url(url: &str) -> Result<Option<u64>> {
         used_head = true;
         response = client
             .head(parsed)
+            .timeout(std::time::Duration::from_secs(6))
             .send()
             .await
             .map_err(reqwest::Error::without_url)?;

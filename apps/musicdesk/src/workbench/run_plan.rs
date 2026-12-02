@@ -2973,8 +2973,11 @@ pub(super) fn parse_playlist_items(url_or_path: &str, limit: usize) -> Result<Ve
     }
     let mut parsed_url = playlist_url(trimmed)?;
     let platform = playlist_platform(&parsed_url);
+    // Redirects are constrained to the playlist's source platform.
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
+        .pool_idle_timeout(std::time::Duration::from_secs(90))
+        .pool_max_idle_per_host(8)
+        .connect_timeout(std::time::Duration::from_secs(15))
         .user_agent(PLAYLIST_USER_AGENT)
         .redirect(reqwest::redirect::Policy::custom(move |attempt| {
             if attempt.previous().len() >= 8
@@ -2990,6 +2993,7 @@ pub(super) fn parse_playlist_items(url_or_path: &str, limit: usize) -> Result<Ve
         if platform.is_some() && playlist_url_id(&parsed_url).is_none() {
             parsed_url = client
                 .get(parsed_url)
+                .timeout(std::time::Duration::from_secs(15))
                 .send()
                 .await?
                 .error_for_status()?
@@ -3001,6 +3005,7 @@ pub(super) fn parse_playlist_items(url_or_path: &str, limit: usize) -> Result<Ve
             let api = format!("https://music.163.com/api/v6/playlist/detail?id={id}&n={limit}");
             let body: Value = client
                 .get(&api)
+                .timeout(std::time::Duration::from_secs(15))
                 .send()
                 .await?
                 .error_for_status()?
@@ -3059,6 +3064,7 @@ pub(super) fn parse_playlist_items(url_or_path: &str, limit: usize) -> Result<Ve
             let body: Value = client
                 .get(&api)
                 .header("Referer", "https://y.qq.com/")
+                .timeout(std::time::Duration::from_secs(15))
                 .send()
                 .await?
                 .error_for_status()?
@@ -3101,6 +3107,7 @@ pub(super) fn parse_playlist_items(url_or_path: &str, limit: usize) -> Result<Ve
         }
         let text = client
             .get(parsed_url)
+            .timeout(std::time::Duration::from_secs(15))
             .send()
             .await?
             .error_for_status()?
@@ -3833,6 +3840,48 @@ In Too Deep
         assert!(!path.exists());
         assert!(super::load_run_history_at(&path, 10).unwrap().is_empty());
         super::clear_run_history_at(&path).unwrap();
+    }
+
+    #[test]
+    fn load_run_history_reads_canonical_and_legacy_jsonl_and_skips_bad_lines() {
+        let directory = Fixture::create();
+        let path = directory.path("history.jsonl");
+        fs::write(
+            &path,
+            concat!(
+                "{\"timestamp\":10,\"workflow_id\":\"canonical\",\"workflow_name\":\"Canonical\"}\n",
+                "\n",
+                "not-json\n",
+                "{\"at\":20,\"flow_id\":\"legacy\",\"flow_name\":\"Legacy\"}\n"
+            ),
+        )
+        .unwrap();
+        let entries = super::load_run_history_at(&path, 10).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].workflow_id, "legacy");
+        assert_eq!(entries[0].workflow_name, "Legacy");
+        assert_eq!(entries[0].timestamp, 20);
+        assert_eq!(entries[1].workflow_id, "canonical");
+        assert_eq!(entries[1].timestamp, 10);
+    }
+
+    #[test]
+    fn load_run_history_applies_limit_from_newest_to_oldest() {
+        let directory = Fixture::create();
+        let path = directory.path("history.jsonl");
+        fs::write(
+            &path,
+            (1..=4)
+                .map(|timestamp| {
+                    format!("{{\"timestamp\":{timestamp},\"workflow_id\":\"f{timestamp}\"}}\n")
+                })
+                .collect::<String>(),
+        )
+        .unwrap();
+        let entries = super::load_run_history_at(&path, 2).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].timestamp, 4);
+        assert_eq!(entries[1].timestamp, 3);
     }
 
     #[test]
