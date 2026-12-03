@@ -4387,7 +4387,7 @@ dependencies = [
 
 [[package]]
 name = "musicdesk"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "aes 0.8.4",
  "anyhow",
