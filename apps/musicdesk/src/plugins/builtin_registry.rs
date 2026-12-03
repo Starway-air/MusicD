@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 use crate::{domain::Song, settings::AppSettings};
 
 pub const BUILTIN_COUNT: usize = 11;

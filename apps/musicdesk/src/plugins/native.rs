@@ -85,7 +85,7 @@ pub fn detect_transport(path: &Path) -> Result<NativePluginTransport> {
 
 pub fn invoke_dynamic_library(lib_path: &Path, request_json: &str) -> Result<Value> {
     let request = CString::new(request_json).context("插件请求包含 NUL 字节")?;
-    let (library, symbols) = load_library(lib_path)?;
+    let (_library, symbols) = load_library(lib_path)?;
     // SAFETY: The symbol is resolved from the loaded library using the declared C ABI.
     let abi_version = unsafe { (symbols.abi_version)() };
     ensure!(
@@ -220,7 +220,11 @@ pub fn invoke_native(
     let request_json = serde_json::to_string(&request)?;
     match transport {
         NativePluginTransport::DynamicLibrary => {
-            invoke_dynamic_library(artifact_path, &request_json)
+            if matches!(method, "manifest" | "inspect") {
+                inspect_dynamic_library(artifact_path)
+            } else {
+                invoke_dynamic_library(artifact_path, &request_json)
+            }
         }
         NativePluginTransport::StdioExecutable => {
             invoke_stdio_executable(artifact_path, &request_json, DEFAULT_TIMEOUT)

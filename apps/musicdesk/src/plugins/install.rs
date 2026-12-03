@@ -387,6 +387,7 @@ pub(crate) async fn parse(data: Vec<u8>, subscription: Option<String>) -> Result
     }
 }
 
+#[allow(dead_code)]
 pub async fn import_native_plugin(path: PathBuf) -> Result<Plugin> {
     let (canonical_path, transport) = tokio::task::spawn_blocking(move || {
         let canonical_path = std::fs::canonicalize(path)?;

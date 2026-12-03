@@ -290,7 +290,7 @@ struct EndpointResponse {
 }
 
 async fn send_endpoint(
-    spec: &HttpAdapterSpec,
+    _spec: &HttpAdapterSpec,
     endpoint: &HttpEndpointSpec,
     vars: &BTreeMap<String, String>,
     config: &Value,
@@ -506,9 +506,7 @@ fn parse_jsonpath(expression: &str) -> Option<Vec<PathStep>> {
                     steps.push(PathStep::Wildcard);
                     continue;
                 }
-                let Some(&first) = bytes.get(index) else {
-                    return None;
-                };
+                let &first = bytes.get(index)?;
                 if first == b'\'' || first == b'"' {
                     index += 1;
                     let start = index;

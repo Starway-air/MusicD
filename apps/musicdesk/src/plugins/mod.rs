@@ -434,6 +434,7 @@ pub(crate) fn enabled_plugins(capability: &str) -> Vec<Plugin> {
 pub fn catalog() -> Catalog {
     store().lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
+#[allow(dead_code)]
 pub fn builtin_source_summaries() -> Vec<Value> {
     builtin_registry::all()
         .iter()
@@ -902,6 +903,7 @@ pub async fn test_http_adapter(
     http_adapter::test_endpoint(&spec, &capability, &vars, &config).await
 }
 
+#[allow(dead_code)]
 pub fn upsert_http_adapter(spec: http_adapter::HttpAdapterSpec) -> Result<Plugin> {
     http_adapter::validate_spec(&spec)?;
     let capabilities = spec.endpoints.keys().cloned().collect::<Vec<_>>();
