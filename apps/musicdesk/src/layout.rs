@@ -248,6 +248,11 @@ impl Render for MusicDesk {
                 },
             ))
             .on_action(cx.listener(
+                |this, event: &crate::workbench::WorkbenchSetTrigger, _, cx| {
+                    this.workbench_set_trigger(event, cx);
+                },
+            ))
+            .on_action(cx.listener(
                 |this, event: &crate::workbench::WorkbenchToggleFlowInputRequired, _, cx| {
                     this.workbench_toggle_flow_input_required(event.index, cx);
                 },

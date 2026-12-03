@@ -4,14 +4,14 @@ use super::input_defaults::InputEditorScope;
 use super::{
     ActionInput, ActionOutput, CustomAction, FlowViewMode, InputKind, WorkFilePolicy,
     WorkbenchBindEdge, WorkbenchDragPreview, WorkbenchReorderDrag, WorkbenchReorderKind,
-    WorkbenchSetChoice, WorkbenchSetFilePolicy, WorkbenchSetFlowInputKind, Workflow, WorkflowStep,
-    draft, input_kind_label, input_validation, label, resolve_action, revision_label,
-    step_parameter_help, ui, validation_field, workbench_add_action_controls,
-    workflow_action_inputs,
+    WorkbenchSetChoice, WorkbenchSetFilePolicy, WorkbenchSetFlowInputKind, WorkbenchSetTrigger,
+    WorkbenchTriggerAction, Workflow, WorkflowStep, draft, input_kind_label, input_validation,
+    label, resolve_action, revision_label, step_parameter_help, ui, validation_field,
+    workbench_add_action_controls, workflow_action_inputs,
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
-    StyledExt,
+    Selectable, StyledExt,
     input::TextInput,
     popup_menu::PopupMenuExt,
     scroll::{Scrollbar, ScrollbarAxis},
@@ -961,6 +961,84 @@ impl crate::MusicDesk {
                             }),
                     ),
             )
+            .child({
+                let trigger = self.workbench_triggers.get(&flow.id);
+                let trigger_label = trigger
+                    .summary_badge()
+                    .unwrap_or_else(|| "仅手动运行".to_owned());
+                let trigger_flow_id = flow.id.clone();
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(label("自动触发"))
+                    .child(
+                        ui::SelectButton::new("workbench-flow-trigger", trigger_label)
+                            .min_w(px(148.))
+                            .selected(trigger.is_active())
+                            .popup_menu(move |menu, _, _| {
+                                menu.menu_with_check(
+                                    "监视目录新增音频自动运行",
+                                    trigger.on_folder_change,
+                                    Box::new(WorkbenchSetTrigger {
+                                        flow_id: trigger_flow_id.clone(),
+                                        action: WorkbenchTriggerAction::ToggleFolderWatch,
+                                    }),
+                                )
+                                .separator()
+                                .menu_with_check(
+                                    "关闭定时调度",
+                                    !trigger.schedule_enabled,
+                                    Box::new(WorkbenchSetTrigger {
+                                        flow_id: trigger_flow_id.clone(),
+                                        action: WorkbenchTriggerAction::ScheduleOff,
+                                    }),
+                                )
+                                .menu_with_check(
+                                    "每 15 分钟自动运行",
+                                    trigger.schedule_enabled
+                                        && trigger.schedule_daily_time.is_none()
+                                        && trigger.schedule_interval_minutes == 15,
+                                    Box::new(WorkbenchSetTrigger {
+                                        flow_id: trigger_flow_id.clone(),
+                                        action: WorkbenchTriggerAction::ScheduleInterval(15),
+                                    }),
+                                )
+                                .menu_with_check(
+                                    "每 1 小时自动运行",
+                                    trigger.schedule_enabled
+                                        && trigger.schedule_daily_time.is_none()
+                                        && trigger.schedule_interval_minutes == 60,
+                                    Box::new(WorkbenchSetTrigger {
+                                        flow_id: trigger_flow_id.clone(),
+                                        action: WorkbenchTriggerAction::ScheduleInterval(60),
+                                    }),
+                                )
+                                .menu_with_check(
+                                    "每 6 小时自动运行",
+                                    trigger.schedule_enabled
+                                        && trigger.schedule_daily_time.is_none()
+                                        && trigger.schedule_interval_minutes == 360,
+                                    Box::new(WorkbenchSetTrigger {
+                                        flow_id: trigger_flow_id.clone(),
+                                        action: WorkbenchTriggerAction::ScheduleInterval(360),
+                                    }),
+                                )
+                                .menu_with_check(
+                                    "每天 03:00 自动运行",
+                                    trigger.schedule_enabled
+                                        && trigger.schedule_daily_time.as_deref() == Some("03:00"),
+                                    Box::new(WorkbenchSetTrigger {
+                                        flow_id: trigger_flow_id.clone(),
+                                        action: WorkbenchTriggerAction::ScheduleDaily(
+                                            "03:00".into(),
+                                        ),
+                                    }),
+                                )
+                            }),
+                    )
+            })
             .child(
                 div()
                     .flex_none()

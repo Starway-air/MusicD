@@ -8,7 +8,9 @@ mod file_list;
 pub(crate) mod flow_editor;
 pub(crate) mod home;
 pub(crate) mod input_defaults;
+mod os_sandbox;
 mod storage;
+pub(crate) mod triggers;
 use crate::{theme_color, ui, workspace::label};
 use anyhow::{Context as AnyhowContext, Result, bail};
 use gpui::{prelude::*, *};
@@ -359,6 +361,21 @@ pub(crate) struct WorkbenchSetFlowInputKind {
 pub(crate) struct WorkbenchSetFilePolicy {
     pub flow_id: String,
     pub policy: WorkFilePolicy,
+}
+
+#[derive(Clone, PartialEq, Eq, serde::Deserialize)]
+pub(crate) enum WorkbenchTriggerAction {
+    ToggleFolderWatch,
+    ScheduleOff,
+    ScheduleInterval(u32),
+    ScheduleDaily(String),
+}
+
+#[derive(Clone, PartialEq, serde::Deserialize, Action)]
+#[action(no_json)]
+pub(crate) struct WorkbenchSetTrigger {
+    pub flow_id: String,
+    pub action: WorkbenchTriggerAction,
 }
 
 #[derive(Clone, PartialEq, serde::Deserialize, Action)]
@@ -7809,36 +7826,18 @@ fn run_action_worker_inner(
 ) -> Result<ActionWorkerResponse> {
     use std::{
         io::{Read, Write},
-        process::{Command, Stdio},
         thread,
         time::{Duration, Instant},
     };
+    let sandbox_spec =
+        os_sandbox::SandboxSpec::from_policy(request.syntax_only, request.dry_run, &request.policy);
     let request_bytes = serde_json::to_vec(&request)?;
     if request_bytes.len() > max_input_mib * 1024 * 1024 {
         bail!("{label}的输入超过 {max_input_mib} MiB");
     }
-    let mut command = Command::new(std::env::current_exe()?);
-    command
-        .arg("--musicdesk-workbench-action-host")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
-    }
-    struct WorkerChildGuard(Option<std::process::Child>);
-    impl Drop for WorkerChildGuard {
-        fn drop(&mut self) {
-            if let Some(mut c) = self.0.take() {
-                let _ = c.kill();
-                let _ = c.wait();
-            }
-        }
-    }
-    let mut guard = WorkerChildGuard(Some(command.spawn()?));
-    let child = guard.0.as_mut().context("动作 worker 未启动")?;
+    let exe = std::env::current_exe()?;
+    let mut guard = os_sandbox::spawn_action_worker(&exe, &sandbox_spec)?;
+    let child = guard.child.as_mut().context("动作 worker 未启动")?;
     let stdout = child.stdout.take().context("动作 worker stdout 不可用")?;
     let mut stdin = child.stdin.take().context("动作 worker stdin 不可用")?;
     let deadline = Instant::now() + Duration::from_secs(timeout_seconds);
@@ -7850,7 +7849,7 @@ fn run_action_worker_inner(
     let writer = thread::spawn(move || stdin.write_all(&request_bytes));
     let status = loop {
         if let Some(status) = child.try_wait()? {
-            guard.0 = None;
+            guard.child = None;
             break status;
         }
         let cancelled = progress.is_some_and(run_plan::RunProgress::is_cancelled);

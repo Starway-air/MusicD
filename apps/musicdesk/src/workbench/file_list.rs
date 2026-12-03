@@ -105,6 +105,11 @@ impl crate::MusicDesk {
             .map(|(key, title, group_count, offset_y)| {
                 let collapsed = self.workbench_collapsed_groups.contains(&key);
                 let toggle_key = key.clone();
+                let monitor_target = state
+                    .folders
+                    .iter()
+                    .find(|folder| folder.path.to_string_lossy() == key)
+                    .map(|folder| (folder.path.clone(), folder.monitor));
                 div()
                     .id("workbench-sticky-group")
                     .children(ui::layout_probe("workbench-sticky-group"))
@@ -133,10 +138,33 @@ impl crate::MusicDesk {
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
+                            .truncate()
                             .text_size(px(12.))
                             .font_weight(FontWeight::MEDIUM)
                             .child(title),
                     )
+                    .when_some(monitor_target, |d, (folder_path, monitoring)| {
+                        d.child(
+                            ui::icon_button_active(
+                                "workbench-sticky-monitor-toggle",
+                                "eye",
+                                if monitoring {
+                                    "正在监视此目录（点击关闭）"
+                                } else {
+                                    "开启目录监视（新增音频自动入列并触发）"
+                                },
+                                monitoring,
+                            )
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.workbench_toggle_folder_monitor(&folder_path, cx);
+                                },
+                            )),
+                        )
+                    })
                     .child(label(format!("{} 项", group_count)))
                     .cursor_pointer()
                     .on_mouse_down(
@@ -159,6 +187,12 @@ impl crate::MusicDesk {
                         WorkbenchDisplayRow::Group(key, title, group_count) => {
                             let key = key.clone();
                             let collapsed = this.workbench_collapsed_groups.contains(&key);
+                            let monitor_target = this
+                                .workbench_state
+                                .folders
+                                .iter()
+                                .find(|folder| folder.path.to_string_lossy() == key)
+                                .map(|folder| (folder.path.clone(), folder.monitor));
                             div()
                                 .id(("workbench-group", index))
                                 .children(ui::layout_probe("workbench-folder-row"))
@@ -183,10 +217,38 @@ impl crate::MusicDesk {
                                 .child(
                                     div()
                                         .flex_1()
+                                        .min_w_0()
+                                        .truncate()
                                         .text_size(px(12.))
                                         .font_weight(FontWeight::MEDIUM)
                                         .child(title.clone()),
                                 )
+                                .when_some(monitor_target, |d, (folder_path, monitoring)| {
+                                    d.child(
+                                        ui::icon_button_active(
+                                            ("workbench-group-monitor", index),
+                                            "eye",
+                                            if monitoring {
+                                                "正在监视此目录（点击关闭）"
+                                            } else {
+                                                "开启目录监视（新增音频自动入列并触发）"
+                                            },
+                                            monitoring,
+                                        )
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation()
+                                        })
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.workbench_toggle_folder_monitor(
+                                                    &folder_path,
+                                                    cx,
+                                                );
+                                            }),
+                                        ),
+                                    )
+                                })
                                 .child(label(format!("{} 项", group_count)))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if !this.workbench_collapsed_groups.remove(&key) {

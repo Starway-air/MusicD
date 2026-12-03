@@ -223,6 +223,7 @@ struct MusicDesk {
     library_view_generation: u64,
     library_view_signature: Option<library_workspace::LibraryViewSignature>,
     workbench_state: workbench::WorkbenchState,
+    workbench_triggers: workbench::triggers::TriggerStore,
     workbench_draft: Option<workbench::draft::DraftSession>,
     workbench_page: workbench::home::WorkbenchPage,
     workbench_chat_open: bool,
@@ -3050,6 +3051,7 @@ fn main() {
                             library_view_generation: 0,
                             library_view_signature: None,
                             workbench_state: workbench::load_state(),
+                            workbench_triggers: workbench::triggers::TriggerStore::load(),
                             workbench_draft: None,
                             workbench_page: Default::default(),
                             workbench_chat_open: false,
@@ -3549,6 +3551,7 @@ fn main() {
                     view.update(cx, |this, cx| {
                         this.refresh_audio_output_devices(cx);
                         this.start_library_watch(cx);
+                        this.start_workbench_automation(cx);
                         this.start_update_scheduler(cx);
                         this.start_package_sync_scheduler(cx);
                     });

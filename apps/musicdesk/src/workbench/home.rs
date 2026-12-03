@@ -361,6 +361,10 @@ impl crate::MusicDesk {
                 if !flow.runtime_inputs.is_empty() {
                     summary.push_str(" · 运行时填写");
                 }
+                if let Some(badge) = self.workbench_triggers.get(&flow.id).summary_badge() {
+                    summary.push_str(" · ");
+                    summary.push_str(&badge);
+                }
                 if blocked {
                     summary.push_str(" · 待配置");
                 }
