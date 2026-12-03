@@ -1872,7 +1872,15 @@ impl MusicDesk {
                 )
             }
             UpdateState::Ready { info, .. } => (
-                format!("v{} 已就绪，点击重启完成更新", info.version),
+                match info.kind {
+                    crate::update::ReleaseKind::WindowsInstallerExe => {
+                        format!("v{} 安装程序已就绪，点击重启完成升级", info.version)
+                    }
+                    crate::update::ReleaseKind::WindowsPortableExe
+                    | crate::update::ReleaseKind::MacosAppZip => {
+                        format!("v{} 已就绪，点击重启完成更新", info.version)
+                    }
+                },
                 ui::primary_button("update-install-btn", "refresh-cw", "重启并更新")
                     .on_click(cx.listener(|this, _, _, cx| this.install_app_update(cx)))
                     .into_any_element(),
@@ -1892,7 +1900,7 @@ impl MusicDesk {
                     .into_any_element(),
             ),
             UpdateState::Unsupported => (
-                "当前平台暂不支持应用内自动替换，请前往 GitHub Releases 下载更新".into(),
+                "当前平台暂不支持应用内自动更新，请前往 GitHub Releases 下载更新".into(),
                 ui::icon_button(
                     "update-open-releases",
                     "download",

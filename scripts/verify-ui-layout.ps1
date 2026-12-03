@@ -104,6 +104,28 @@ try {
                         $tails=@($bounds.PSObject.Properties | Where-Object {$_.Name -like 'action-picker-tail-*'} | ForEach-Object {$_.Value})
                         if($tails.Count -ne $cards.Count -or @($tails | Where-Object {[math]::Abs(($_.x+$_.width)-($edge-15)) -gt 1 -or [math]::Abs($_.width-112) -gt 1}).Count){throw 'Action picker insert and status column is not aligned'}
                     }
+                    if($pageName -eq 'package-bulk-export'){
+                        $summary=$bounds.'bulk-export-summary'
+                        if($null -eq $summary -or $summary.height -lt 24 -or $summary.height -gt 40){throw "Bulk export summary bar height invalid: $(ConvertTo-Json $summary -Compress)"}
+                        $groupHeaders=@($bounds.PSObject.Properties | Where-Object {$_.Name -like 'bulk-export-group-header-*'} | Sort-Object { [int]($_.Name -replace '^bulk-export-group-header-','') })
+                        if($groupHeaders.Count -lt 2){throw "Expected at least 2 bulk export groups ($($groupHeaders.Count) measured)"}
+                        $prevBottom=$summary.y+$summary.height
+                        foreach($entry in $groupHeaders){
+                            $idx=$entry.Name -replace '^bulk-export-group-header-',''
+                            $gh=$entry.Value
+                            $gt=$bounds."bulk-export-group-title-$idx"
+                            $gtog=$bounds."bulk-export-group-toggle-$idx"
+                            $gcard=$bounds."bulk-export-group-card-$idx"
+                            if($null -eq $gt -or $null -eq $gtog -or $null -eq $gcard){throw "Missing bulk export group probes for group $idx"}
+                            if($gt.width -lt 120 -or $gt.height -lt 14 -or $gt.height -gt 24){throw "Bulk export group title $idx wrapped or crushed: $(ConvertTo-Json $gt -Compress)"}
+                            if($gh.height -lt 24 -or $gh.height -gt 40){throw "Bulk export group header $idx height invalid: $(ConvertTo-Json $gh -Compress)"}
+                            if(($gt.x+$gt.width) -gt ($gtog.x+1)){throw "Bulk export group title $idx overlaps toggle"}
+                            if($gt.y -lt ($gh.y-1) -or ($gt.y+$gt.height) -gt ($gh.y+$gh.height+1)){throw "Bulk export group title $idx overflows header row"}
+                            if(($gh.y+$gh.height) -gt ($gcard.y+1)){throw "Bulk export group header $idx overlaps its card"}
+                            if($gh.y -lt ($prevBottom-1)){throw "Bulk export group header $idx overlaps previous section (header.y=$($gh.y), prevBottom=$prevBottom)"}
+                            $prevBottom=$gcard.y+$gcard.height
+                        }
+                    }
                 }
             }
             if($pageName -eq 'package-header-collapsed'){

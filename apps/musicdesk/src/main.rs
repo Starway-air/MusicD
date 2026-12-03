@@ -2578,6 +2578,7 @@ impl MusicDesk {
                 | update::UpdateState::Downloading { .. }
                 | update::UpdateState::Ready { .. }
                 | update::UpdateState::Installing(_)
+                | update::UpdateState::Unsupported
         ) {
             return;
         }
@@ -2742,7 +2743,7 @@ impl MusicDesk {
         for item in &self.downloads {
             item.cancel.store(true, Ordering::Relaxed);
         }
-        match update::launch_self_replace(&path) {
+        match update::launch_install(&path, info.kind) {
             Ok(()) => {
                 self.update_state = update::UpdateState::Installing(info);
                 #[cfg(target_os = "windows")]

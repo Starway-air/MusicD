@@ -2038,10 +2038,15 @@ pub fn group(title: Option<&'static str>, rows: Vec<AnyElement>) -> Div {
         .gap(px(8.))
         .children(title.map(|title| {
             div()
+                .w_full()
+                .min_w_0()
                 .px(px(4.))
                 .text_size(px(13.))
+                .line_height(px(18.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(tokens::text_secondary())
+                .whitespace_nowrap()
+                .truncate()
                 .child(title)
         }))
         .child(

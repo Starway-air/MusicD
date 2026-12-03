@@ -371,6 +371,7 @@ impl MusicDesk {
                 div()
                     .w_full()
                     .min_w_0()
+                    .flex_none()
                     .flex()
                     .flex_col()
                     .gap_1()
@@ -392,6 +393,7 @@ impl MusicDesk {
                 div()
                     .w_full()
                     .min_w_0()
+                    .flex_none()
                     .text_color(ui::tokens::danger())
                     .text_size(px(12.))
                     .child(error.clone()),
@@ -414,21 +416,31 @@ impl MusicDesk {
         } else {
             body = body.child(
                 div()
+                    .relative()
                     .w_full()
+                    .min_w_0()
+                    .flex_none()
                     .px(px(4.))
                     .flex()
-                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap(px(8.))
+                    .children(ui::layout_probe("bulk-export-summary"))
                     .child(
                         div()
+                            .flex_1()
+                            .flex_basis(px(0.))
+                            .min_w_0()
                             .text_size(px(12.))
+                            .line_height(px(18.))
                             .text_color(ui::tokens::text_secondary())
+                            .whitespace_nowrap()
+                            .truncate()
                             .child(format!("可备份资产 · 已选 {selected} / {available} 项")),
                     )
                     .child(
                         div()
+                            .flex_none()
                             .flex()
                             .items_center()
                             .gap(px(6.))
@@ -537,6 +549,7 @@ impl MusicDesk {
                             .child(
                                 div()
                                     .flex_1()
+                                    .flex_basis(px(0.))
                                     .min_w_0()
                                     .flex()
                                     .flex_col()
@@ -548,6 +561,7 @@ impl MusicDesk {
                                             .line_height(px(18.))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(ui::tokens::text())
+                                            .whitespace_nowrap()
                                             .truncate()
                                             .child(item.name.clone()),
                                     )
@@ -557,6 +571,7 @@ impl MusicDesk {
                                             .text_size(px(11.5))
                                             .line_height(px(16.))
                                             .text_color(ui::tokens::text_secondary())
+                                            .whitespace_nowrap()
                                             .truncate()
                                             .child(item.summary.clone()),
                                     ),
@@ -564,49 +579,93 @@ impl MusicDesk {
                             .into_any_element()
                     })
                     .collect();
-                body = body.child(
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.))
-                        .child(
-                            div()
-                                .w_full()
-                                .px(px(4.))
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(8.))
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .text_size(px(12.5))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(ui::tokens::text_secondary())
-                                        .child(format!("{} · {marked}/{count}", group.label())),
-                                )
-                                .child(
-                                    ui::check_toggle(
-                                        ("bulk-export-group", group_index),
-                                        "全选本组",
-                                        marked == count,
-                                    )
+                body =
+                    body.child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .flex_none()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .relative()
+                                    .w_full()
+                                    .min_w_0()
                                     .flex_none()
-                                    .when(!busy, |button| {
-                                        button.on_click(cx.listener(move |this, _, _, cx| {
-                                            this.set_export_selection(
-                                                Some(group),
-                                                marked < count,
-                                                cx,
-                                            )
-                                        }))
-                                    }),
-                                ),
-                        )
-                        .child(ui::group(None, rows)),
-                );
+                                    .px(px(4.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(8.))
+                                    .children(ui::layout_probe(format!(
+                                        "bulk-export-group-header-{group_index}"
+                                    )))
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .flex_1()
+                                            .flex_basis(px(0.))
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .children(ui::layout_probe(format!(
+                                                "bulk-export-group-title-{group_index}"
+                                            )))
+                                            .child(
+                                                div()
+                                                    .w_full()
+                                                    .text_size(px(12.5))
+                                                    .line_height(px(18.))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(ui::tokens::text_secondary())
+                                                    .whitespace_nowrap()
+                                                    .truncate()
+                                                    .child(format!(
+                                                        "{} · {marked}/{count}",
+                                                        group.label()
+                                                    )),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .flex_none()
+                                            .children(ui::layout_probe(format!(
+                                                "bulk-export-group-toggle-{group_index}"
+                                            )))
+                                            .child(
+                                                ui::check_toggle(
+                                                    ("bulk-export-group", group_index),
+                                                    "全选本组",
+                                                    marked == count,
+                                                )
+                                                .when(!busy, |button| {
+                                                    button.on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            this.set_export_selection(
+                                                                Some(group),
+                                                                marked < count,
+                                                                cx,
+                                                            )
+                                                        },
+                                                    ))
+                                                }),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .relative()
+                                    .w_full()
+                                    .min_w_0()
+                                    .flex_none()
+                                    .children(ui::layout_probe(format!(
+                                        "bulk-export-group-card-{group_index}"
+                                    )))
+                                    .child(ui::group(None, rows)),
+                            ),
+                    );
             }
         }
         let can_export = selected > 0 && !busy;

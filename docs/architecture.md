@@ -11,7 +11,7 @@ MusicD 是 Rust 2024 单一 Cargo workspace，应用位于 `apps/musicdesk`，�
 | UI 与任务 | GPUI 页面和共享组件；Tokio 负责异步任务，文件扫描、标签处理和媒体解码放入 blocking worker。 |
 | 音频下载 | Reqwest 流式/分段多连接下载（支持 1–16 自定义连接、2 MB 阈值、ETag 可选与自动回退）及 `data:audio/*`（上限 192 MiB）协议落盘、共享队列、命名模板与目录归档、进度、取消、重试与并发限制。 |
 | 音频试听 | `audition.rs` 在独立 `musicdesk-audio` 线程按 `AppSettings::audio_output_device`（默认或指定输出设备）串行开关 `lyrics::Playback` 与鼓点校准采样流。本地曲库和歌词工作台共用同一音频流，在线试听使用自动回收的临时缓存。 |
-| 软件更新 | `update.rs` 参考 `quiet.md` 实现自动/手动检查 GitHub Releases / `update-windows-x64.json` 清单、SHA-256 校验下载与 Windows 便携 EXE 安全替换重启。 |
+| 软件更新 | `update.rs` 参考 `quiet.md` 实现自动/手动检查 GitHub Releases 与平台清单（`update-windows-x64.json` / `update-macos-{arm64,x86_64}.json`）、SHA-256 校验下载，支持 Windows 便携 EXE 自替换、Windows 安装版静默升级重启，以及 macOS `.app` 原子替换重启。 |
 | 标签 | Lofty 读写常见音频格式；匹配与手动编辑共用字段映射和覆盖规则。 |
 | 歌词 | Rust 来源路由和格式解析；支持逐字/逐行、翻译/音译、内嵌或 sidecar 保存及打轴播放。 |
 | 来源插件 | QuickJS 在独立应用 worker 中兼容 LX（含 `pdone/lx-music-source` 社区音源）、Lyrico 与 Folium 2 音源类 ZIP；Folium 当前映射 `search@1`、`songs@1`、`playback.audio@1`、`lyrics@1`，不加载普通 Folium UI 模组；软件不内置任何音乐搜索源（原 ChKSz 已转为独立外部插件 `plugins/chksz-music-source.js`）。 |

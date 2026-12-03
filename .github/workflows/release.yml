@@ -245,6 +245,10 @@ jobs:
           $winExeSha = (Get-FileHash -LiteralPath $winExe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
           "$winExeSha  musicdesk.exe`n" | Set-Content -Encoding utf8NoBOM -NoNewline 'release-assets/musicdesk.exe.sha256'
 
+          $winSetupName = "MusicDesk-$version-windows-x64-setup.exe"
+          $winSetup = Get-Item -LiteralPath "release-assets/$winSetupName"
+          $winSetupSha = (Get-FileHash -LiteralPath $winSetup.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+
           $checksumLines = Get-ChildItem -LiteralPath 'release-assets' -File |
             Where-Object { $_.Name -notin @('musicdesk.exe.sha256', 'SHA256SUMS.txt', 'update-windows-x64.json', 'update-macos-arm64.json', 'update-macos-x86_64.json') } |
             Sort-Object Name |
@@ -272,10 +276,15 @@ jobs:
             url          = "$baseUrl/musicdesk.exe"
             size         = $winExe.Length
             sha256       = $winExeSha
+            installer    = [ordered]@{
+              url    = "$baseUrl/$winSetupName"
+              size   = $winSetup.Length
+              sha256 = $winSetupSha
+            }
             notes        = $rawNotes
             html_url     = $release.url
             published_at = $publishedAt
-          } | ConvertTo-Json | Set-Content -Encoding utf8NoBOM 'release-assets/update-windows-x64.json'
+          } | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8NoBOM 'release-assets/update-windows-x64.json'
 
           foreach ($arch in @('arm64', 'x86_64')) {
             $zipName = "MusicDesk-$version-macos-$arch.zip"
@@ -297,13 +306,13 @@ jobs:
             "",
             "| 平台 | 类型 | 文件名 | 说明 |",
             "| --- | --- | --- | --- |",
-            "| Windows x64 | 安装版 | ``MusicDesk-$version-windows-x64-setup.exe`` | Inno Setup 安装向导（支持当前用户安装、快捷方式与卸载） |",
+            "| Windows x64 | 安装版 | ``MusicDesk-$version-windows-x64-setup.exe`` | Inno Setup 安装向导（支持当前用户安装、快捷方式、卸载与安装版应用内静默升级） |",
             "| Windows x64 | 便携包 | ``MusicDesk-$version-windows-x64-portable.zip`` | 解压即用（含许可声明） |",
-            "| Windows x64 | 便携单文件 | ``musicdesk.exe`` | 独立单文件，也是应用内自动更新下载目标 |",
-            "| macOS Apple Silicon | DMG 安装包 | ``MusicDesk-$version-macos-arm64.dmg`` | M 系列芯片推荐 |",
-            "| macOS Apple Silicon | 便携压缩包 | ``MusicDesk-$version-macos-arm64.zip`` | 解压后直接运行 ``MusicDesk.app`` |",
-            "| macOS Intel | DMG 安装包 | ``MusicDesk-$version-macos-x86_64.dmg`` | Intel 芯片 Mac 适用 |",
-            "| macOS Intel | 便携压缩包 | ``MusicDesk-$version-macos-x86_64.zip`` | 解压后直接运行 ``MusicDesk.app`` |",
+            "| Windows x64 | 便携单文件 | ``musicdesk.exe`` | 独立单文件，便携版应用内自动更新目标 |",
+            "| macOS Apple Silicon | DMG 安装包 | ``MusicDesk-$version-macos-arm64.dmg`` | M 系列芯片推荐（安装为 ``MusicDesk.app`` 后支持应用内自动更新） |",
+            "| macOS Apple Silicon | 便携压缩包 | ``MusicDesk-$version-macos-arm64.zip`` | 解压后直接运行 ``MusicDesk.app``，也是 macOS 应用内更新目标 |",
+            "| macOS Intel | DMG 安装包 | ``MusicDesk-$version-macos-x86_64.dmg`` | Intel 芯片 Mac 适用（安装为 ``MusicDesk.app`` 后支持应用内自动更新） |",
+            "| macOS Intel | 便携压缩包 | ``MusicDesk-$version-macos-x86_64.zip`` | 解压后直接运行 ``MusicDesk.app``，也是 macOS 应用内更新目标 |",
             "| 全部平台 | 校验清单 | ``SHA256SUMS.txt`` | 所有发行包 SHA-256 校验值 |",
             "",
             "> [!NOTE]",

@@ -1367,7 +1367,23 @@ impl MusicDesk {
             "package-bulk-export" | "package-bulk-export-empty" => {
                 self.workbench_state = workbench::WorkbenchState::default();
                 if page == "package-bulk-export" {
-                    self.workbench_state.workflows = (0..count)
+                    let action_count = 16usize.min(count);
+                    let flow_count = count.saturating_sub(action_count);
+                    let actions = (0..action_count).map(|index| {
+                        let mut action = workbench::action_source::parse_action_source(
+                            &format!("/**\n * @musicdesk-action\n * @id user.layout-export-{index:02}\n * @name 导出夹具\n * @version 1.0.0\n */\nfunction run() {{ return true; }}"),
+                            None,
+                        )
+                        .unwrap();
+                        action.name = if index % 2 == 0 {
+                            "短".into()
+                        } else {
+                            "很长的动作名称用于测试文本溢出".repeat(12)
+                        };
+                        action
+                    });
+                    self.workbench_state.custom_actions.extend(actions);
+                    self.workbench_state.workflows = (0..flow_count)
                         .map(|index| workbench::Workflow {
                             id: format!("fixture-{index}"),
                             name: if index % 2 == 0 {

@@ -1,4 +1,4 @@
-# MusicD（MusicDesk v1.0.1）
+# MusicD（MusicDesk v1.0.2）
 
 MusicDesk 是面向 Windows 的跨来源音乐管理、标签整理、歌词打轴与自动化工作台桌面应用，使用 Rust 和 GPUI 构建。软件默认**不内置任何第三方音乐搜索源**，开箱即可管理本地曲库、编辑标签与歌词；导入兼容插件后自动解锁音乐搜索、试听与多线程分段下载。
 
@@ -16,7 +16,7 @@ MusicDesk 是面向 Windows 的跨来源音乐管理、标签整理、歌词打�
 - **自动化工作台与 AI 智能体**：
   - 支持流程图与列表双视图、内置流程模板、**自定义全局/单步并行线程数（1–64）**、动作库多选批量右键菜单与完整宿主 API（v3）。
   - 内置 OpenAI 兼容智能体助手（支持最高 120 轮工具调用），配备**真实隔离临时沙箱验证环境**（`verify_action_sandbox` / `verify_workflow_sandbox`），写完动作与流程自动编译试跑并通过校验。
-- **应用内更新**：参考 `quiet.md` 实现自动/手动检查 GitHub Releases 更新、SHA-256 校验下载与一键重启替换。
+- **应用内更新**：参考 `quiet.md` 实现自动/手动检查 GitHub Releases 更新与 SHA-256 校验下载；同时适配 Windows 便携单文件安全自替换、Windows Inno Setup 安装版静默升级重启，以及 macOS `.app` 应用包解压原子替换重启。
 
 详细边界见[架构说明](docs/architecture.md)、[UI 工作流](docs/ui-workflows.md)、[标签与来源说明](docs/lyrics-and-sources.md)和[工作台动作说明](docs/workbench-scripts.md)。项目规则与交接要求见 [AGENTS.md](AGENTS.md)，当前验证状态见[交接记录](docs/handoff.md)。
 
@@ -52,7 +52,7 @@ CI 在 push 与 pull request 时运行 Windows 格式检查、严格 Clippy（`-
 - 可执行动作包括目录快照、改名、移动、复制、歌单下载、标签匹配和受限 QuickJS 脚本。参数可配置自定义验证规则，运行历史可查看执行日志与错误。Windows 外部程序和电源动作须在预检后明确授权。
 - 工作台目录导入是文件快照，目前没有目录变更监听与后台触发。
 - Windows 是当前主要开发与界面验收平台；macOS 已接入 CI 构建与 DMG/ZIP 打包流水线，桌面端实机界面验收尚待在 macOS 环境确认。
-- 应用内自动替换更新目前在 Windows 便携 EXE 上可用；尚未引入 Windows/Apple 商业代码签名与公证证书（若未配置 Apple 证书 Secrets，macOS Release 包使用 ad-hoc 签名）。
+- 应用内自动更新已适配 Windows（便携单文件与 Inno Setup 安装版）和 macOS（`MusicDesk.app` 应用包）；尚未引入 Windows/Apple 商业代码签名与公证证书（若未配置 Apple 证书 Secrets，macOS Release 包使用 ad-hoc 签名）。
 
 ## 许可
 

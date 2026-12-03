@@ -1,6 +1,17 @@
 # 当前交接状态
 
-最后核对日期为 2026-12-02。项目规则见 [AGENTS.md](../AGENTS.md) 与 [release-semver.md](../.agents/rules/release-semver.md)，工作台定义和宿主 API 文档见 [workbench-scripts.md](workbench-scripts.md)，界面约定见 [ui-workflows.md](ui-workflows.md)。
+最后核对日期为 2026-12-03。项目规则见 [AGENTS.md](../AGENTS.md) 与 [release-semver.md](../.agents/rules/release-semver.md)，工作台定义和宿主 API 文档见 [workbench-scripts.md](workbench-scripts.md)，界面约定见 [ui-workflows.md](ui-workflows.md)。
+
+## `v1.0.2`：批量导出弹窗布局修复与安装版应用内自动更新 · 2026-12-03
+
+- **批量导出为 ZIP 弹窗布局修复**：
+  - [packages/ui.rs](../apps/musicdesk/src/packages/ui.rs) 修复 `render_bulk_export_dialog` 分组标题与汇总栏排版：为外层分组块、汇总栏、分组标题行、按钮区及提示块补全 `.flex_none()`，将左侧分组标题设为 `.flex_1().flex_basis(px(0.)).min_w_0().overflow_hidden()` 包裹单行 `.w_full().line_height(px(18.)).whitespace_nowrap().truncate()` 文本，消除窄竖排折行与跨组/跨行遮挡；同步为条目标题与摘要补全 `.flex_basis(px(0.)).whitespace_nowrap()`。
+  - [ui.rs](../apps/musicdesk/src/ui.rs) 为 `ui::group` 可选标题补充 `.w_full().min_w_0().line_height(px(18.)).whitespace_nowrap().truncate()`。
+  - [smoke.rs](../apps/musicdesk/src/smoke.rs) 与 [verify-ui-layout.ps1](../scripts/verify-ui-layout.ps1) 将 `package-bulk-export` 夹具升级为多分组（16 个动作 + 32 个流程），新增标题尺寸与防重叠断言，实测通过 `820x560`（侧栏 `320`）与 `1280x800`（侧栏 `240`）布局验收（`bulk-export-group-title-*` 为 `472 × 18` 单行）。
+- **安装版应用内自动更新（Windows 安装版 / 便携版 + macOS `.app`）**：
+  - [update.rs](../apps/musicdesk/src/update.rs) 新增 `ReleaseKind`（`WindowsPortableExe` / `WindowsInstallerExe` / `MacosAppZip`）：通过 Inno Setup `unins*.exe/.dat` 区分 Windows 安装目录与便携版，通过 `.app/Contents/MacOS/<bin>` 与写权限预检适配 macOS `.app` 原位替换；扩展 `Manifest`（可选 `installer` 字段向下兼容旧清单）与 GitHub Releases API / `SHA256SUMS.txt` 回退；`download_to` 按平台分别校验 `MZ` / `PK\x03\x04` 文件头与 SHA-256；`launch_install` 分别执行 Windows 便携自替换、Inno Setup `/SILENT` 静默升级重启及 macOS `ditto` 解压原子替换重启，并补齐 4 项单测。
+  - [main.rs](../apps/musicdesk/src/main.rs)、[preferences.rs](../apps/musicdesk/src/preferences.rs)、[.github/workflows/release.yml](../.github/workflows/release.yml)、[README.md](../README.md) 与 [architecture.md](architecture.md) 同步接入安装版更新提示、`update-windows-x64.json` 的 `installer` 字段及文档说明。
+- **版本递增与验证**：遵循 SemVer 2.0.0 将 `Cargo.toml`、`Cargo.lock`（仅 `musicdesk` 包）与 `README.md` 递增为 `1.0.2`，运行 `cargo fmt --all -- --check`、`cargo clippy -p musicdesk --all-targets --locked --offline -j 2 -- -D warnings`（零告警）与 `cargo test -p musicdesk --locked --offline -j 2`（407 通过、0 失败、5 忽略）。
 
 ## `v1.0.1`：macOS 标题栏避让、退出生命周期、原生字体与界面打磨 · 2026-12-02
 
