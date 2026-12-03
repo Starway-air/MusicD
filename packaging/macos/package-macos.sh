@@ -100,63 +100,14 @@ if [[ -d "$REPO_ROOT/licenses" ]]; then
   cp -R "$REPO_ROOT/licenses" "$RESOURCES_DIR/licenses"
 fi
 
-# Generate a clean rounded-blue musical-note AppIcon.icns using native macOS tools.
+# Build AppIcon.icns from the repository's master 1024x1024 app icon using native macOS tools.
 ICONSET_DIR="$WORK_DIR/AppIcon.iconset"
 mkdir -p "$ICONSET_DIR"
-BASE_PNG="$WORK_DIR/icon-1024.png"
-python3 - "$BASE_PNG" <<'PY'
-import math, struct, sys, zlib
-
-size = 1024
-margin = 88.0
-radius = 200.0
-inner = size - margin * 2.0
-half = size / 2.0
-
-def inside_rounded_rect(x: float, y: float) -> bool:
-    dx = abs(x - half) - (inner / 2.0 - radius)
-    dy = abs(y - half) - (inner / 2.0 - radius)
-    if dx <= 0.0 or dy <= 0.0:
-        return abs(x - half) <= inner / 2.0 and abs(y - half) <= inner / 2.0
-    return dx * dx + dy * dy <= radius * radius
-
-def inside_note(x: float, y: float) -> bool:
-    # Stem, flag/beam, and tilted note head aligned to tray.rs icon glyph.
-    in_stem = 560.0 <= x <= 648.0 and 250.0 <= y <= 730.0
-    in_beam = 560.0 <= x <= 790.0 and 245.0 <= y <= 370.0 and (y - 245.0) <= 105.0 + 0.12 * (x - 560.0)
-    cx, cy = 472.0, 725.0
-    dx = (x - cx) * math.cos(-0.28) - (y - cy) * math.sin(-0.28)
-    dy = (x - cx) * math.sin(-0.28) + (y - cy) * math.cos(-0.28)
-    in_head = (dx / 150.0) ** 2 + (dy / 108.0) ** 2 <= 1.0
-    return in_stem or in_beam or in_head
-
-rows = bytearray()
-for y in range(size):
-    rows.append(0)
-    t = y / (size - 1)
-    bg_r = int(52 + (36 - 52) * t)
-    bg_g = int(140 + (108 - 140) * t)
-    bg_b = int(248 + (235 - 248) * t)
-    for x in range(size):
-        if inside_rounded_rect(x + 0.5, y + 0.5):
-            if inside_note(x + 0.5, y + 0.5):
-                rows.extend((255, 255, 255, 255))
-            else:
-                rows.extend((bg_r, bg_g, bg_b, 255))
-        else:
-            rows.extend((0, 0, 0, 0))
-
-def chunk(tag: bytes, payload: bytes) -> bytes:
-    return struct.pack(">I", len(payload)) + tag + payload + struct.pack(">I", zlib.crc32(tag + payload) & 0xFFFFFFFF)
-
-png = bytearray(b"\x89PNG\r\n\x1a\n")
-png.extend(chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)))
-png.extend(chunk(b"IDAT", zlib.compress(bytes(rows), 6)))
-png.extend(chunk(b"IEND", b""))
-
-with open(sys.argv[1], "wb") as f:
-    f.write(png)
-PY
+BASE_PNG="$REPO_ROOT/apps/musicdesk/assets/app-icon.png"
+if [[ ! -f "$BASE_PNG" ]]; then
+  echo "macOS master app icon not found: $BASE_PNG" >&2
+  exit 1
+fi
 
 for px in 16 32 128 256 512; do
   sips -z "$px" "$px" "$BASE_PNG" --out "$ICONSET_DIR/icon_${px}x${px}.png" >/dev/null

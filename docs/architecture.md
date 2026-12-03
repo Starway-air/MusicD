@@ -1,6 +1,6 @@
 # MusicDesk 架构
 
-项目规则见 [AGENTS.md](../AGENTS.md)，用户可见流程见 [ui-workflows.md](ui-workflows.md)，歌词/来源细节见 [lyrics-and-sources.md](lyrics-and-sources.md)，工作台动作边界见 [workbench-scripts.md](workbench-scripts.md)。本页描述当前源码，不代表未实现的设计已经交付。
+用户可见流程见 [ui-workflows.md](ui-workflows.md)，歌词/来源细节见 [lyrics-and-sources.md](lyrics-and-sources.md)，工作台动作边界见 [workbench-scripts.md](workbench-scripts.md)。本页描述当前源码，不代表未实现的设计已经交付。
 
 ## 技术边界
 

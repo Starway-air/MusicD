@@ -1714,13 +1714,14 @@ impl MusicDesk {
                     .gap(px(10.))
                     .child(
                         div()
-                            .size(px(64.))
-                            .rounded(px(18.))
-                            .bg(theme_color(0xeaf1fd, 0x283244))
+                            .size(px(72.))
+                            .rounded(px(16.))
+                            .overflow_hidden()
+                            .shadow_sm()
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(ui::icon("music-2", 32., theme_color(0x3a85f7, 0x80aef9))),
+                            .child(img("app-icon.png").size_full()),
                     )
                     .child(
                         div()

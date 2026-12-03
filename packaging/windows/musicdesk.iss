@@ -34,6 +34,7 @@ OutputBaseFilename={#OutputBaseFilename}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile={#RepoRoot}\apps\musicdesk\assets\app-icon.ico
 UninstallDisplayIcon={app}\musicdesk.exe
 CloseApplications=yes
 CloseApplicationsFilter=musicdesk.exe

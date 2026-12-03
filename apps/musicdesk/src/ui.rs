@@ -189,10 +189,15 @@ embedded_icons!(
     "unlink",
 );
 
+const APP_ICON_PNG: &[u8] = include_bytes!("../assets/app-icon-128.png");
+
 pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
+        if path == "app-icon.png" {
+            return Ok(Some(Cow::Borrowed(APP_ICON_PNG)));
+        }
         Ok(ICONS
             .iter()
             .find(|(name, _)| *name == path)
@@ -200,11 +205,15 @@ impl AssetSource for Assets {
     }
 
     fn list(&self, path: &str) -> anyhow::Result<Vec<SharedString>> {
-        Ok(ICONS
+        let mut items: Vec<SharedString> = ICONS
             .iter()
             .filter(|(name, _)| name.starts_with(path))
             .map(|(name, _)| SharedString::from(*name))
-            .collect())
+            .collect();
+        if "app-icon.png".starts_with(path) {
+            items.push(SharedString::from("app-icon.png"));
+        }
+        Ok(items)
     }
 }
 

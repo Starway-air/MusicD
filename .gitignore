@@ -10,3 +10,10 @@
 
 # 布局验收脚本在手动指定 -DataDirectory 时产生的本地输出
 /package-bulk-export-empty/
+
+# Local AI agent rules & internal dev history (kept locally, excluded from GitHub)
+/AGENTS.md
+/.agents/
+/docs/handoff.md
+/docs/handoff-archive.md
+/docs/design-review.md
