@@ -4387,7 +4387,7 @@ dependencies = [
 
 [[package]]
 name = "musicdesk"
-version = "1.0.3"
+version = "1.1.0"
 dependencies = [
  "aes 0.8.4",
  "anyhow",
@@ -4427,7 +4427,7 @@ dependencies = [
 
 [[package]]
 name = "musicdesk-plugin-sdk"
-version = "1.0.3"
+version = "1.1.0"
 dependencies = [
  "serde",
  "serde_json",
