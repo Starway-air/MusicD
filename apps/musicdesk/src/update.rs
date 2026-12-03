@@ -594,6 +594,18 @@ async fn while_active<T>(cancel: &AtomicBool, future: impl Future<Output = T>) -
     }
 }
 
+#[allow(dead_code)]
+pub(crate) fn strip_windows_verbatim_prefix(path: &Path) -> PathBuf {
+    let path_string = path.as_os_str().to_string_lossy();
+    if let Some(path_without_prefix) = path_string.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{path_without_prefix}"))
+    } else if let Some(path_without_prefix) = path_string.strip_prefix(r"\\?\") {
+        PathBuf::from(path_without_prefix)
+    } else {
+        path.to_path_buf()
+    }
+}
+
 #[cfg(target_os = "windows")]
 pub fn launch_install(downloaded_path: &Path, kind: ReleaseKind) -> Result<()> {
     use base64::{Engine, engine::general_purpose::STANDARD};
@@ -622,13 +634,24 @@ $incoming = $env:MUSICDESK_REPLACE_INCOMING
 $backup = $current + '.old'
 $staged = $current + '.' + [Guid]::NewGuid().ToString('N') + '.new'
 $moved = $false
+function Move-WithRetry($source, $destination) {
+    for ($attempt = 0; $attempt -lt 30; $attempt++) {
+        try {
+            [System.IO.File]::Move($source, $destination)
+            return
+        } catch {
+            if ($attempt -eq 29) { throw }
+            Start-Sleep -Milliseconds 150
+        }
+    }
+}
 try {
-    Wait-Process -Id ([int]$env:MUSICDESK_REPLACE_PID) -ErrorAction SilentlyContinue
+    Wait-Process -Id ([int]$env:MUSICDESK_REPLACE_PID) -Timeout 15 -ErrorAction SilentlyContinue
     [System.IO.File]::Copy($incoming, $staged, $false)
     [System.IO.File]::Delete($backup)
-    [System.IO.File]::Move($current, $backup)
+    Move-WithRetry $current $backup
     $moved = $true
-    [System.IO.File]::Move($staged, $current)
+    Move-WithRetry $staged $current
     Start-Process -FilePath $current -WorkingDirectory ([System.IO.Path]::GetDirectoryName($current))
     try { [System.IO.File]::Delete($incoming) } catch {}
 } catch {
@@ -650,20 +673,21 @@ try {
 $ErrorActionPreference = 'Stop'
 $current = $env:MUSICDESK_REPLACE_CURRENT
 $incoming = $env:MUSICDESK_REPLACE_INCOMING
-Wait-Process -Id ([int]$env:MUSICDESK_REPLACE_PID) -ErrorAction SilentlyContinue
+Wait-Process -Id ([int]$env:MUSICDESK_REPLACE_PID) -Timeout 15 -ErrorAction SilentlyContinue
 $exitCode = 1
+$restartCurrent = $true
 try {
-    $proc = Start-Process -FilePath $incoming -ArgumentList @('/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CLOSEAPPLICATIONS', '/FORCECLOSEAPPLICATIONS') -Wait -PassThru
+    $proc = Start-Process -FilePath $incoming -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CLOSEAPPLICATIONS', '/UPDATE=1') -Wait -PassThru
     $exitCode = $proc.ExitCode
     if ($exitCode -eq 0) {
         try { [System.IO.File]::Delete($incoming) } catch {}
+        $restartCurrent = $false
     }
 } catch {
     $exitCode = 1
-} finally {
-    if ([System.IO.File]::Exists($current)) {
-        Start-Process -FilePath $current -WorkingDirectory ([System.IO.Path]::GetDirectoryName($current))
-    }
+}
+if ($restartCurrent -and [System.IO.File]::Exists($current)) {
+    Start-Process -FilePath $current -WorkingDirectory ([System.IO.Path]::GetDirectoryName($current))
 }
 exit $exitCode
 "#
@@ -687,8 +711,17 @@ exit $exitCode
             &encoded,
         ])
         .env("MUSICDESK_REPLACE_PID", std::process::id().to_string())
-        .env("MUSICDESK_REPLACE_CURRENT", current)
-        .env("MUSICDESK_REPLACE_INCOMING", downloaded)
+        .env(
+            "MUSICDESK_REPLACE_CURRENT",
+            strip_windows_verbatim_prefix(&current),
+        )
+        .env(
+            "MUSICDESK_REPLACE_INCOMING",
+            strip_windows_verbatim_prefix(&downloaded),
+        )
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .creation_flags(0x08000000)
         .spawn()
         .context("无法启动 Windows 更新程序")?;
@@ -697,7 +730,7 @@ exit $exitCode
 
 #[cfg(target_os = "macos")]
 pub fn launch_install(downloaded_path: &Path, kind: ReleaseKind) -> Result<()> {
-    use std::{io::Read, process::Stdio};
+    use std::{io::Read, os::unix::process::CommandExt, process::Stdio};
     if kind != ReleaseKind::MacosAppZip {
         bail!("macOS 平台不支持安装该类型的更新包");
     }
@@ -761,17 +794,17 @@ xattr -dr com.apple.quarantine "$NEW_APP" >/dev/null 2>&1 || true
 BACKUP="${APP}.old"
 rm -rf "$BACKUP" >/dev/null 2>&1 || true
 if ! mv "$APP" "$BACKUP" >/dev/null 2>&1; then
-    open "$APP" >/dev/null 2>&1 || true
+    /usr/bin/open -n "$APP" >/dev/null 2>&1 || true
     exit 1
 fi
 if ! mv "$NEW_APP" "$APP" >/dev/null 2>&1; then
     mv "$BACKUP" "$APP" >/dev/null 2>&1 || true
-    open "$APP" >/dev/null 2>&1 || true
+    /usr/bin/open -n "$APP" >/dev/null 2>&1 || true
     exit 1
 fi
 rm -rf "$BACKUP" >/dev/null 2>&1 || true
 rm -f "$ZIP" >/dev/null 2>&1 || true
-open "$APP" >/dev/null 2>&1 || true
+/usr/bin/open -n "$APP" >/dev/null 2>&1 || true
 "#;
     std::process::Command::new("/bin/sh")
         .arg("-c")
@@ -782,6 +815,7 @@ open "$APP" >/dev/null 2>&1 || true
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
+        .process_group(0)
         .spawn()
         .context("无法启动 macOS 更新程序")?;
     Ok(())
@@ -797,11 +831,14 @@ mod tests {
     use super::{
         GithubAsset, Manifest, ReleaseInfo, ReleaseKind, detect_windows_release_kind, digest_text,
         download_to, is_newer, is_windows_installer_dir, macos_app_bundle_for, parse_sha256sums,
-        resolve_manifest, select_api_asset,
+        resolve_manifest, select_api_asset, strip_windows_verbatim_prefix,
     };
     use reqwest::Url;
     use sha2::{Digest, Sha256};
-    use std::{path::Path, sync::atomic::AtomicBool};
+    use std::{
+        path::{Path, PathBuf},
+        sync::atomic::AtomicBool,
+    };
 
     fn test_temp_dir(label: &str) -> std::path::PathBuf {
         let stamp = std::time::SystemTime::now()
@@ -822,6 +859,22 @@ mod tests {
         assert!(!is_newer("v1.0.0-rc.1", "1.0.0"));
         assert!(!is_newer("v1.0.0+other", "1.0.0"));
         assert!(!is_newer("release-nightly", "1.0.0"));
+    }
+
+    #[test]
+    fn strips_windows_verbatim_path_prefixes() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(Path::new(r"C:\MusicDesk\musicdesk.exe")),
+            PathBuf::from(r"C:\MusicDesk\musicdesk.exe")
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(Path::new(r"\\?\C:\MusicDesk\musicdesk.exe")),
+            PathBuf::from(r"C:\MusicDesk\musicdesk.exe")
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(Path::new(r"\\?\UNC\server\share\musicdesk.exe")),
+            PathBuf::from(r"\\server\share\musicdesk.exe")
+        );
     }
 
     #[test]

@@ -11,11 +11,13 @@
 //!   unrelated user secrets (e.g. shell tokens or API keys) are never exposed to script workers.
 
 use super::host_api::Policy;
-use anyhow::{Context, Result};
+#[cfg(target_os = "macos")]
+use anyhow::Context;
+use anyhow::Result;
 use std::{
     ffi::OsString,
     path::Path,
-    process::{Child, Command, Stdio},
+    process::{Child, Command},
 };
 
 pub(super) const DEFAULT_MEMORY_LIMIT_BYTES: usize = 256 * 1024 * 1024;

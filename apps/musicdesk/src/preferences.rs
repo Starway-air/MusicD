@@ -447,6 +447,17 @@ impl MusicDesk {
             )
             .into_any_element(),
             ui::row(
+                "自动检查更新",
+                Some("后台静默下载新版本，就绪后在顶栏提示重启更新".into()),
+                ui::switch("pref-auto-update", self.settings.auto_update).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.settings.auto_update = !this.settings.auto_update;
+                        this.persist_preferences(cx);
+                    },
+                )),
+            )
+            .into_any_element(),
+            ui::row(
                 "界面语言",
                 None,
                 div()
@@ -1747,6 +1758,19 @@ impl MusicDesk {
                 None,
                 vec![
                     ui::row(
+                        "项目主页",
+                        Some("github.com/Starway-air/MusicD".into()),
+                        ui::button("open-repo", "打开").on_click(|_, _, cx| {
+                            cx.open_url("https://github.com/Starway-air/MusicD");
+                        }),
+                    )
+                    .into_any_element(),
+                ],
+            ))
+            .child(ui::group(
+                None,
+                vec![
+                    ui::row(
                         "开源许可",
                         Some("界面组件改编自 quiet.md；图标来自 Lucide".into()),
                         ui::icon_button_active(
@@ -1802,198 +1826,67 @@ impl MusicDesk {
             })
     }
 
+    /// quiet.md-style single-row software update card: shows current state and the one next step.
     fn about_update_section(&self, cx: &mut Context<Self>) -> Div {
         use crate::update::UpdateState;
-        let (subtitle, action_el): (String, AnyElement) = match &self.update_state {
-            UpdateState::Idle => (
-                "检查 GitHub Releases 最新版本".into(),
-                ui::icon_button("update-check-now", "refresh-cw", "检查更新")
-                    .on_click(cx.listener(|this, _, _, cx| this.check_app_update(true, cx)))
-                    .into_any_element(),
+        let (title, detail): (String, Option<String>) = match &self.update_state {
+            UpdateState::Idle => ("软件更新".into(), None),
+            UpdateState::Unsupported => (
+                "软件更新".into(),
+                Some("当前版本不能自动更新，请前往 GitHub Releases 下载新版本。".into()),
             ),
-            UpdateState::Checking => (
-                "正在检查新版本…".into(),
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(ui::loading_dots(5.))
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(ui::tokens::text_secondary())
-                            .child("检查中…"),
-                    )
-                    .into_any_element(),
-            ),
-            UpdateState::Current => (
-                format!("当前已是最新版本（v{}）", env!("CARGO_PKG_VERSION")),
-                ui::icon_button("update-recheck", "refresh-cw", "重新检查更新")
-                    .on_click(cx.listener(|this, _, _, cx| this.check_app_update(true, cx)))
-                    .into_any_element(),
-            ),
-            UpdateState::Available(info) => (
-                format!(
-                    "发现新版本 v{}（{}）",
-                    info.version,
-                    if info.size > 0 {
-                        crate::download::size_text(info.size)
-                    } else {
-                        "大小未知".into()
-                    }
-                ),
-                ui::primary_button("update-download-btn", "download", "下载更新")
-                    .on_click(cx.listener(|this, _, _, cx| this.download_app_update(cx)))
-                    .into_any_element(),
-            ),
+            UpdateState::Checking => ("正在检查更新…".into(), None),
+            UpdateState::Current => ("已是最新版本".into(), None),
+            UpdateState::Available(info) => (format!("新版本 v{} 可用", info.version), None),
             UpdateState::Downloading {
                 info,
                 downloaded,
                 total,
             } => {
                 let pct = if *total > 0 {
-                    ((*downloaded as f64 / *total as f64) * 100.).clamp(0., 100.) as u32
+                    ((*downloaded as f64 / *total as f64) * 100.).clamp(0., 100.)
                 } else {
-                    0
+                    0.
                 };
-                (
-                    format!(
-                        "正在下载 v{} · {pct}%（{} / {}）",
-                        info.version,
-                        crate::download::size_text(*downloaded),
-                        if *total > 0 {
-                            crate::download::size_text(*total)
-                        } else {
-                            "未知".into()
-                        }
-                    ),
-                    ui::icon_button_danger("update-cancel-btn", "x", "取消下载")
-                        .on_click(cx.listener(|this, _, _, cx| this.cancel_app_update(cx)))
-                        .into_any_element(),
-                )
+                (format!("正在下载 v{}… {:.0}%", info.version, pct), None)
             }
             UpdateState::Ready { info, .. } => (
-                match info.kind {
-                    crate::update::ReleaseKind::WindowsInstallerExe => {
-                        format!("v{} 安装程序已就绪，点击重启完成升级", info.version)
-                    }
-                    crate::update::ReleaseKind::WindowsPortableExe
-                    | crate::update::ReleaseKind::MacosAppZip => {
-                        format!("v{} 已就绪，点击重启完成更新", info.version)
-                    }
-                },
-                ui::primary_button("update-install-btn", "refresh-cw", "重启并更新")
+                format!("v{} 已准备好", info.version),
+                Some("重启后完成更新。".into()),
+            ),
+            UpdateState::Installing(info) => (format!("v{} 将在退出后安装", info.version), None),
+            UpdateState::Failed(err) => ("更新失败".into(), Some(err.clone())),
+        };
+        let control: Option<AnyElement> = match &self.update_state {
+            UpdateState::Checking
+            | UpdateState::Downloading { .. }
+            | UpdateState::Installing(_) => None,
+            UpdateState::Available(_) => Some(
+                ui::button("update-download", "下载更新")
+                    .on_click(cx.listener(|this, _, _, cx| this.download_app_update(cx)))
+                    .into_any_element(),
+            ),
+            UpdateState::Ready { .. } => Some(
+                ui::button("update-install", "重启以更新")
                     .on_click(cx.listener(|this, _, _, cx| this.install_app_update(cx)))
                     .into_any_element(),
             ),
-            UpdateState::Installing(info) => (
-                format!("正在启动 v{} 更新程序并准备重启…", info.version),
-                div()
-                    .text_size(px(12.))
-                    .text_color(ui::tokens::accent())
-                    .child("正在更新…")
+            UpdateState::Unsupported => Some(
+                ui::button("update-open-releases", "下载")
+                    .on_click(|_, _, cx| {
+                        cx.open_url("https://github.com/Starway-air/MusicD/releases/latest");
+                    })
                     .into_any_element(),
             ),
-            UpdateState::Failed(err) => (
-                format!("更新失败：{err}"),
-                ui::icon_button("update-retry-btn", "refresh-cw", "重试检查更新")
+            UpdateState::Idle | UpdateState::Current | UpdateState::Failed(_) => Some(
+                ui::button("update-check", "检查更新")
                     .on_click(cx.listener(|this, _, _, cx| this.check_app_update(true, cx)))
                     .into_any_element(),
             ),
-            UpdateState::Unsupported => (
-                "当前平台暂不支持应用内自动更新，请前往 GitHub Releases 下载更新".into(),
-                ui::icon_button(
-                    "update-open-releases",
-                    "download",
-                    "打开 GitHub Releases 下载最新版本",
-                )
-                .on_click(|_, _, cx| {
-                    cx.open_url("https://github.com/Starway-air/MusicD/releases/latest");
-                })
-                .into_any_element(),
-            ),
         };
-        let mut rows: Vec<AnyElement> = vec![
-            ui::row(
-                "自动检查更新",
-                Some("启动时静默检查，发现新版本后提示下载".into()),
-                ui::switch("pref-auto-update", self.settings.auto_update).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.settings.auto_update = !this.settings.auto_update;
-                        this.persist_preferences(cx);
-                    },
-                )),
-            )
-            .into_any_element(),
-            ui::row("软件更新", Some(subtitle), action_el).into_any_element(),
-        ];
-        if let UpdateState::Downloading {
-            downloaded, total, ..
-        } = &self.update_state
-        {
-            let ratio = if *total > 0 {
-                (*downloaded as f32 / *total as f32).clamp(0.02, 1.0)
-            } else {
-                0.25
-            };
-            rows.push(
-                div()
-                    .px(px(16.))
-                    .pb(px(12.))
-                    .child(
-                        div()
-                            .w_full()
-                            .h(px(6.))
-                            .rounded_full()
-                            .bg(ui::tokens::inset())
-                            .overflow_hidden()
-                            .child(
-                                div()
-                                    .h_full()
-                                    .w(relative(ratio))
-                                    .rounded_full()
-                                    .bg(ui::tokens::accent()),
-                            ),
-                    )
-                    .into_any_element(),
-            );
-        }
-        let notes = match &self.update_state {
-            UpdateState::Available(info) | UpdateState::Ready { info, .. }
-                if !info.notes.trim().is_empty() =>
-            {
-                Some((info.version.clone(), info.notes.trim().to_owned()))
-            }
-            _ => None,
-        };
-        if let Some((ver, text)) = notes {
-            let preview: String = text.chars().take(600).collect();
-            rows.push(
-                div()
-                    .px(px(16.))
-                    .py(px(10.))
-                    .border_t_1()
-                    .border_color(ui::tokens::border_soft())
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(ui::tokens::text())
-                            .child(format!("v{ver} 更新说明")),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .line_height(px(18.))
-                            .text_color(ui::tokens::text_secondary())
-                            .child(preview),
-                    )
-                    .into_any_element(),
-            );
-        }
-        ui::group(Some("更新"), rows)
+        ui::group(
+            None,
+            vec![ui::row(title, detail, div().children(control)).into_any_element()],
+        )
     }
 }

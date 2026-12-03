@@ -56,3 +56,10 @@ Name: "{autodesktop}\MusicDesk"; Filename: "{app}\musicdesk.exe"; Tasks: desktop
 
 [Run]
 Filename: "{app}\musicdesk.exe"; Description: "{cm:LaunchProgram,MusicDesk}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\musicdesk.exe"; Flags: nowait; Check: IsUpdateRelaunch
+
+[Code]
+function IsUpdateRelaunch: Boolean;
+begin
+  Result := ExpandConstant('{param:UPDATE|0}') = '1';
+end;

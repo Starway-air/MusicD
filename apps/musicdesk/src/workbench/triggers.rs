@@ -113,7 +113,8 @@ impl TriggerStore {
 
     pub(crate) fn save_at(&self, path: &Path) -> Result<()> {
         let bytes = serde_json::to_vec_pretty(self)?;
-        crate::atomic_file::write_atomic(path, &bytes)
+        crate::atomic_file::write_atomic(path, &bytes)?;
+        Ok(())
     }
 
     pub(crate) fn get(&self, workflow_id: &str) -> WorkflowTrigger {
@@ -184,7 +185,8 @@ impl TriggerLedger {
 
     pub(crate) fn save_at(&self, path: &Path) -> Result<()> {
         let bytes = serde_json::to_vec(self)?;
-        crate::atomic_file::write_atomic(path, &bytes)
+        crate::atomic_file::write_atomic(path, &bytes)?;
+        Ok(())
     }
 
     pub(crate) fn needs_run(&self, workflow_id: &str, path: &Path) -> bool {
@@ -293,7 +295,7 @@ pub(crate) fn default_flow_inputs(flow: &Workflow) -> Map<String, Value> {
             continue;
         };
         let value = match input.kind {
-            InputKind::Toggle => Value::Bool(matches!(
+            InputKind::Boolean => Value::Bool(matches!(
                 raw.trim().to_ascii_lowercase().as_str(),
                 "true" | "1" | "yes" | "on"
             )),
@@ -806,20 +808,35 @@ mod tests {
         ));
     }
 
+    fn test_action(id: &str, name: &str, implementation: ActionImplementation) -> CustomAction {
+        CustomAction {
+            id: id.into(),
+            name: name.into(),
+            version: "1.0.0".into(),
+            description: String::new(),
+            group: String::new(),
+            target: Default::default(),
+            license: String::new(),
+            category: Default::default(),
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            output_labels: Default::default(),
+            resource_scope: Default::default(),
+            concurrency_policy: Default::default(),
+            idempotent: false,
+            error_policy: Default::default(),
+            permissions: Vec::new(),
+            implementation_hash: String::new(),
+            required_capabilities: None,
+            code: String::new(),
+            implementation,
+        }
+    }
+
     #[test]
     fn eligibility_blocks_system_actions_review_output_and_missing_required_inputs() {
-        let safe_action = CustomAction {
-            id: "test.safe".into(),
-            name: "Safe".into(),
-            implementation: ActionImplementation::MatchTags,
-            ..Default::default()
-        };
-        let sys_action = CustomAction {
-            id: "test.sys".into(),
-            name: "Sys".into(),
-            implementation: ActionImplementation::RunProgram,
-            ..Default::default()
-        };
+        let safe_action = test_action("test.safe", "Safe", ActionImplementation::AutoMatch);
+        let sys_action = test_action("test.sys", "Sys", ActionImplementation::RunProgram);
         let actions = vec![safe_action, sys_action];
 
         let mut flow = Workflow {

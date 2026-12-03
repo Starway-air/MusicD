@@ -461,6 +461,63 @@ impl MusicDesk {
         }
     }
 
+    /// quiet.md-style header update pill: appears only once a new version is verified
+    /// and ready to install; one click restarts into it.
+    fn header_update_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use crate::update::UpdateState;
+        let (label, tip, busy): (&'static str, SharedString, bool) = match &self.update_state {
+            UpdateState::Ready { info, .. } => (
+                "更新",
+                format!("重启后更新到 v{}", info.version).into(),
+                false,
+            ),
+            UpdateState::Installing(info) => (
+                "即将更新",
+                format!("MusicDesk 退出后安装 v{}", info.version).into(),
+                true,
+            ),
+            _ => return None,
+        };
+        Some(
+            div()
+                .id("update-pill")
+                .no_drag()
+                .flex_shrink_1()
+                .min_w_0()
+                .h(px(24.))
+                .px(px(10.))
+                .relative()
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .font_weight(FontWeight::MEDIUM)
+                .when(!busy, |d| {
+                    d.cursor_pointer()
+                        .bg(ui::tokens::accent())
+                        .text_color(gpui::white())
+                        .hover(|style| style.opacity(0.9))
+                })
+                .when(busy, |d| {
+                    d.bg(ui::tokens::subtle())
+                        .text_color(ui::tokens::text_tertiary())
+                })
+                .child(div().relative().min_w_0().truncate().child(label))
+                .tooltip(move |_, cx| {
+                    let text = tip.clone();
+                    cx.new(|_| gpui_component::tooltip::Tooltip::new(text))
+                        .into()
+                })
+                .when(!busy, |d| {
+                    d.on_click(cx.listener(|this, _, _, cx| this.install_app_update(cx)))
+                })
+                .into_any_element(),
+        )
+    }
+
     fn header_navigation(&self, cx: &mut Context<Self>) -> Div {
         let open = self.settings.sidebar_open;
         let shortcut = if cfg!(target_os = "macos") {
@@ -512,6 +569,7 @@ impl MusicDesk {
                     })),
                 )
             })
+            .children(self.header_update_pill(cx))
     }
 
     fn page_header(&self, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -750,46 +808,7 @@ impl MusicDesk {
                         }))
                     }),
             )
-            .child(div().flex_1())
-            .when_some(
-                match &self.update_state {
-                    crate::update::UpdateState::Available(info) => {
-                        Some(format!("更新 v{}", info.version))
-                    }
-                    crate::update::UpdateState::Ready { info, .. } => {
-                        Some(format!("重启更新 v{}", info.version))
-                    }
-                    _ => None,
-                },
-                |d, pill_label| {
-                    d.child(
-                        div().px(px(14.)).pb(px(4.)).child(
-                            div()
-                                .id("sidebar-update-pill")
-                                .w_full()
-                                .h(px(32.))
-                                .px(px(10.))
-                                .rounded(px(ui::metrics::RADIUS_CONTROL))
-                                .bg(ui::tokens::accent_soft())
-                                .border_1()
-                                .border_color(ui::tokens::accent_line())
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .cursor_pointer()
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(ui::tokens::accent())
-                                .child(ui::icon("sparkles", 14., ui::tokens::accent()))
-                                .child(div().truncate().child(pill_label))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.open_settings(cx);
-                                    this.navigate_settings(SettingsPage::About, cx);
-                                })),
-                        ),
-                    )
-                },
-            );
+            .child(div().flex_1());
 
         sidebar.child(div().px(px(14.)).pt(px(6.)).pb(px(10.)).child(if settings {
             ui::nav_item("settings-back", "arrow-left", "返回", false, glass)

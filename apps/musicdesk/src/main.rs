@@ -2596,29 +2596,15 @@ impl MusicDesk {
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(Ok(Some(info))) => {
-                        if !manual
-                            && this.update_announced_version.as_deref() != Some(&info.version)
-                        {
-                            this.update_announced_version = Some(info.version.clone());
-                            this.show_toast(
-                                &format!(
-                                    "MusicDesk v{} 已发布 · 点击侧栏「更新」或前往「设置 → 关于」安装",
-                                    info.version
-                                ),
-                                false,
-                                cx,
-                            );
-                        }
+                        this.update_announced_version = Some(info.version.clone());
                         this.update_state = update::UpdateState::Available(info);
+                        // Like quiet.md: download quietly in the background (or immediately after manual check)
+                        // and surface the header "更新" pill once verified & ready.
+                        this.download_app_update_internal(manual, cx);
                     }
                     Ok(Ok(None)) => {
-                        this.update_state = update::UpdateState::Current;
-                        if manual {
-                            this.show_toast(
-                                &format!("当前已是最新版本（v{}）", env!("CARGO_PKG_VERSION")),
-                                false,
-                                cx,
-                            );
+                        if !matches!(this.update_state, update::UpdateState::Ready { .. }) {
+                            this.update_state = update::UpdateState::Current;
                         }
                     }
                     Ok(Err(err)) => {
@@ -2640,6 +2626,10 @@ impl MusicDesk {
     }
 
     pub(crate) fn download_app_update(&mut self, cx: &mut Context<Self>) {
+        self.download_app_update_internal(true, cx);
+    }
+
+    fn download_app_update_internal(&mut self, manual: bool, cx: &mut Context<Self>) {
         let update::UpdateState::Available(info) = self.update_state.clone() else {
             return;
         };
@@ -2698,25 +2688,24 @@ impl MusicDesk {
                             info: info.clone(),
                             path,
                         };
-                        this.show_toast(
-                            &format!(
-                                "v{} 已下载并校验完成，点击「重启并更新」即可完成升级",
-                                info.version
-                            ),
-                            false,
-                            cx,
-                        );
                     }
                     Ok(Err(err)) => {
                         let msg = format!("{err:#}");
                         if msg.contains("已取消") {
                             this.update_state = update::UpdateState::Available(info);
-                        } else {
+                        } else if manual {
                             this.update_state = update::UpdateState::Failed(msg);
+                        } else {
+                            this.update_state = update::UpdateState::Available(info);
                         }
                     }
                     Err(_) => {
-                        this.update_state = update::UpdateState::Failed("下载任务异常退出".into());
+                        if manual {
+                            this.update_state =
+                                update::UpdateState::Failed("下载任务异常退出".into());
+                        } else {
+                            this.update_state = update::UpdateState::Available(info);
+                        }
                     }
                 }
                 cx.notify();
@@ -2726,6 +2715,7 @@ impl MusicDesk {
         cx.notify();
     }
 
+    #[allow(dead_code)]
     pub(crate) fn cancel_app_update(&mut self, cx: &mut Context<Self>) {
         self.update_cancel.store(true, Ordering::Relaxed);
         if let update::UpdateState::Downloading { info, .. } = self.update_state.clone() {
@@ -2752,7 +2742,16 @@ impl MusicDesk {
                     self.tray = None;
                 }
                 cx.notify();
-                cx.quit();
+                // Match quiet.md: defer quit out of the click/entity update, and arm a short
+                // watchdog so background threads (Tokio/audio/notify) can never stall exit and
+                // leave the detached installer waiting forever.
+                cx.defer(|cx| cx.quit());
+                let _ = std::thread::Builder::new()
+                    .name("update-exit-watchdog".into())
+                    .spawn(|| {
+                        std::thread::sleep(std::time::Duration::from_millis(900));
+                        std::process::exit(0);
+                    });
             }
             Err(err) => {
                 self.update_state = update::UpdateState::Failed(format!("启动更新失败：{err:#}"));
