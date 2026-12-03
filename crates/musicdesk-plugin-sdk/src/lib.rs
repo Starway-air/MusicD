@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::io::{self, BufRead, BufReader, Read, Write};
 
 pub const MUSICDESK_PLUGIN_ABI_VERSION: u32 = 1;
@@ -328,6 +328,7 @@ macro_rules! export_musicdesk_plugin {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[derive(Default)]
     struct FixturePlugin;
@@ -373,7 +374,7 @@ mod tests {
 
     impl MusicDeskSourcePlugin for PanicPlugin {
         fn manifest(&self) -> PluginManifest {
-            FixturePlugin::default().manifest()
+            FixturePlugin.manifest()
         }
 
         fn search_songs(
@@ -391,7 +392,7 @@ mod tests {
 
     #[test]
     fn dispatches_manifest_search_and_unsupported_methods() {
-        let plugin = FixturePlugin::default();
+        let plugin = FixturePlugin;
         let manifest = dispatch_request(
             &plugin,
             PluginRequest {
@@ -435,7 +436,7 @@ mod tests {
             "not-json\n"
         );
         let mut output = Vec::new();
-        run_reader_writer(&FixturePlugin::default(), input.as_bytes(), &mut output).unwrap();
+        run_reader_writer(&FixturePlugin, input.as_bytes(), &mut output).unwrap();
         let output = String::from_utf8(output).unwrap();
         let responses = output.lines().collect::<Vec<_>>();
         assert_eq!(responses.len(), 2);
