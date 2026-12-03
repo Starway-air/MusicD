@@ -482,7 +482,7 @@ impl MusicDesk {
             div()
                 .id("update-pill")
                 .no_drag()
-                .flex_shrink_1()
+                .flex_shrink()
                 .min_w_0()
                 .h(px(24.))
                 .px(px(10.))
