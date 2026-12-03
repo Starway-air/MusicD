@@ -337,13 +337,13 @@ pub async fn candidate_metadata(
         album: song.album.clone(),
         ..Default::default()
     };
-    if crate::plugins::is_plugin(song) && song.provider_id == "lyrico" {
+    if crate::plugins::is_plugin(song) && matches!(song.provider_id, "lyrico" | "native" | "http") {
         metadata = crate::plugins::metadata(song)?;
     } else if song.provider_id == "folium" {
         metadata = crate::plugins::bridge::folium_metadata(song).await?;
     }
     let mut warnings = Vec::new();
-    if !matches!(song.provider_id, "lyrico" | "folium")
+    if !matches!(song.provider_id, "lyrico" | "folium" | "native" | "http")
         && fields.iter().any(|f| {
             !matches!(
                 f,

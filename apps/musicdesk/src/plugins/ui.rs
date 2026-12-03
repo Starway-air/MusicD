@@ -352,8 +352,13 @@ impl MusicDesk {
         } else {
             String::new()
         };
+        let kind_hint = match p.kind {
+            super::Kind::NativeRust => "原生插件 · ",
+            super::Kind::HttpAdapter => "HTTP 协议 · ",
+            _ => "",
+        };
         let subtitle = format!(
-            "{renamed_hint}v{} · {}{platforms_hint}{}",
+            "{kind_hint}{renamed_hint}v{} · {}{platforms_hint}{}",
             p.version,
             p.capabilities
                 .iter()
@@ -609,6 +614,89 @@ impl MusicDesk {
                 d.child(crate::workspace::label(format!(
                     "支持平台与音质：{summary}"
                 )))
+            })
+            .when(p.kind == super::Kind::NativeRust, |d| {
+                let transport = p.manifest["transport"]
+                    .as_str()
+                    .unwrap_or("DynamicLibrary");
+                let artifact = p.manifest["artifactPath"]
+                    .as_str()
+                    .unwrap_or("未记录路径");
+                d.child(crate::workspace::label(format!(
+                    "原生运行时：{transport} · {artifact}"
+                )))
+            })
+            .when(p.kind == super::Kind::HttpAdapter, |d| {
+                let test_plugin = p.clone();
+                let first_cap = p
+                    .capabilities
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "searchSongs".into());
+                d.child(ui::group(
+                    Some("HTTP 协议调试"),
+                    vec![
+                        ui::row(
+                            "实时试跑端点",
+                            Some(format!("以示例关键词测试 {first_cap} 端点并校验字段提取（敏感凭据自动脱敏）")),
+                            ui::button("plugin-http-test", "测试连接").on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    let Ok(spec) = serde_json::from_value::<
+                                        super::http_adapter::HttpAdapterSpec,
+                                    >(
+                                        test_plugin.manifest["httpAdapter"].clone(),
+                                    ) else {
+                                        this.settings_status = "无法解析 HTTP 协议配置".into();
+                                        cx.notify();
+                                        return;
+                                    };
+                                    let cfg = super::config_for(&test_plugin);
+                                    let cap = first_cap.clone();
+                                    this.settings_status = format!("正在测试 {cap} 端点…");
+                                    cx.notify();
+                                    let task = this.runtime.spawn(async move {
+                                        super::test_http_adapter(
+                                            spec,
+                                            cap,
+                                            "晴天".into(),
+                                            cfg,
+                                        )
+                                        .await
+                                    });
+                                    cx.spawn(async move |this, cx| {
+                                        let report = task.await;
+                                        let _ = this.update(cx, |this, cx| {
+                                            match report {
+                                                Ok(rep) if rep.ok => {
+                                                    this.settings_status = format!(
+                                                        "测试通过 · HTTP {} · {} ms · 提取 {} 条记录（{}）",
+                                                        rep.status.unwrap_or(200),
+                                                        rep.elapsed_ms,
+                                                        rep.extracted.len(),
+                                                        rep.rendered_url
+                                                    );
+                                                }
+                                                Ok(rep) => {
+                                                    this.settings_status = format!(
+                                                        "测试失败 · {}",
+                                                        rep.error.unwrap_or_else(|| "未知错误".into())
+                                                    );
+                                                }
+                                                Err(_) => {
+                                                    this.settings_status =
+                                                        "测试任务异常退出".into();
+                                                }
+                                            }
+                                            cx.notify();
+                                        });
+                                    })
+                                    .detach();
+                                },
+                            )),
+                        )
+                        .into_any_element(),
+                    ],
+                ))
             })
             .child(ui::group(
                 Some("插件名称"),

@@ -1,7 +1,10 @@
 //! User-installed JavaScript sources. No filesystem/process APIs are exposed to scripts.
 pub(crate) mod bridge;
+pub(crate) mod builtin_registry;
 mod engine;
+pub(crate) mod http_adapter;
 pub(crate) mod install;
+pub(crate) mod native;
 pub(crate) mod ui;
 use anyhow::{Context, Result, bail};
 #[cfg(any(debug_assertions, test))]
@@ -22,6 +25,8 @@ pub enum Kind {
     Lyrico,
     #[serde(alias = "Folium")]
     FoliumSource,
+    NativeRust,
+    HttpAdapter,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Plugin {
@@ -162,6 +167,8 @@ impl Plugin {
                 Kind::Lx => "legacy-lx".into(),
                 Kind::Lyrico => "legacy-lyrico".into(),
                 Kind::FoliumSource => "legacy-folium-source".into(),
+                Kind::NativeRust => "native-rust".into(),
+                Kind::HttpAdapter => "http-adapter".into(),
             })
     }
     pub fn group_name(&self) -> String {
@@ -201,6 +208,8 @@ impl Plugin {
             Kind::Lx => "LX · 历史导入".into(),
             Kind::Lyrico => "Lyrico · 历史导入".into(),
             Kind::FoliumSource => "Folium 音源".into(),
+            Kind::NativeRust => "Rust 原生插件".into(),
+            Kind::HttpAdapter => "HTTP 协议适配器".into(),
         }
     }
     pub fn set_source_enabled(&mut self, capability: &str, enabled: bool) {
@@ -424,6 +433,12 @@ pub(crate) fn enabled_plugins(capability: &str) -> Vec<Plugin> {
 }
 pub fn catalog() -> Catalog {
     store().lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+pub fn builtin_source_summaries() -> Vec<Value> {
+    builtin_registry::all()
+        .iter()
+        .map(builtin_registry::descriptor_json)
+        .collect()
 }
 /// UI reads descriptors without copying up to 32 MiB of executable script each frame.
 pub fn summaries() -> Catalog {
@@ -813,6 +828,26 @@ async fn invoke_with(
         .acquire_owned()
         .await?;
     let method = method.to_string();
+    if plugin.kind == Kind::HttpAdapter {
+        let _permit = permit;
+        let config = if merge_credentials {
+            let config_plugin = plugin.clone();
+            tokio::task::spawn_blocking(move || config_for(&config_plugin)).await?
+        } else {
+            argument
+                .get("config")
+                .cloned()
+                .unwrap_or_else(|| plugin.config.clone())
+        };
+        let spec: http_adapter::HttpAdapterSpec =
+            serde_json::from_value(plugin.manifest["httpAdapter"].clone())?;
+        let vars = http_adapter_variables(&argument);
+        let records = http_adapter::execute_endpoint(&spec, &method, &vars, &config).await?;
+        return Ok(match method.as_str() {
+            "searchSongs" | "searchCovers" => Value::Array(records),
+            _ => records.into_iter().next().unwrap_or(Value::Null),
+        });
+    }
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let mut argument = argument;
@@ -825,6 +860,92 @@ async fn invoke_with(
         invoke_sync(plugin, &method, argument)
     })
     .await?
+}
+
+fn http_adapter_variables(argument: &Value) -> std::collections::BTreeMap<String, String> {
+    let mut vars = std::collections::BTreeMap::new();
+    for key in ["keyword", "page", "pageSize", "page_size", "quality"] {
+        if let Some(value) = argument.get(key) {
+            let text = value
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| (!value.is_null()).then(|| value.to_string()));
+            if let Some(text) = text {
+                vars.insert(key.to_owned(), text);
+            }
+        }
+    }
+    if let Some(song) = argument.get("song") {
+        for key in ["id", "title", "artist", "album"] {
+            if let Some(value) = song.get(key) {
+                let text = value
+                    .as_str()
+                    .map(str::to_owned)
+                    .or_else(|| (!value.is_null()).then(|| value.to_string()));
+                if let Some(text) = text {
+                    vars.insert(format!("song.{key}"), text.clone());
+                    vars.insert(key.to_owned(), text);
+                }
+            }
+        }
+    }
+    vars
+}
+
+pub async fn test_http_adapter(
+    spec: http_adapter::HttpAdapterSpec,
+    capability: String,
+    keyword: String,
+    config: Value,
+) -> http_adapter::EndpointTestReport {
+    let vars = std::collections::BTreeMap::from([("keyword".to_owned(), keyword)]);
+    http_adapter::test_endpoint(&spec, &capability, &vars, &config).await
+}
+
+pub fn upsert_http_adapter(spec: http_adapter::HttpAdapterSpec) -> Result<Plugin> {
+    http_adapter::validate_spec(&spec)?;
+    let capabilities = spec.endpoints.keys().cloned().collect::<Vec<_>>();
+    let config_fields = spec
+        .config_fields
+        .iter()
+        .map(|field| {
+            json!({
+                "key": field.key,
+                "label": field.label,
+                "type": if field.secret { "password" } else { "text" },
+                "secret": field.secret,
+                "required": field.required,
+                "placeholder": field.placeholder,
+                "defaultValue": if field.secret { Value::Null } else { json!(field.default_value) },
+            })
+        })
+        .collect::<Vec<_>>();
+    let mut manifest = json!({
+        "id": spec.id,
+        "name": spec.name,
+        "versionName": spec.version,
+        "description": spec.description,
+        "capabilities": capabilities,
+        "configFields": config_fields,
+        "httpAdapter": serde_json::to_value(&spec)?,
+    });
+    let mut plugin = install::make_pub(Kind::HttpAdapter, manifest.clone(), String::new(), None)?;
+    manifest["httpAdapter"] = serde_json::to_value(&spec)?;
+    plugin.manifest = manifest;
+    change_catalog(|catalog| {
+        if let Some(existing) = catalog.plugins.iter_mut().find(|item| item.id == plugin.id) {
+            plugin.enabled = existing.enabled;
+            plugin.disabled_capabilities = existing.disabled_capabilities.clone();
+            plugin.custom_name = existing.custom_name.clone();
+            plugin.package_id = existing.package_id.clone();
+            plugin.package_name = existing.package_name.clone();
+            *existing = plugin.clone();
+        } else {
+            catalog.plugins.push(plugin.clone());
+        }
+        Ok(())
+    })?;
+    Ok(plugin)
 }
 pub(crate) use bridge::search_downloads_for_platform;
 pub use bridge::{

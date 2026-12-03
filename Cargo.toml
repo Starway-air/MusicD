@@ -1,5 +1,5 @@
 [workspace]
-members = ["apps/musicdesk"]
+members = ["apps/musicdesk", "crates/musicdesk-plugin-sdk"]
 resolver = "2"
 
 [workspace.package]

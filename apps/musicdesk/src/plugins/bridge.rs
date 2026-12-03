@@ -6,7 +6,10 @@ use crate::{
     settings::AppSettings,
 };
 pub fn is_plugin(song: &Song) -> bool {
-    matches!(song.provider_id, "lyrico" | "lx" | "folium")
+    matches!(
+        song.provider_id,
+        "lyrico" | "lx" | "folium" | "native" | "http"
+    )
 }
 fn payload(song: &Song) -> Result<Value> {
     Ok(serde_json::from_str(&song.id)?)
@@ -43,7 +46,7 @@ fn map_song(p: &Plugin, row: Value) -> Option<Song> {
     };
     let (platform, source_name) = platform(&p.id);
     Some(Song {
-        provider_id: "lyrico",
+        provider_id: provider_id(p.kind.clone()),
         platform,
         source_name,
         id: json!({"v":1,"plugin":p.id,"song":row}).to_string(),
@@ -55,14 +58,24 @@ fn map_song(p: &Plugin, row: Value) -> Option<Song> {
             .or_else(|| row["coverUrl"].as_str())
             .or_else(|| row["cover_url"].as_str())
             .or_else(|| row["artworkUrl"].as_str())
+            .or_else(|| row["url"].as_str())
             .or_else(|| row["fields"]["cover_url"].as_str())
             .filter(|s| !s.is_empty())
             .map(str::to_string),
-        duration_seconds: row["duration"]
+        duration_seconds: row["duration_ms"]
             .as_f64()
+            .or_else(|| row["duration"].as_f64())
             .filter(|d| *d > 0.)
             .map(|d| (d / 1000.) as u64),
     })
+}
+
+fn provider_id(kind: Kind) -> &'static str {
+    match kind {
+        Kind::NativeRust => "native",
+        Kind::HttpAdapter => "http",
+        _ => "lyrico",
+    }
 }
 pub async fn search_tags(keyword: &str, capability: &str) -> Result<Vec<Song>> {
     search_tags_stream(keyword, capability, None).await
@@ -74,7 +87,9 @@ pub async fn search_tags_stream(
 ) -> Result<Vec<Song>> {
     use futures_util::StreamExt;
     let plugins = enabled_plugins(capability).into_iter().filter(|p| {
-        p.kind == Kind::Lyrico || (p.kind == Kind::FoliumSource && p.supports("search"))
+        p.kind == Kind::Lyrico
+            || (p.kind == Kind::FoliumSource && p.supports("search"))
+            || matches!(p.kind, Kind::NativeRust | Kind::HttpAdapter)
     });
     let mut jobs = plugins
         .map(|p| async move {
@@ -129,7 +144,14 @@ pub async fn search_tags_stream(
                 .unwrap_or_default();
             Ok::<_, anyhow::Error>(
                 rows.into_iter()
-                    .filter_map(|row| map_song(&p, row))
+                    .filter_map(|mut row| {
+                        if method == "searchCovers"
+                            && row["title"].as_str().is_none_or(str::is_empty)
+                        {
+                            row["title"] = json!(keyword);
+                        }
+                        map_song(&p, row)
+                    })
                     .collect::<Vec<_>>(),
             )
         })
@@ -248,6 +270,44 @@ fn apply_folium_song_metadata(result: &mut TrackMetadata, row: &Value) {
 pub fn metadata(song: &Song) -> Result<TrackMetadata> {
     let d = payload(song)?;
     let r = &d["song"];
+    if matches!(song.provider_id, "native" | "http") {
+        let mut result = TrackMetadata {
+            title: r["title"].as_str().unwrap_or(&song.title).to_owned(),
+            artist: r["artist"].as_str().unwrap_or(&song.artist).to_owned(),
+            album: r["album"].as_str().unwrap_or(&song.album).to_owned(),
+            ..Default::default()
+        };
+        for (target, candidates) in [
+            ("album_artist", &["album_artist", "albumArtist"][..]),
+            ("genre", &["genre"][..]),
+            ("date", &["date", "year", "release_date"][..]),
+            ("track_number", &["track_number", "trackNumber"][..]),
+        ] {
+            if let Some(value) = candidates
+                .iter()
+                .find_map(|key| r[*key].as_str().filter(|value| !value.is_empty()))
+            {
+                match target {
+                    "album_artist" => result.album_artist = value.to_owned(),
+                    "genre" => result.genre = value.to_owned(),
+                    "date" => result.year = value.to_owned(),
+                    "track_number" => result.track_number = value.to_owned(),
+                    _ => {}
+                }
+            }
+        }
+        if let Some(fields) = r["fields"].as_object() {
+            for field in crate::library::MetadataField::ALL {
+                if let Some(key) = field.extra_key()
+                    && let Some(value) = fields.get(key).and_then(Value::as_str)
+                    && !value.is_empty()
+                {
+                    result.extra.insert(key.to_owned(), value.to_owned());
+                }
+            }
+        }
+        return Ok(result);
+    }
     if song.provider_id == "folium" {
         let mut result = TrackMetadata {
             title: song.title.clone(),
@@ -333,7 +393,17 @@ pub async fn folium_metadata(song: &Song) -> Result<TrackMetadata> {
     Ok(result)
 }
 fn request_song(song: &Song, target_plugin: &str) -> Value {
-    payload(song).ok().filter(|d|song.provider_id=="lyrico" && d["plugin"]==target_plugin).map(|d|d["song"].clone()).unwrap_or_else(||json!({"id":"local-song","title":song.title,"artist":song.artist,"album":song.album,"duration":song.duration_seconds.unwrap_or(0)*1000}))
+    payload(song)
+        .ok()
+        .filter(|data| {
+            matches!(song.provider_id, "lyrico" | "native" | "http")
+                && data["plugin"] == target_plugin
+                && data["song"].is_object()
+        })
+        .map(|data| data["song"].clone())
+        .unwrap_or_else(|| {
+            json!({"id":"local-song","title":song.title,"artist":song.artist,"album":song.album,"duration":song.duration_seconds.unwrap_or(0)*1000})
+        })
 }
 pub async fn selected_lyrics(song: &Song, settings: &AppSettings) -> Result<String> {
     let p = plugin(song)?;
@@ -551,7 +621,23 @@ async fn lyric_call_uncached(p: Plugin, song: Value, settings: &AppSettings) -> 
                         s.is_empty() || crate::matching::similarity(artist, s) >= 0.6
                     }))
         })
-        .filter_map(|c| decode_lyrics(c, settings))
+        .filter_map(|c| {
+            if matches!(p.kind, Kind::NativeRust | Kind::HttpAdapter) {
+                let mut normalized = c.clone();
+                if normalized["main"].is_null() {
+                    normalized["main"] = normalized["lyric"].clone();
+                }
+                if normalized["translated"].is_null() {
+                    normalized["translated"] = normalized["translation"].clone();
+                }
+                if normalized["romanized"].is_null() {
+                    normalized["romanized"] = normalized["romanization"].clone();
+                }
+                decode_folium_lyrics(&normalized, settings)
+            } else {
+                decode_lyrics(c, settings)
+            }
+        })
         .collect::<Vec<_>>();
     parsed.sort_by_key(|t| lyrics::Document::parse(t).word_sync != settings.lyric_prefer_word);
     parsed.into_iter().next().context("插件未找到歌词")
@@ -559,7 +645,12 @@ async fn lyric_call_uncached(p: Plugin, song: Value, settings: &AppSettings) -> 
 pub async fn best_lyrics_ranked(song: &Song, settings: &AppSettings) -> Result<(String, usize)> {
     let plugins = enabled_plugins("getLyrics")
         .into_iter()
-        .filter(|p| matches!(p.kind, Kind::Lyrico | Kind::FoliumSource))
+        .filter(|p| {
+            matches!(
+                p.kind,
+                Kind::Lyrico | Kind::FoliumSource | Kind::NativeRust | Kind::HttpAdapter
+            )
+        })
         .collect::<Vec<_>>();
     let mut plugins = plugins;
     plugins
@@ -597,6 +688,11 @@ pub async fn best_lyrics_ranked(song: &Song, settings: &AppSettings) -> Result<(
 pub(crate) fn decode_lyrics(value: &Value, settings: &AppSettings) -> Option<String> {
     if let Some(t) = value.as_str() {
         return Some(lyrics::clean_import(t));
+    }
+    for key in ["lyric", "lyrics", "lrc", "rawTtml", "raw_ttml"] {
+        if let Some(text) = value[key].as_str().filter(|text| !text.trim().is_empty()) {
+            return Some(lyrics::clean_import(text));
+        }
     }
     // Raw formats are authoritative; conversion preserves TTML groups and ruby.
     for key in [
@@ -750,11 +846,48 @@ pub(crate) async fn search_downloads_for_platform(
                 && plugin.supports("musicUrl")
         })
         .collect::<Vec<_>>();
+    let adapter_plugins = catalog()
+        .plugins
+        .into_iter()
+        .filter(|plugin| {
+            matches!(plugin.kind, Kind::NativeRust | Kind::HttpAdapter)
+                && plugin.supports("searchSongs")
+                && plugin.supports("musicUrl")
+                && only_platform.is_none_or(|selected| {
+                    selected.eq_ignore_ascii_case(&plugin.id)
+                        || selected.eq_ignore_ascii_case("native")
+                            && plugin.kind == Kind::NativeRust
+                        || selected.eq_ignore_ascii_case("http") && plugin.kind == Kind::HttpAdapter
+                })
+        })
+        .collect::<Vec<_>>();
+    let mut adapter_results = Vec::new();
+    let mut adapter_failures = Vec::new();
+    for result in futures_util::future::join_all(
+        adapter_plugins
+            .iter()
+            .cloned()
+            .map(|plugin| search_adapter(plugin, keyword)),
+    )
+    .await
+    {
+        match result {
+            Ok(songs) => adapter_results.extend(songs),
+            Err(error) => adapter_failures.push(error),
+        }
+    }
     let folium_platform_match = only_platform.is_some_and(|selected| {
         selected.eq_ignore_ascii_case("folium")
             || folium_plugins
                 .iter()
                 .any(|plugin| selected.eq_ignore_ascii_case(&plugin.id))
+    });
+    let adapter_platform_match = only_platform.is_some_and(|selected| {
+        adapter_plugins.iter().any(|plugin| {
+            selected.eq_ignore_ascii_case(&plugin.id)
+                || selected.eq_ignore_ascii_case("native") && plugin.kind == Kind::NativeRust
+                || selected.eq_ignore_ascii_case("http") && plugin.kind == Kind::HttpAdapter
+        })
     });
     let mut folium_jobs = Vec::new();
     for plugin in folium_plugins {
@@ -809,11 +942,12 @@ pub(crate) async fn search_downloads_for_platform(
                     || selected.eq_ignore_ascii_case(&sub.code)
             })
         });
-        if !standard_match && !custom_match && !folium_platform_match {
+        if !standard_match && !custom_match && !folium_platform_match && !adapter_platform_match {
             bail!("不支持的音乐平台");
         }
     }
     let mut out = folium_results;
+    out.extend(adapter_results);
     let mut failures = Vec::new();
     let mut jobs = Vec::new();
     let mut ran_catalog = false;
@@ -917,7 +1051,33 @@ pub(crate) async fn search_downloads_for_platform(
     if out.is_empty() && !folium_failures.is_empty() {
         bail!("{}", folium_failures.join("；"));
     }
+    if out.is_empty() && !adapter_failures.is_empty() {
+        bail!("{}", adapter_failures.join("；"));
+    }
     Ok(out)
+}
+
+async fn search_adapter(plugin: Plugin, keyword: &str) -> std::result::Result<Vec<Song>, String> {
+    let value = invoke(
+        plugin.clone(),
+        "searchSongs",
+        json!({"keyword":keyword,"page":1,"pageSize":30,"config":config_for(&plugin)}),
+    )
+    .await
+    .map_err(|error| format!("{}：{}", plugin.display_name(), super::diagnostic(&error)))?;
+    let rows = value
+        .as_array()
+        .or_else(|| {
+            ["items", "results", "songs", "data"]
+                .into_iter()
+                .find_map(|key| value[key].as_array())
+        })
+        .cloned()
+        .unwrap_or_else(|| vec![value]);
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| map_song(&plugin, row))
+        .collect())
 }
 
 async fn search_folium(plugin: Plugin, keyword: &str) -> std::result::Result<Vec<Song>, String> {
@@ -1151,6 +1311,21 @@ pub fn supported_qualities(song: &Song) -> Vec<AudioQuality> {
             .map(lx_quality)
             .collect();
     }
+    if matches!(song.provider_id, "native" | "http") {
+        return payload(song)
+            .ok()
+            .and_then(|data| {
+                data["song"]["qualities"]
+                    .as_array()
+                    .or_else(|| data["song"]["qualitys"].as_array())
+                    .cloned()
+            })
+            .unwrap_or_default()
+            .iter()
+            .filter_map(Value::as_str)
+            .map(lx_quality)
+            .collect();
+    }
     if song.provider_id != "lx" {
         return crate::domain::qualities_for(song.platform).to_vec();
     }
@@ -1328,7 +1503,33 @@ pub(crate) async fn resolve_with_metadata(
     if plugin.kind == Kind::FoliumSource {
         return resolve_folium(plugin, song, quality).await;
     }
+    if matches!(plugin.kind, Kind::NativeRust | Kind::HttpAdapter) {
+        return resolve_adapter(plugin, song, quality).await;
+    }
     resolve_plugin(plugin, song, quality).await
+}
+
+async fn resolve_adapter(
+    plugin: Plugin,
+    song: &Song,
+    quality: &str,
+) -> Result<(DownloadDescriptor, Value)> {
+    let response = invoke(
+        plugin.clone(),
+        "musicUrl",
+        json!({
+            "song": request_song(song, &plugin.id),
+            "quality": quality,
+            "config": config_for(&plugin),
+        }),
+    )
+    .await?;
+    let (mut descriptor, metadata) = descriptor_from_reply(song, quality, response)?;
+    let probed_size = probe_audio_url(&descriptor.url).await?;
+    if descriptor.size_bytes.is_none() {
+        descriptor.size_bytes = probed_size;
+    }
+    Ok((descriptor, metadata))
 }
 
 async fn resolve_folium(

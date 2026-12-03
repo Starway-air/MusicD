@@ -19,6 +19,22 @@ pub fn execute(request: Request) -> Result<Value> {
     execute_with_limit(request, Duration::from_secs(30))
 }
 fn execute_with_limit(request: Request, limit: Duration) -> Result<Value> {
+    if request.plugin.kind == Kind::NativeRust {
+        let artifact_path = request.plugin.manifest["artifactPath"]
+            .as_str()
+            .context("原生插件 manifest 缺少 artifactPath")?;
+        let path = std::path::Path::new(artifact_path);
+        let transport = match request.plugin.manifest["transport"].as_str() {
+            Some(value) => serde_json::from_value::<native::NativePluginTransport>(json!(value))?,
+            None => native::detect_transport(path)?,
+        };
+        let config = request
+            .argument
+            .get("config")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        return native::invoke_native(path, transport, &request.method, &request.argument, &config);
+    }
     let runtime = Runtime::new()?;
     runtime.set_memory_limit(96 * 1024 * 1024);
     runtime.set_max_stack_size(1024 * 1024);

@@ -291,6 +291,40 @@ pub(crate) fn fetch_plugins(
     })
 }
 pub(crate) async fn parse(data: Vec<u8>, subscription: Option<String>) -> Result<Vec<Plugin>> {
+    if let Ok(spec) = serde_json::from_slice::<http_adapter::HttpAdapterSpec>(&data)
+        && http_adapter::validate_spec(&spec).is_ok()
+    {
+        let config_fields = spec
+            .config_fields
+            .iter()
+            .map(|field| {
+                json!({
+                    "key": field.key,
+                    "label": field.label,
+                    "type": if field.secret { "password" } else { "text" },
+                    "secret": field.secret,
+                    "required": field.required,
+                    "placeholder": field.placeholder,
+                    "defaultValue": if field.secret { Value::Null } else { json!(field.default_value) },
+                })
+            })
+            .collect::<Vec<_>>();
+        let manifest = json!({
+            "id": spec.id,
+            "name": spec.name,
+            "versionName": spec.version,
+            "description": spec.description,
+            "capabilities": spec.endpoints.keys().collect::<Vec<_>>(),
+            "configFields": config_fields,
+            "httpAdapter": serde_json::to_value(&spec)?,
+        });
+        return Ok(vec![make(
+            Kind::HttpAdapter,
+            manifest,
+            String::new(),
+            subscription,
+        )?]);
+    }
     if data.starts_with(b"PK") {
         let folium = tokio::task::spawn_blocking({
             let data = data.clone();
@@ -351,6 +385,56 @@ pub(crate) async fn parse(data: Vec<u8>, subscription: Option<String>) -> Result
             subscription,
         )?])
     }
+}
+
+pub async fn import_native_plugin(path: PathBuf) -> Result<Plugin> {
+    let (canonical_path, transport) = tokio::task::spawn_blocking(move || {
+        let canonical_path = std::fs::canonicalize(path)?;
+        let transport = native::detect_transport(&canonical_path)?;
+        Ok::<_, anyhow::Error>((canonical_path, transport))
+    })
+    .await??;
+    let inspection_manifest = json!({
+        "id": "native.inspect",
+        "name": "Native plugin inspection",
+        "versionName": "1.0.0",
+        "capabilities": [],
+        "artifactPath": canonical_path.to_string_lossy(),
+        "transport": transport,
+    });
+    let inspection_plugin = make(Kind::NativeRust, inspection_manifest, String::new(), None)?;
+    let mut manifest =
+        super::invoke_with_explicit_config(inspection_plugin, "inspect", json!({"config":{}}))
+            .await?;
+    if manifest["abi_version"].as_u64() != Some(native::EXPECTED_ABI_VERSION as u64) {
+        bail!("原生插件 ABI 版本不兼容");
+    }
+    if manifest.get("versionName").is_none() {
+        manifest["versionName"] = manifest["version"].clone();
+    }
+    if manifest.get("configFields").is_none() {
+        manifest["configFields"] = manifest
+            .get("config_fields")
+            .cloned()
+            .unwrap_or_else(|| json!([]));
+    }
+    if let Some(fields) = manifest["configFields"].as_array_mut() {
+        for field in fields {
+            if field["secret"] == true {
+                field["defaultValue"] = Value::Null;
+                continue;
+            }
+            if field.get("defaultValue").is_none() {
+                field["defaultValue"] = field.get("default_value").cloned().unwrap_or(Value::Null);
+            }
+        }
+    }
+    manifest["artifactPath"] = json!(canonical_path.to_string_lossy());
+    manifest["transport"] = serde_json::to_value(transport)?;
+    let mut plugin = make(Kind::NativeRust, manifest, String::new(), None)?;
+    validate(&mut plugin).await?;
+    change(|catalog| merge_imported_plugins(catalog, vec![plugin.clone()]))?;
+    Ok(plugin)
 }
 
 pub(crate) async fn parse_folium_bytes(data: Vec<u8>) -> Result<Option<Vec<Plugin>>> {
@@ -673,6 +757,47 @@ pub(crate) async fn validate_plugin(plugin: &mut Plugin) -> Result<()> {
 }
 
 async fn validate_inner(plugin: &mut Plugin, use_saved_config: bool) -> Result<()> {
+    if plugin.kind == Kind::HttpAdapter {
+        let spec: http_adapter::HttpAdapterSpec =
+            serde_json::from_value(plugin.manifest["httpAdapter"].clone())?;
+        http_adapter::validate_spec(&spec)?;
+        return Ok(());
+    }
+    if plugin.kind == Kind::NativeRust {
+        let artifact_path = plugin.manifest["artifactPath"]
+            .as_str()
+            .context("原生插件 manifest 缺少 artifactPath")?;
+        ensure!(
+            std::path::Path::new(artifact_path).is_file(),
+            "原生插件文件不存在"
+        );
+        ensure!(
+            plugin.manifest["abi_version"].as_u64() == Some(native::EXPECTED_ABI_VERSION as u64),
+            "原生插件 manifest ABI 版本无效"
+        );
+        ensure!(
+            plugin.manifest["id"].as_str() == Some(plugin.id.as_str())
+                && plugin.manifest["name"].as_str().is_some()
+                && plugin.manifest["version"].as_str().is_some(),
+            "原生插件 manifest 字段无效"
+        );
+        if let Some(transport) = plugin.manifest.get("transport") {
+            let _: native::NativePluginTransport = serde_json::from_value(transport.clone())?;
+        } else {
+            native::detect_transport(std::path::Path::new(artifact_path))?;
+        }
+        ensure!(
+            plugin.capabilities.iter().any(|capability| [
+                "searchSongs",
+                "getLyrics",
+                "searchCovers",
+                "musicUrl"
+            ]
+            .contains(&capability.as_str())),
+            "原生插件没有支持的能力"
+        );
+        return Ok(());
+    }
     invoke(plugin.clone(), "syntax", json!({})).await?;
     let mut inspect_argument = json!({"config":null});
     if plugin.kind == Kind::FoliumSource {

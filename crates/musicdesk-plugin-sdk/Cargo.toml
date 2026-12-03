@@ -1,0 +1,10 @@
+[package]
+name = "musicdesk-plugin-sdk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "MusicDesk dynamic source plugin SDK"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

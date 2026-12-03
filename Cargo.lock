@@ -4426,6 +4426,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "musicdesk-plugin-sdk"
+version = "1.0.3"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "naga"
 version = "25.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

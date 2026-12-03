@@ -124,9 +124,11 @@ GPUI 可滚动容器需先受外层 `flex_1 + min_h_0 + overflow_hidden` 约束�
 | 2026-11-27 | 内置 AI 编写自定义动作和流程常出现运行时报错，用户体验差 | 放宽至 120 轮、`save_action` 即时编译检查，新增 `verify_action_sandbox` / `verify_workflow_sandbox` 隔离试跑自测 | 在交付给用户前暴露脚本语法、输出端口缺失、`$from` 绑定与权限预检问题 | 沙箱使用样例文件与 `dry_run`，不能替代真实在线网络 API 实测 | 已实施 |
 | 2026-11-27 | 下载文件命名写死 `{title}-{artist}.{format}`，且队列与工作台各自持有 `DownloadManager` | 引入 `download_filename_template` + `DownloadFolderMode`，并统一注入队列、`host_api.rs` 与 `workbench/run_plan.rs` | 满足常见曲库命名与按歌手/专辑归档需求，保证所有下载入口与预检路径一致 | 命名模板仅限受控字段与 Windows 安全字符清洗，不支持任意脚本表达式 | 已实施 |
 
+| 2026-12-03 | 工作台脚本仅有独立进程隔离、缺少 OS 级安全沙箱与目录/定时自动触发，且来源扩展仅支持 JS 引擎 | 阶段一新增 `workbench/os_sandbox.rs`（Windows Job Object / macOS Seatbelt）与 `workbench/triggers.rs`（目录监视、防循环账本与定时触发）；阶段二新增 `crates/musicdesk-plugin-sdk`（C-ABI 动态库 + stdio JSON-RPC 双形态）、`plugins/native.rs`、`plugins/builtin_registry.rs`（11 内置源统一描述符/注册表）与 `plugins/http_adapter.rs`（声明式 HTTP/JSONPath 协议引擎与设置页实时测试）；同步重构应用内更新 UI 对齐 `quiet.md` 并修复重启更新卡死 | 零新增外部依赖保持 `--locked` 离线可构建；同时补齐 OS 沙箱、自动触发、原生插件、声明式 HTTP 协议源与可靠自更新闭环 | 扩展包批量导出目前对原生二进制和自定义 HTTP 规格仍保持最小兼容；商业代码签名与 Linux 验收仍待后续 | 已实施 |
+
 ## 当前未交付能力
 
-- 完整 Rust 动态来源插件 SDK（C-ABI 动态库 + 独立可执行双形态）、所有内置来源迁移和声明式 HTTP/JSONPath 协议适配（规划为二期）。
 - Linux 整套构建和交互验收、Windows/Apple 商业发布代码签名与公证证书。
+- 声明式 HTTP 协议源的可视化表单新建向导与扩展包 ZIP 内原生二进制/HTTP 规格双向打包（当前支持 JSON 文件导入、设置页表单配置与实时端点测试）。
 
 不要把接口草案、布局探针或在线单次样本写成这些能力已经完成的证据。最新可复现验证与当前交接状态见 [handoff.md](handoff.md)。
