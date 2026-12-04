@@ -129,7 +129,7 @@ mod tests {
         assert_eq!(choice_value(" value = "), "value");
         assert_eq!(choice_value(" = "), "=");
         assert_eq!(
-            parse_choice_options(&[" ".into(), "=label".into(), "A".into()]),
+            parse_choice_options(&[" ".into(), "\t".into(), "A".into()]),
             vec![ChoiceOption {
                 value: "A".into(),
                 label: "A".into(),
