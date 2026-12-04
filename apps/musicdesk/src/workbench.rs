@@ -3,6 +3,7 @@ pub(crate) mod action_catalog;
 pub(crate) mod action_source;
 pub(crate) mod assistant;
 mod auto_layout;
+pub(crate) mod choice_options;
 pub(crate) mod draft;
 mod file_list;
 pub(crate) mod flow_editor;
@@ -1660,7 +1661,12 @@ impl crate::MusicDesk {
                 window,
                 cx,
             ),
-            choices: make_input("选项以 | 分隔", input.choices.join(" | "), window, cx),
+            choices: make_input(
+                "选项以 | 分隔（可写 实际值=中文别名）",
+                input.choices.join(" | "),
+                window,
+                cx,
+            ),
             validation: ValidationEditor {
                 min: make_input(
                     "留空不限",
@@ -4277,7 +4283,7 @@ fn action_input_default(input: &ActionInput) -> Option<serde_json::Value> {
             InputKind::Choice => input
                 .choices
                 .first()
-                .cloned()
+                .map(|first| choice_options::choice_value(first).to_owned())
                 .map(serde_json::Value::String),
             _ => None,
         };
@@ -4294,21 +4300,15 @@ fn action_input_default(input: &ActionInput) -> Option<serde_json::Value> {
         }
         InputKind::Number => configured_field_value(input, value).ok().flatten(),
         InputKind::Boolean => value.parse::<bool>().ok().map(serde_json::Value::Bool),
-        InputKind::Choice => input
-            .choices
-            .contains(value)
+        InputKind::Choice => choice_options::has_choice_value(&input.choices, value)
             .then(|| serde_json::Value::String(value.clone())),
         InputKind::MultiChoice => value
             .split('|')
             .map(str::trim)
             .filter(|v| !v.is_empty())
             .map(|v| {
-                input
-                    .choices
-                    .iter()
-                    .find(|choice| *choice == v)
-                    .cloned()
-                    .map(serde_json::Value::String)
+                choice_options::has_choice_value(&input.choices, v)
+                    .then(|| serde_json::Value::String(v.to_owned()))
             })
             .collect::<Option<Vec<_>>>()
             .map(serde_json::Value::Array),
@@ -8227,13 +8227,17 @@ fn validate_input_definition(input: &ActionInput) -> Result<()> {
         rules.check_schema(input.kind)?;
     }
     if matches!(input.kind, InputKind::Choice | InputKind::MultiChoice) {
-        let choices: HashSet<_> = input.choices.iter().map(String::as_str).collect();
+        let choices: HashSet<_> = input
+            .choices
+            .iter()
+            .map(|value| choice_options::choice_value(value))
+            .collect();
         if input.choices.is_empty()
             || input.choices.len() > 64
             || input
                 .choices
                 .iter()
-                .any(|value| value.trim().is_empty() || value.len() > 256)
+                .any(|value| choice_options::choice_value(value).is_empty() || value.len() > 256)
             || choices.len() != input.choices.len()
         {
             bail!("枚举参数必须声明不重复的非空选项：{}", input.label);

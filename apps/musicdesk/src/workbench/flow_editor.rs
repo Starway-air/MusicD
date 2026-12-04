@@ -2933,22 +2933,26 @@ impl crate::MusicDesk {
                             let button_label = if current.is_empty() {
                                 "选择…".to_string()
                             } else {
-                                current.clone()
+                                super::choice_options::display_label_for_value(
+                                    &input.choices,
+                                    &current,
+                                )
                             };
                             ui::SelectButton::new(("workbench-choice", input_index), button_label)
                                 .flex_1()
                                 .min_w(px(140.))
                                 .popup_menu({
-                                    let choices = input.choices.clone();
+                                    let options =
+                                        super::choice_options::parse_choice_options(&input.choices);
                                     let input_id = input.id.clone();
                                     move |mut menu, _, _| {
-                                        for value in &choices {
+                                        for opt in &options {
                                             menu = menu.menu_with_check(
-                                                value.clone(),
-                                                value == &current,
+                                                opt.label.clone(),
+                                                opt.value == current,
                                                 Box::new(WorkbenchSetChoice {
                                                     input_id: input_id.clone(),
-                                                    value: value.clone(),
+                                                    value: opt.value.clone(),
                                                 }),
                                             );
                                         }
@@ -2965,23 +2969,25 @@ impl crate::MusicDesk {
                                     super::selected_choices(field.read(cx).value().as_str())
                                 })
                                 .unwrap_or_default();
+                            let options =
+                                super::choice_options::parse_choice_options(&input.choices);
                             div()
                                 .flex()
                                 .flex_wrap()
                                 .gap(px(6.))
-                                .children(input.choices.iter().enumerate().map(
-                                    |(choice_index, choice)| {
-                                        let active = selected.contains(choice);
+                                .children(options.into_iter().enumerate().map(
+                                    |(choice_index, opt)| {
+                                        let active = selected.contains(&opt.value);
                                         let mut next = selected.clone();
                                         if active {
-                                            next.retain(|value| value != choice);
+                                            next.retain(|value| value != &opt.value);
                                         } else {
-                                            next.push(choice.clone());
+                                            next.push(opt.value.clone());
                                         }
                                         let field = field.clone();
                                         ui::filter_chip(
                                             ("workbench-multi", input_index * 100 + choice_index),
-                                            choice.clone(),
+                                            opt.label,
                                             active,
                                         )
                                         .on_click(move |_, window, cx| {

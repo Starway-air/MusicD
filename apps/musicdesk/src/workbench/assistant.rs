@@ -1578,7 +1578,7 @@ impl ToolAgentWorkspace {
                         super::InputKind::Choice => json!(
                             def.choices
                                 .first()
-                                .cloned()
+                                .map(|c| super::choice_options::choice_value(c).to_owned())
                                 .unwrap_or_else(|| "default".into())
                         ),
                         super::InputKind::MultiChoice => json!([]),
@@ -1717,7 +1717,7 @@ impl ToolAgentWorkspace {
                         super::InputKind::Choice => json!(
                             def.choices
                                 .first()
-                                .cloned()
+                                .map(|c| super::choice_options::choice_value(c).to_owned())
                                 .unwrap_or_else(|| "default".into())
                         ),
                         super::InputKind::MultiChoice => json!([]),

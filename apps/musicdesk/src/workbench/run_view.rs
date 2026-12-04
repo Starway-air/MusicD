@@ -809,28 +809,27 @@ impl MusicDesk {
                 .into_any_element()
             }
             InputKind::Choice => {
-                if param.choices.len() <= 6 {
+                let options = super::choice_options::parse_choice_options(&param.choices);
+                if options.len() <= 6 {
                     div()
                         .id(("run-choice-chips", index))
                         .flex()
                         .flex_wrap()
                         .gap(px(6.))
-                        .children(param.choices.iter().cloned().enumerate().map(
-                            |(choice_index, choice)| {
-                                let field = field.clone();
-                                let selected = current == choice;
-                                ui::choice_chip(
-                                    ("run-choice-pill", index * 100 + choice_index),
-                                    choice.clone(),
-                                    selected,
-                                )
-                                .on_click(move |_, window, cx| {
-                                    field.update(cx, |input, cx| {
-                                        input.set_value(choice.clone(), window, cx)
-                                    });
-                                })
-                            },
-                        ))
+                        .children(options.into_iter().enumerate().map(|(choice_index, opt)| {
+                            let field = field.clone();
+                            let selected = current == opt.value;
+                            ui::choice_chip(
+                                ("run-choice-pill", index * 100 + choice_index),
+                                opt.label,
+                                selected,
+                            )
+                            .on_click(move |_, window, cx| {
+                                field.update(cx, |input, cx| {
+                                    input.set_value(opt.value.clone(), window, cx)
+                                });
+                            })
+                        }))
                         .into_any_element()
                 } else {
                     let id = param.id.clone();
@@ -841,7 +840,10 @@ impl MusicDesk {
                             if current.is_empty() {
                                 "请选择…".to_string()
                             } else {
-                                current.clone()
+                                super::choice_options::display_label_for_value(
+                                    &param.choices,
+                                    &current,
+                                )
                             },
                         )
                         .w_full()
@@ -867,18 +869,18 @@ impl MusicDesk {
                                 .flex()
                                 .flex_wrap()
                                 .gap(px(6.))
-                                .children(param.choices.iter().cloned().enumerate().map(
-                                    |(choice_index, choice)| {
+                                .children(options.into_iter().enumerate().map(
+                                    |(choice_index, opt)| {
                                         let field = field.clone();
                                         ui::choice_chip(
                                             ("run-option", choice_index),
-                                            choice.clone(),
-                                            current == choice,
+                                            opt.label,
+                                            current == opt.value,
                                         )
                                         .on_click(
                                             cx.listener(move |this, _, window, cx| {
                                                 field.update(cx, |input, cx| {
-                                                    input.set_value(choice.clone(), window, cx)
+                                                    input.set_value(opt.value.clone(), window, cx)
                                                 });
                                                 if let Some(dialog) =
                                                     this.workbench_run_dialog.as_mut()
@@ -897,36 +899,31 @@ impl MusicDesk {
             }
             InputKind::MultiChoice => {
                 let selected = selected_choices(&current);
+                let options = super::choice_options::parse_choice_options(&param.choices);
                 div()
                     .id(("run-many", index))
                     .flex()
                     .flex_wrap()
                     .gap(px(6.))
-                    .children(param.choices.iter().cloned().enumerate().map(
-                        |(choice_index, choice)| {
-                            let field = field.clone();
-                            let active = selected.contains(&choice);
-                            ui::filter_chip(
-                                ("run-many-value", index * 100 + choice_index),
-                                choice.clone(),
-                                active,
-                            )
-                            .on_click(move |_, window, cx| {
-                                let mut values = selected_choices(field.read(cx).value().as_str());
-                                values.retain(|value| value != &choice);
-                                if !active {
-                                    values.push(choice.clone());
-                                }
-                                field.update(cx, |input, cx| {
-                                    input.set_value(
-                                        serde_json::json!(values).to_string(),
-                                        window,
-                                        cx,
-                                    )
-                                });
-                            })
-                        },
-                    ))
+                    .children(options.into_iter().enumerate().map(|(choice_index, opt)| {
+                        let field = field.clone();
+                        let active = selected.contains(&opt.value);
+                        ui::filter_chip(
+                            ("run-many-value", index * 100 + choice_index),
+                            opt.label,
+                            active,
+                        )
+                        .on_click(move |_, window, cx| {
+                            let mut values = selected_choices(field.read(cx).value().as_str());
+                            values.retain(|value| value != &opt.value);
+                            if !active {
+                                values.push(opt.value.clone());
+                            }
+                            field.update(cx, |input, cx| {
+                                input.set_value(serde_json::json!(values).to_string(), window, cx)
+                            });
+                        })
+                    }))
                     .into_any_element()
             }
             InputKind::File | InputKind::Folder => {

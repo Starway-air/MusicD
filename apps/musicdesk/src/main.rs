@@ -36,6 +36,7 @@ mod qrc;
 mod search_order;
 mod selection;
 mod settings;
+mod single_instance;
 #[cfg(debug_assertions)]
 mod smoke;
 mod smooth_scroll;
@@ -2850,6 +2851,9 @@ fn main() {
     if let Some(code) = file_actions::helper_entry() {
         std::process::exit(code);
     }
+    let Some(_single_instance) = single_instance::acquire() else {
+        return;
+    };
     std::panic::set_hook(Box::new(|info| {
         let path = settings::settings_path().with_file_name("crash.log");
         if let Some(parent) = path.parent() {

@@ -1,4 +1,4 @@
-use super::{ActionInput, InputKind};
+use super::{ActionInput, InputKind, choice_options};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
@@ -304,7 +304,7 @@ pub(super) fn valid_arguments(value: &Value) -> bool {
 fn is_choice(input: &ActionInput, value: &Value) -> bool {
     value
         .as_str()
-        .is_some_and(|choice| input.choices.iter().any(|candidate| candidate == choice))
+        .is_some_and(|choice| choice_options::has_choice_value(&input.choices, choice))
 }
 
 pub(super) fn field_value(input: &ActionInput, text: &str) -> Result<Option<Value>> {
@@ -391,5 +391,18 @@ mod tests {
                 "请选择曲目文件名"
             );
         }
+    }
+
+    #[test]
+    fn choice_validation_accepts_alias_options_by_actual_value() {
+        let mut single = input(InputKind::Choice, InputValidation::default());
+        single.choices = vec!["blank_only=仅补充空白".into()];
+        assert!(field_value(&single, "blank_only").is_ok());
+        assert!(field_value(&single, "仅补充空白").is_err());
+
+        let mut multiple = input(InputKind::MultiChoice, InputValidation::default());
+        multiple.choices = vec!["blank_only=仅补充空白".into()];
+        assert!(field_value(&multiple, "[\"blank_only\"]").is_ok());
+        assert!(field_value(&multiple, "[\"仅补充空白\"]").is_err());
     }
 }

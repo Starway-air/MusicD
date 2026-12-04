@@ -191,6 +191,15 @@ embedded_icons!(
 
 const APP_ICON_PNG: &[u8] = include_bytes!("../assets/app-icon-128.png");
 
+/// Cached embedded application icon for `img(ui::app_icon_image())`.
+pub fn app_icon_image() -> std::sync::Arc<Image> {
+    static ICON: std::sync::OnceLock<std::sync::Arc<Image>> = std::sync::OnceLock::new();
+    ICON.get_or_init(|| {
+        std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, APP_ICON_PNG.to_vec()))
+    })
+    .clone()
+}
+
 pub struct Assets;
 
 impl AssetSource for Assets {
@@ -2048,14 +2057,11 @@ pub fn group(title: Option<&'static str>, rows: Vec<AnyElement>) -> Div {
         .children(title.map(|title| {
             div()
                 .w_full()
-                .min_w_0()
                 .px(px(4.))
                 .text_size(px(13.))
                 .line_height(px(18.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(tokens::text_secondary())
-                .whitespace_nowrap()
-                .truncate()
                 .child(title)
         }))
         .child(

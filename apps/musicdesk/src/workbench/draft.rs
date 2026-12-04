@@ -104,7 +104,12 @@ pub(super) fn check_bindings(flow: &Workflow, revisions: &[CustomAction]) -> Res
                 .with_context(|| format!("{} 引用了已移除的运行输入 {id}", field.label))?;
             if input.kind.canonical() != field.kind.canonical()
                 || (field.required && !input.required)
-                || input.choices.iter().any(|c| !field.choices.contains(c))
+                || input.choices.iter().any(|c| {
+                    !super::choice_options::has_choice_value(
+                        &field.choices,
+                        super::choice_options::choice_value(c),
+                    )
+                })
             {
                 bail!("运行输入 {} 与动作参数 {} 不兼容", input.label, field.label);
             }

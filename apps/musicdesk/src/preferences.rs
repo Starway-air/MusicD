@@ -1732,7 +1732,7 @@ impl MusicDesk {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(img("app-icon.png").size_full()),
+                            .child(img(ui::app_icon_image()).size_full()),
                     )
                     .child(
                         div()

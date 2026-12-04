@@ -55,18 +55,16 @@ impl crate::MusicDesk {
         let field = &input.default_value;
         let current = field.read(cx).value().trim().to_string();
         let choices = input.choices.read(cx).value();
-        let options: Vec<_> = split_choices(choices.as_ref()).collect();
+        let options: Vec<_> = split_choices(choices.as_ref())
+            .map(super::choice_options::parse_choice_option)
+            .collect();
         match input.kind {
             InputKind::Boolean | InputKind::Choice => {
                 let mut choices = vec![(String::new(), "不指定默认值".into())];
                 if input.kind == InputKind::Boolean {
                     choices.extend([("true".into(), "是".into()), ("false".into(), "否".into())]);
                 } else {
-                    choices.extend(
-                        options
-                            .into_iter()
-                            .map(|value| (value.into(), value.into())),
-                    );
+                    choices.extend(options.into_iter().map(|opt| (opt.value, opt.label)));
                 }
                 let title = choices
                     .iter()
@@ -98,7 +96,7 @@ impl crate::MusicDesk {
                 let invalid: Vec<_> = selected
                     .iter()
                     .copied()
-                    .filter(|value| !options.contains(value))
+                    .filter(|value| !options.iter().any(|opt| opt.value == *value))
                     .collect();
                 div()
                     .id((id, index))
@@ -115,20 +113,20 @@ impl crate::MusicDesk {
                     .when(!selected.is_empty(), |row| {
                         row.child(ui_button_clear(scope, index, cx))
                     })
-                    .children(options.into_iter().enumerate().map(|(position, value)| {
-                        let checked = selected.contains(&value);
+                    .children(options.into_iter().enumerate().map(|(position, opt)| {
+                        let checked = selected.iter().any(|part| *part == opt.value);
                         let new_value = if checked {
                             selected
                                 .iter()
                                 .copied()
-                                .filter(|part| *part != value)
+                                .filter(|part| *part != opt.value)
                                 .collect::<Vec<_>>()
                                 .join("|")
                         } else {
                             selected
                                 .iter()
                                 .copied()
-                                .chain(std::iter::once(value))
+                                .chain(std::iter::once(opt.value.as_str()))
                                 .collect::<Vec<_>>()
                                 .join("|")
                         };
@@ -142,7 +140,7 @@ impl crate::MusicDesk {
                                 "input-default-option",
                                 (scope as usize) * 10000 + index * 100 + position,
                             ),
-                            value.to_owned(),
+                            opt.label,
                             checked,
                         )
                         .on_click(cx.listener(
