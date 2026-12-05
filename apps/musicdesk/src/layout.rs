@@ -461,23 +461,56 @@ impl MusicDesk {
         }
     }
 
-    /// quiet.md-style header update pill: appears only once a new version is verified
-    /// and ready to install; one click restarts into it.
+    /// quiet.md-style header update pill:
+    /// - `Available`: "更新" (click to download)
+    /// - `Downloading`: fixed-width capsule filled left-to-right behind a live moving wave (`ui::wave_fill`)
+    /// - `Ready`: "重启更新" (click to restart and install)
+    /// - `Installing`: "即将更新"
     fn header_update_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         use crate::update::UpdateState;
-        let (label, tip, busy): (&'static str, SharedString, bool) = match &self.update_state {
-            UpdateState::Ready { info, .. } => (
-                "更新",
-                format!("重启后更新到 v{}", info.version).into(),
-                false,
-            ),
-            UpdateState::Installing(info) => (
-                "即将更新",
-                format!("MusicDesk 退出后安装 v{}", info.version).into(),
-                true,
-            ),
-            _ => return None,
-        };
+        let (label, tip, fill, busy, action): (SharedString, SharedString, Option<f32>, bool, u8) =
+            match &self.update_state {
+                UpdateState::Available(info) => (
+                    "更新".into(),
+                    format!("下载 MusicDesk v{}", info.version).into(),
+                    None,
+                    false,
+                    1,
+                ),
+                UpdateState::Downloading {
+                    info,
+                    downloaded,
+                    total,
+                } => {
+                    let ratio = if *total > 0 {
+                        (*downloaded as f32 / *total as f32).clamp(0., 1.)
+                    } else {
+                        0.08
+                    };
+                    (
+                        format!("{:.0}%", ratio * 100.).into(),
+                        format!("正在下载 v{}…", info.version).into(),
+                        Some(ratio.max(0.06)),
+                        true,
+                        0,
+                    )
+                }
+                UpdateState::Ready { info, .. } => (
+                    "重启更新".into(),
+                    format!("重启后更新到 v{}", info.version).into(),
+                    None,
+                    false,
+                    2,
+                ),
+                UpdateState::Installing(info) => (
+                    "即将更新".into(),
+                    format!("MusicDesk 退出后安装 v{}", info.version).into(),
+                    None,
+                    true,
+                    0,
+                ),
+                _ => return None,
+            };
         Some(
             div()
                 .id("update-pill")
@@ -503,7 +536,14 @@ impl MusicDesk {
                 })
                 .when(busy, |d| {
                     d.bg(ui::tokens::subtle())
-                        .text_color(ui::tokens::text_tertiary())
+                        .text_color(ui::tokens::text_secondary())
+                })
+                // Downloading: fixed width (no jitter as digits change), filled left-to-right behind a moving wave.
+                .when_some(fill, |d, f| {
+                    d.w(px(56.)).child(ui::wave_fill(
+                        f,
+                        Hsla::from(ui::tokens::accent()).opacity(0.22),
+                    ))
                 })
                 .child(div().relative().min_w_0().truncate().child(label))
                 .tooltip(move |_, cx| {
@@ -511,8 +551,12 @@ impl MusicDesk {
                     cx.new(|_| gpui_component::tooltip::Tooltip::new(text))
                         .into()
                 })
-                .when(!busy, |d| {
-                    d.on_click(cx.listener(|this, _, _, cx| this.install_app_update(cx)))
+                .when(action != 0, |d| {
+                    d.on_click(cx.listener(move |this, _, _, cx| match action {
+                        1 => this.download_app_update(cx),
+                        2 => this.install_app_update(cx),
+                        _ => {}
+                    }))
                 })
                 .into_any_element(),
         )

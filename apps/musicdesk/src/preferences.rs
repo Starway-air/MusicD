@@ -448,7 +448,7 @@ impl MusicDesk {
             .into_any_element(),
             ui::row(
                 "自动检查更新",
-                Some("后台静默下载新版本，就绪后在顶栏提示重启更新".into()),
+                Some("启动时静默检查，发现新版本后在顶栏显示更新胶囊".into()),
                 ui::switch("pref-auto-update", self.settings.auto_update).on_click(cx.listener(
                     |this, _, _, cx| {
                         this.settings.auto_update = !this.settings.auto_update;

@@ -2599,9 +2599,11 @@ impl MusicDesk {
                     Ok(Ok(Some(info))) => {
                         this.update_announced_version = Some(info.version.clone());
                         this.update_state = update::UpdateState::Available(info);
-                        // Like quiet.md: download quietly in the background (or immediately after manual check)
-                        // and surface the header "更新" pill once verified & ready.
-                        this.download_app_update_internal(manual, cx);
+                        // Show the header "更新" pill on automatic check (clicking it starts the
+                        // wave-fill download animation); manual check starts downloading right away.
+                        if manual {
+                            this.download_app_update_internal(true, cx);
+                        }
                     }
                     Ok(Ok(None)) => {
                         if !matches!(this.update_state, update::UpdateState::Ready { .. }) {
