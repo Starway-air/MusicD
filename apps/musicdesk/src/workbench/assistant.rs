@@ -2673,7 +2673,7 @@ mod tests {
     #[test]
     fn agent_tools_can_create_action_and_stage_workflow_draft() {
         let tools = workbench_ai_tools();
-        assert_eq!(tools.len(), 26);
+        assert_eq!(tools.len(), 27);
         for (name, field) in [
             ("save_action", "inputs"),
             ("save_workflow_draft", "runtime_inputs"),
