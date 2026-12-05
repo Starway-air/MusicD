@@ -374,6 +374,33 @@ impl crate::MusicDesk {
         self.workbench_state.action_history = state.action_history;
     }
 
+    pub(crate) fn workbench_has_unsaved_draft(&self, cx: &App) -> bool {
+        let Some(session) = self.workbench_draft.as_ref() else {
+            return false;
+        };
+        if session.epoch > 0 || !session.undo.is_empty() {
+            return true;
+        }
+        if self.workbench_state.workflows != session.original.workflows
+            || self.workbench_state.custom_actions != session.original.custom_actions
+            || self.workbench_state.action_history != session.original.action_history
+        {
+            return true;
+        }
+        let Some(original_flow) = session
+            .original
+            .workflows
+            .iter()
+            .find(|flow| Some(&flow.id) == self.workbench_selected.as_ref())
+        else {
+            return true;
+        };
+        match self.editor_flow(cx) {
+            Ok(current_flow) => &current_flow != original_flow,
+            Err(_) => true,
+        }
+    }
+
     pub(crate) fn workbench_discard_draft(&mut self) {
         if let Some(session) = self.workbench_draft.take() {
             self.restore_design(session.original);

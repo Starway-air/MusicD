@@ -820,23 +820,40 @@ impl crate::MusicDesk {
                         )
                     }),
             )
-            .child(
+            .child({
+                let has_unsaved = self.workbench_has_unsaved_draft(cx);
+                let footer_summary = if has_unsaved {
+                    format!(
+                        "未保存草稿 · {} 个步骤 · {} 条接口连线",
+                        flow.steps.len(),
+                        flow.edges.len()
+                    )
+                } else {
+                    format!(
+                        "{} 个步骤 · {} 条接口连线",
+                        flow.steps.len(),
+                        flow.edges.len()
+                    )
+                };
                 div()
                     .flex_none()
                     .children(ui::layout_probe("workbench-editor-footer"))
                     .child(ui::dialog_footer(
-                        Some(format!(
-                            "{} 个步骤 · {} 条接口连线",
-                            flow.steps.len(),
-                            flow.edges.len()
-                        )),
+                        Some(footer_summary),
                         vec![
-                            ui::button("workbench-editor-cancel", "放弃草稿")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.workbench_return_home(cx);
-                                    cx.notify();
-                                }))
-                                .into_any_element(),
+                            ui::button(
+                                "workbench-editor-cancel",
+                                if has_unsaved {
+                                    "放弃草稿"
+                                } else {
+                                    "返回"
+                                },
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.workbench_return_home(cx);
+                                cx.notify();
+                            }))
+                            .into_any_element(),
                             ui::icon_button("wb-editor-preview", "play", "预览并运行流程")
                                 .size(px(ui::metrics::PRIMARY_H))
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -850,8 +867,14 @@ impl crate::MusicDesk {
                                     }
                                 }))
                                 .into_any_element(),
-                            ui::primary_button("workbench-editor-save", "save", "保存流程")
-                                .on_click(cx.listener(|this, _, _, cx| {
+                            ui::primary_button_state(
+                                "workbench-editor-save",
+                                "save",
+                                "保存流程",
+                                has_unsaved,
+                            )
+                            .when(has_unsaved, |d| {
+                                d.on_click(cx.listener(|this, _, _, cx| {
                                     if let Err(error) = this.stage_editor(cx) {
                                         this.show_toast(
                                             &format!("流程未保存：{error:#}"),
@@ -863,10 +886,11 @@ impl crate::MusicDesk {
                                         cx.notify();
                                     }
                                 }))
-                                .into_any_element(),
+                            })
+                            .into_any_element(),
                         ],
-                    )),
-            )
+                    ))
+            })
             .children(self.flowchart_drag_overlay(cx))
             .into_any_element()
     }

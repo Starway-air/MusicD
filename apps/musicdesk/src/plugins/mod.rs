@@ -1521,27 +1521,45 @@ pub(crate) fn diagnostic(error: &anyhow::Error) -> String {
             return format!("JSON 格式错误（第 {} 行，第 {} 列）", e.line(), e.column());
         }
     }
+    let sanitize_detail = |raw: &str| -> String {
+        raw.split_whitespace()
+            .map(|part| {
+                if part.contains("http:") || part.contains("https:") || part.contains('=') {
+                    "[请求参数已隐藏]"
+                } else {
+                    part
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(220)
+            .collect()
+    };
     let text = error.to_string();
-    // Script exception text is untrusted and may contain credentials; classify it.
+    // Script exception text is untrusted and may contain credentials; redact URLs/key=val while
+    // keeping actionable failure details so both users and the workbench AI can diagnose root cause.
     if text.contains("Plugin initialization") || text.contains("SyntaxError") {
+        let detail = text
+            .split_once(':')
+            .map(|(_, rest)| sanitize_detail(rest))
+            .unwrap_or_default();
+        if !detail.is_empty() && detail != "unknown" && detail != "error" {
+            return format!("脚本初始化失败：{detail}");
+        }
         return "脚本初始化失败：语法错误或宿主接口不兼容".into();
     }
     if text.contains("Plugin call") || text.contains("Plugin job") {
+        let detail = text
+            .split_once(':')
+            .map(|(_, rest)| sanitize_detail(rest))
+            .unwrap_or_default();
+        if !detail.is_empty() && detail != "unknown" && detail != "error" {
+            return format!("脚本执行失败：{detail}");
+        }
         return "脚本执行失败：请检查插件参数和网络，或更新插件".into();
     }
-    text.split_whitespace()
-        .map(|part| {
-            if part.contains("http:") || part.contains("https:") || part.contains("=") {
-                "[请求参数已隐藏]"
-            } else {
-                part
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(240)
-        .collect()
+    sanitize_detail(&text)
 }
 
 #[cfg(test)]
@@ -1574,5 +1592,18 @@ mod package_tests {
         assert!(!reason.contains("example.invalid"));
         let error = serde_json::from_str::<serde_json::Value>("{ bad").unwrap_err();
         assert!(diagnostic(&error.into()).contains("JSON"));
+        let call_err = anyhow::anyhow!(
+            "Plugin call failed: API key invalid at https://api.example.invalid/?token=abc123"
+        );
+        let call_reason = diagnostic(&call_err);
+        assert!(call_reason.starts_with("脚本执行失败："));
+        assert!(call_reason.contains("API key invalid"));
+        assert!(!call_reason.contains("abc123"));
+        assert!(!call_reason.contains("api.example.invalid"));
+        let empty_call = anyhow::anyhow!("Plugin call failed: unknown");
+        assert_eq!(
+            diagnostic(&empty_call),
+            "脚本执行失败：请检查插件参数和网络，或更新插件"
+        );
     }
 }

@@ -2149,9 +2149,21 @@ impl RunPlan {
                         .map(|c| format!("{c:?}"))
                         .unwrap_or_else(|| "Unknown".into());
                     let msg = outcome.error.unwrap_or_else(|| "下载失败".into());
+                    let platform_label = download_stage.platform.as_deref().unwrap_or("自动");
+                    let tried_suffix = if outcome.candidates_checked.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" · 已尝试 {} 个候选", outcome.candidates_checked.len())
+                    };
                     row.add_error(
                         &download_stage.output_dir,
-                        anyhow::anyhow!("[{code}] {msg}").context(download_stage.step.clone()),
+                        anyhow::anyhow!(
+                            "[{code}] 曲目「{} - {}」（音质 {} / 平台 {platform_label}{tried_suffix}）：{msg}",
+                            track.artist,
+                            track.title,
+                            download_stage.quality,
+                        )
+                        .context(download_stage.step.clone()),
                     );
                     rows.push(row);
                 }
