@@ -3203,9 +3203,13 @@ impl crate::MusicDesk {
             if value.is_empty()
                 && input.kind == InputKind::Folder
                 && input.id == "output_dir"
-                && !self.settings.download_dir.as_os_str().is_empty()
+                && !self.settings.download_directory.as_os_str().is_empty()
             {
-                value = self.settings.download_dir.to_string_lossy().into_owned();
+                value = self
+                    .settings
+                    .download_directory
+                    .to_string_lossy()
+                    .into_owned();
             }
             let placeholder = input
                 .placeholder
@@ -3526,6 +3530,12 @@ impl crate::MusicDesk {
                     Ok(())
                 })??;
                 let execution_flow = flow.clone();
+                let retry_plan = plan.download_stage.clone().map(|stage| RunPlan {
+                    playlist_tracks: plan.playlist_tracks.clone(),
+                    download_stage: Some(stage),
+                    operation_count: plan.operation_count,
+                    ..RunPlan::default()
+                });
                 runtime
                     .spawn_blocking(move || {
                         let report = plan.execute_with_progress(
@@ -3534,7 +3544,7 @@ impl crate::MusicDesk {
                             Some(&settings),
                             grant.as_ref(),
                         )?;
-                        Ok::<_, anyhow::Error>((report, plan))
+                        Ok::<_, anyhow::Error>((report, retry_plan))
                     })
                     .await
                     .context("工作流执行任务异常")?
@@ -3542,7 +3552,7 @@ impl crate::MusicDesk {
             }
             .await;
             let (mut report, finished_plan) = match result {
-                Ok(Some((report, plan))) => (report, Some(plan)),
+                Ok(Some((report, plan))) => (report, plan),
                 Ok(None) => return,
                 Err(error) => (ExecutionReport::failure(error), None),
             };
