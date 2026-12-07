@@ -704,6 +704,7 @@ pub(super) struct PlannedDownloadStage {
     pub(super) parallelism: Option<usize>,
     pub(super) filename_template: Option<String>,
     pub(super) folder_mode: Option<String>,
+    pub(super) export_m3u8: bool,
     pub(super) connections: Option<usize>,
     track_output: Option<(String, String)>,
 }
@@ -1264,6 +1265,11 @@ impl RunPlan {
                             .map(str::trim)
                             .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("inherit"))
                             .map(str::to_owned);
+                        let export_m3u8 = resolved
+                            .parameters
+                            .get("export_m3u8")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
                         let stage = PlannedDownloadStage {
                             step: step_info.clone(),
                             output_dir: dir_path,
@@ -1277,6 +1283,7 @@ impl RunPlan {
                                 resolved.parameters.get("filename_template"),
                             ),
                             folder_mode,
+                            export_m3u8,
                             connections: super::parse_download_connections(
                                 resolved.parameters.get("connections"),
                             )?,
@@ -2193,12 +2200,20 @@ impl RunPlan {
 
             let mut rows = Vec::with_capacity(outcomes.len());
             let mut downloaded_paths = Vec::with_capacity(outcomes.len());
+            let mut m3u_entries: Vec<(&PlaylistTrack, PathBuf)> =
+                Vec::with_capacity(outcomes.len());
             let mut failed_track_indices = Vec::new();
+            let mut failed_tracks_text = Vec::new();
             let mut skipped = report.skipped;
             let mut succeeded = report.succeeded;
             for (index, outcome, downstream) in outcomes {
                 let track = &self.playlist_tracks[index];
-                let song_label = PathBuf::from(format!("{} - {}", track.artist, track.title));
+                let track_line = if track.artist.trim().is_empty() {
+                    track.title.clone()
+                } else {
+                    format!("{} - {}", track.artist, track.title)
+                };
+                let song_label = PathBuf::from(track_line.clone());
                 if outcome.ok {
                     if let Some(path) = outcome.path.clone() {
                         skipped += usize::from(outcome.reused);
@@ -2243,10 +2258,12 @@ impl RunPlan {
                         }
                         if row.error.is_some() {
                             failed_track_indices.push(index);
+                            failed_tracks_text.push(track_line);
                         } else if let Some(path) = &row.target
                             && path.is_file()
                         {
                             downloaded_paths.push(path.clone());
+                            m3u_entries.push((track, path.clone()));
                         }
                         rows.push(row);
                     }
@@ -2261,6 +2278,7 @@ impl RunPlan {
                     rows.push(row);
                 } else {
                     failed_track_indices.push(index);
+                    failed_tracks_text.push(track_line);
                     let mut row = PreviewRow::success(song_label, None);
                     let code = outcome
                         .error_code
@@ -2287,11 +2305,49 @@ impl RunPlan {
                     rows.push(row);
                 }
             }
+            if download_stage.export_m3u8 && !m3u_entries.is_empty() {
+                let m3u_stem = playlist_title
+                    .and_then(sanitize_playlist_folder_name)
+                    .unwrap_or_else(|| "playlist".into());
+                let m3u_path = effective_output_dir.join(format!("{m3u_stem}.m3u8"));
+                let mut m3u_content = String::from("#EXTM3U\n");
+                for (track, path) in &m3u_entries {
+                    let duration = track.duration_seconds.map(|s| s as i64).unwrap_or(-1);
+                    let display = if track.artist.trim().is_empty() {
+                        track.title.clone()
+                    } else {
+                        format!("{} - {}", track.artist, track.title)
+                    };
+                    let rel = path
+                        .strip_prefix(&effective_output_dir)
+                        .unwrap_or(path)
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    m3u_content.push_str(&format!("#EXTINF:{duration},{display}\n{rel}\n"));
+                }
+                if fs::write(&m3u_path, m3u_content.as_bytes()).is_ok() {
+                    let mut m3u_row = PreviewRow::success(
+                        PathBuf::from(format!("歌单列表 · {m3u_stem}.m3u8")),
+                        Some(m3u_path.clone()),
+                    );
+                    m3u_row.log.push(RunLogEntry::for_step(
+                        &download_stage.step,
+                        &m3u_path,
+                        format!("已生成 M3U8 播放列表（共 {} 首）", m3u_entries.len()),
+                    ));
+                    rows.push(m3u_row);
+                    report.outputs.insert(
+                        "m3u8_path".into(),
+                        Value::String(m3u_path.to_string_lossy().into_owned()),
+                    );
+                }
+            }
             let failed = rows.iter().filter(|row| row.error.is_some()).count();
             report.succeeded = succeeded;
             report.skipped = skipped;
             report.failed = failed;
             report.failed_track_indices = failed_track_indices;
+            report.failed_tracks_text = failed_tracks_text;
             report.output_dir = Some(effective_output_dir);
             report.outputs.insert(
                 download_stage.step.id.clone(),
@@ -3084,6 +3140,27 @@ fn playlist_track_id(value: &Value) -> Option<String> {
         .or_else(|| value.as_u64().filter(|id| *id > 0).map(|id| id.to_string()))
 }
 
+fn dedup_playlist_tracks(tracks: Vec<PlaylistTrack>) -> Vec<PlaylistTrack> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(tracks.len());
+    for mut track in tracks {
+        let key = if let (Some(p), Some(id)) = (&track.platform, &track.id) {
+            format!("id:{}:{}", p.trim().to_ascii_lowercase(), id.trim())
+        } else {
+            format!(
+                "ta:{}\u{1f}{}",
+                track.title.trim().to_lowercase(),
+                track.artist.trim().to_lowercase()
+            )
+        };
+        if seen.insert(key) {
+            track.position = Some(out.len() + 1);
+            out.push(track);
+        }
+    }
+    out
+}
+
 pub(super) fn parse_playlist_items(url_or_path: &str, limit: usize) -> Result<Vec<PlaylistTrack>> {
     let trimmed = url_or_path.trim();
     if trimmed.is_empty() {
@@ -3096,13 +3173,20 @@ pub(super) fn parse_playlist_items(url_or_path: &str, limit: usize) -> Result<Ve
             bail!("本地歌单文件超过 4 MiB 上限");
         }
         let content = fs::read_to_string(local_path)?;
-        let mut tracks = parse_playlist_text(&content, limit);
+        let mut tracks = dedup_playlist_tracks(parse_playlist_text(&content, limit));
         for track in &mut tracks {
             track.playlist_title = local_path
                 .file_stem()
                 .map(|stem| stem.to_string_lossy().into_owned());
         }
         return Ok(tracks);
+    }
+    // Allow users to paste multi-line song lists directly without saving a .txt file first.
+    if !trimmed.contains("http://") && !trimmed.contains("https://") {
+        let tracks = dedup_playlist_tracks(parse_playlist_text(trimmed, limit));
+        if !tracks.is_empty() {
+            return Ok(tracks);
+        }
     }
     let mut parsed_url = playlist_url(trimmed)?;
     let platform = playlist_platform(&parsed_url);
@@ -3199,42 +3283,44 @@ pub(super) fn parse_playlist_items(url_or_path: &str, limit: usize) -> Result<Ve
                     }
                 }
             }
-            return Ok(tracks
-                .into_iter()
-                .take(limit)
-                .enumerate()
-                .filter_map(|(index, item)| {
-                    let title = item["name"].as_str()?.trim().to_string();
-                    let artist = item["ar"]
-                        .as_array()
-                        .or_else(|| item["artists"].as_array())
-                        .map(|arr| {
-                            arr.iter()
-                                .filter_map(|a| a["name"].as_str())
-                                .collect::<Vec<_>>()
-                                .join("/")
+            return Ok(dedup_playlist_tracks(
+                tracks
+                    .into_iter()
+                    .take(limit)
+                    .enumerate()
+                    .filter_map(|(index, item)| {
+                        let title = item["name"].as_str()?.trim().to_string();
+                        let artist = item["ar"]
+                            .as_array()
+                            .or_else(|| item["artists"].as_array())
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(|a| a["name"].as_str())
+                                    .collect::<Vec<_>>()
+                                    .join("/")
+                            })
+                            .unwrap_or_default();
+                        let album = item["al"]["name"]
+                            .as_str()
+                            .or_else(|| item["album"]["name"].as_str())
+                            .unwrap_or_default()
+                            .to_string();
+                        Some(PlaylistTrack {
+                            title,
+                            artist,
+                            album,
+                            id: playlist_track_id(&item["id"]),
+                            platform: Some("netease".into()),
+                            duration_seconds: item["dt"]
+                                .as_u64()
+                                .or_else(|| item["duration"].as_u64())
+                                .map(|ms| ms / 1000),
+                            position: Some(index + 1),
+                            playlist_title: playlist_title.map(str::to_owned),
                         })
-                        .unwrap_or_default();
-                    let album = item["al"]["name"]
-                        .as_str()
-                        .or_else(|| item["album"]["name"].as_str())
-                        .unwrap_or_default()
-                        .to_string();
-                    Some(PlaylistTrack {
-                        title,
-                        artist,
-                        album,
-                        id: playlist_track_id(&item["id"]),
-                        platform: Some("netease".into()),
-                        duration_seconds: item["dt"]
-                            .as_u64()
-                            .or_else(|| item["duration"].as_u64())
-                            .map(|ms| ms / 1000),
-                        position: Some(index + 1),
-                        playlist_title: playlist_title.map(str::to_owned),
                     })
-                })
-                .collect());
+                    .collect(),
+            ));
         }
         if platform == Some("qq") {
             let id = playlist_url_id(&parsed_url).context("无法从 QQ 音乐歌单链接提取歌单 ID")?;
@@ -3255,35 +3341,37 @@ pub(super) fn parse_playlist_items(url_or_path: &str, limit: usize) -> Result<Ve
                 .cloned()
                 .unwrap_or_default();
             let playlist_title = body["cdlist"][0]["dissname"].as_str();
-            return Ok(tracks
-                .into_iter()
-                .take(limit)
-                .enumerate()
-                .filter_map(|(index, item)| {
-                    let title = item["songname"].as_str()?.trim().to_string();
-                    let artist = item["singer"]
-                        .as_array()
-                        .map(|arr| {
-                            arr.iter()
-                                .filter_map(|a| a["name"].as_str())
-                                .collect::<Vec<_>>()
-                                .join("/")
+            return Ok(dedup_playlist_tracks(
+                tracks
+                    .into_iter()
+                    .take(limit)
+                    .enumerate()
+                    .filter_map(|(index, item)| {
+                        let title = item["songname"].as_str()?.trim().to_string();
+                        let artist = item["singer"]
+                            .as_array()
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(|a| a["name"].as_str())
+                                    .collect::<Vec<_>>()
+                                    .join("/")
+                            })
+                            .unwrap_or_default();
+                        let album = item["albumname"].as_str().unwrap_or_default().to_string();
+                        Some(PlaylistTrack {
+                            title,
+                            artist,
+                            album,
+                            id: playlist_track_id(&item["songmid"])
+                                .or_else(|| playlist_track_id(&item["songid"])),
+                            platform: Some("qq".into()),
+                            duration_seconds: item["interval"].as_u64(),
+                            position: Some(index + 1),
+                            playlist_title: playlist_title.map(str::to_owned),
                         })
-                        .unwrap_or_default();
-                    let album = item["albumname"].as_str().unwrap_or_default().to_string();
-                    Some(PlaylistTrack {
-                        title,
-                        artist,
-                        album,
-                        id: playlist_track_id(&item["songmid"])
-                            .or_else(|| playlist_track_id(&item["songid"])),
-                        platform: Some("qq".into()),
-                        duration_seconds: item["interval"].as_u64(),
-                        position: Some(index + 1),
-                        playlist_title: playlist_title.map(str::to_owned),
                     })
-                })
-                .collect());
+                    .collect(),
+            ));
         }
         let text = client
             .get(parsed_url)
@@ -3293,7 +3381,7 @@ pub(super) fn parse_playlist_items(url_or_path: &str, limit: usize) -> Result<Ve
             .error_for_status()?
             .text()
             .await?;
-        Ok(parse_playlist_text(&text, limit))
+        Ok(dedup_playlist_tracks(parse_playlist_text(&text, limit)))
     })
 }
 
@@ -4142,5 +4230,16 @@ In Too Deep
             Some("CON_")
         );
         assert_eq!(super::sanitize_playlist_folder_name("   ...  "), None);
+    }
+
+    #[test]
+    fn parse_playlist_items_accepts_direct_multiline_text_and_deduplicates() {
+        let raw = "1. 晴天 - 周杰伦\n2. 七里香 - 周杰伦\n3. 晴天 - 周杰伦\n";
+        let tracks = super::parse_playlist_items(raw, 50).unwrap();
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0].title, "晴天");
+        assert_eq!(tracks[0].position, Some(1));
+        assert_eq!(tracks[1].title, "七里香");
+        assert_eq!(tracks[1].position, Some(2));
     }
 }

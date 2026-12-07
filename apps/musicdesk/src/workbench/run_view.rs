@@ -1155,8 +1155,13 @@ impl MusicDesk {
                     .parallelism
                     .map(|n| format!(" · 并发 {n}"))
                     .unwrap_or_default();
+                let m3u_hint = if stage.export_m3u8 {
+                    " · 生成 M3U8"
+                } else {
+                    ""
+                };
                 list = list.child(subtitle(format!(
-                    "批量下载 · 音质 {}{size_hint}{parallel_hint} · 归档：{} · {} · 保存至 {}",
+                    "批量下载 · 音质 {}{size_hint}{parallel_hint} · 归档：{} · {}{m3u_hint} · 保存至 {}",
                     stage.quality,
                     stage.folder_mode_label(),
                     if stage.skip_existing {
@@ -1501,6 +1506,20 @@ impl MusicDesk {
                 })),
             );
         }
+        if !report.failed_tracks_text.is_empty() {
+            let failed_list = report.failed_tracks_text.join("\n");
+            action_bar = action_bar.child(
+                ui::icon_text_button(
+                    "run-copy-failed-tracks",
+                    "copy",
+                    format!("复制失败曲目 ({})", report.failed_tracks_text.len()),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(failed_list.clone()));
+                    this.show_toast("已复制失败曲目清单", false, cx);
+                })),
+            );
+        }
         if let Some(dir) = report.output_dir.clone() {
             action_bar = action_bar.child(
                 ui::icon_text_button("run-open-output-dir", "folder-open", "打开保存目录")
@@ -1511,6 +1530,9 @@ impl MusicDesk {
                     })),
             );
         }
+        let has_actions = (!report.failed_track_indices.is_empty() && dialog.retry_plan.is_some())
+            || !report.failed_tracks_text.is_empty()
+            || report.output_dir.is_some();
         let mut view = div()
             .flex()
             .flex_col()
@@ -1519,11 +1541,7 @@ impl MusicDesk {
                 "完成 {} · 跳过 {} · 失败 {}",
                 report.succeeded, report.skipped, report.failed
             )))
-            .when(
-                (!report.failed_track_indices.is_empty() && dialog.retry_plan.is_some())
-                    || report.output_dir.is_some(),
-                |container| container.child(action_bar),
-            );
+            .when(has_actions, |container| container.child(action_bar));
         if let Some(error) = &report.log_error {
             view = view.child(subtitle(error.clone()).text_color(ui::tokens::danger()));
         }

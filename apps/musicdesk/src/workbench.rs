@@ -615,6 +615,8 @@ pub struct WorkbenchState {
     pub workflows: Vec<Workflow>,
     pub custom_actions: Vec<CustomAction>,
     pub action_history: Vec<CustomAction>,
+    #[serde(default)]
+    pub last_run_inputs: HashMap<String, HashMap<String, String>>,
     #[serde(skip)]
     pub generation: i64,
     #[serde(skip)]
@@ -3194,12 +3196,21 @@ impl crate::MusicDesk {
             self.show_toast("请先在工作文件中选择要处理的音频文件", true, cx);
             return;
         }
+        let remembered = self.workbench_state.last_run_inputs.get(&flow.id);
         let mut fields = HashMap::new();
         for input in &flow.runtime_inputs {
-            let mut value = action_input_default(input)
-                .as_ref()
-                .map(value_to_input_text)
-                .unwrap_or_default();
+            let skip_remember =
+                input.kind == InputKind::Url || input.id.contains("playlist") || input.id == "url";
+            let mut value = (!skip_remember)
+                .then(|| remembered.and_then(|map| map.get(&input.id)).cloned())
+                .flatten()
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or_else(|| {
+                    action_input_default(input)
+                        .as_ref()
+                        .map(value_to_input_text)
+                        .unwrap_or_default()
+                });
             if value.is_empty()
                 && input.kind == InputKind::Folder
                 && input.id == "output_dir"
@@ -3429,6 +3440,7 @@ impl crate::MusicDesk {
         progress.set_stage("正在预检输入和目标路径…");
         dialog.progress = progress.clone();
         self.workbench_ui.run_log_limit = 100;
+        self.workbench_remember_run_inputs(&flow, &inputs, cx);
         cx.notify();
         let settings = self.settings.clone();
         let runtime = self.runtime.clone();
@@ -3572,6 +3584,18 @@ impl crate::MusicDesk {
             let _ = this.update(cx, |this, cx| {
                 this.workbench_running_actions.remove(&run_id);
                 this.workbench_busy = !this.workbench_running_actions.is_empty();
+                let should_refresh_library = report.succeeded > 0
+                    && report.output_dir.as_ref().is_some_and(|dir| {
+                        this.settings
+                            .library_folders
+                            .iter()
+                            .any(|folder| folder.enabled && dir.starts_with(&folder.path))
+                            || this
+                                .settings
+                                .library_directory
+                                .as_ref()
+                                .is_some_and(|lib_dir| dir.starts_with(lib_dir))
+                    });
                 if let Some(dialog) = this
                     .workbench_run_dialog
                     .as_mut()
@@ -3584,11 +3608,40 @@ impl crate::MusicDesk {
                     dialog.retry_plan = finished_plan;
                     dialog.report = Some(report);
                 }
+                if should_refresh_library {
+                    this.scan_library(cx);
+                }
                 this.workbench_load_run_history(cx);
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    fn workbench_remember_run_inputs(
+        &mut self,
+        flow: &Workflow,
+        inputs: &serde_json::Map<String, serde_json::Value>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut saved = HashMap::new();
+        for param in &flow.runtime_inputs {
+            if param.kind == InputKind::Url || param.id.contains("playlist") || param.id == "url" {
+                continue;
+            }
+            if let Some(val) = inputs.get(&param.id) {
+                let text = value_to_input_text(val);
+                if !text.trim().is_empty() {
+                    saved.insert(param.id.clone(), text);
+                }
+            }
+        }
+        if !saved.is_empty() {
+            self.workbench_state
+                .last_run_inputs
+                .insert(flow.id.clone(), saved);
+            self.workbench_persist(cx);
+        }
     }
 
     fn workbench_retry_failed_tracks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4182,6 +4235,7 @@ struct ExecutionReport {
     log_error: Option<String>,
     outputs: HashMap<String, serde_json::Value>,
     failed_track_indices: Vec<usize>,
+    failed_tracks_text: Vec<String>,
     output_dir: Option<PathBuf>,
 }
 
@@ -4956,13 +5010,14 @@ fn builtin_workflow_template(index: usize) -> Option<Workflow> {
                 runtime_inputs: vec![
                     ActionInput {
                         id: "playlist_source".into(),
-                        label: "歌单链接或 TXT 路径".into(),
+                        label: "歌单链接、路径或曲目文本".into(),
                         kind: InputKind::Text,
                         required: true,
                         advanced: false,
                         default_value: None,
                         placeholder: Some(
-                            "网易云/QQ歌单链接，或每行“歌名 - 歌手”的 .txt 文件路径".into(),
+                            "粘贴网易云/QQ歌单链接、本地 .txt/.m3u 路径，或直接粘贴多行“歌名 - 歌手”"
+                                .into(),
                         ),
                         choices: Vec::new(),
                         validation: None,
@@ -4989,6 +5044,7 @@ fn builtin_workflow_template(index: usize) -> Option<Workflow> {
                         ..template_input("musicdesk.parse_playlist", "limit")
                     },
                     template_input("musicdesk.download_tracks", "platform"),
+                    template_input("musicdesk.download_tracks", "export_m3u8"),
                 ],
                 steps: vec![
                     WorkflowStep {
@@ -5020,6 +5076,7 @@ fn builtin_workflow_template(index: usize) -> Option<Workflow> {
                             ("quality".into(), json!({"$input": "quality"})),
                             ("folder_mode".into(), json!({"$input": "folder_mode"})),
                             ("platform".into(), json!({"$input": "platform"})),
+                            ("export_m3u8".into(), json!({"$input": "export_m3u8"})),
                             ("allow_downgrade".into(), json!(true)),
                             ("skip_existing".into(), json!(true)),
                             ("target_size_mb".into(), json!(0)),
@@ -6218,7 +6275,21 @@ pub(super) async fn download_one_track(
         };
         match provider.search_enabled(&query, enabled).await {
             Ok((songs, _)) => {
+                let unhealthy_keys: HashSet<String> = crate::plugins::unhealthy_plugins(2)
+                    .into_iter()
+                    .map(|h| h.health_key)
+                    .collect();
                 let score = |s: &crate::domain::Song| -> f64 {
+                    let src_key = crate::plugins::song_source_key(s);
+                    let unhealthy_penalty = if unhealthy_keys.contains(&src_key)
+                        || src_key
+                            .split_once(':')
+                            .is_some_and(|(pid, _)| unhealthy_keys.contains(pid))
+                    {
+                        -0.6
+                    } else {
+                        0.0
+                    };
                     if track
                         .platform
                         .as_deref()
@@ -6239,7 +6310,7 @@ pub(super) async fn download_one_track(
                                     })
                         })
                     {
-                        return 2.0;
+                        return 2.0 + unhealthy_penalty;
                     }
                     let mut sc = crate::matching::similarity(title, &s.title) * 0.6;
                     if !artist.is_empty() {
@@ -6258,7 +6329,7 @@ pub(super) async fn download_one_track(
                             0.0
                         };
                     }
-                    sc
+                    sc + unhealthy_penalty
                 };
                 let mut scored: Vec<(f64, crate::domain::Song)> = songs
                     .into_iter()
@@ -9135,6 +9206,17 @@ fn builtin_action_definition(id: &str) -> Option<CustomAction> {
                     required: false,
                     advanced: true,
                     default_value: Some("true".into()),
+                    placeholder: None,
+                    validation: None,
+                    choices: Vec::new(),
+                },
+                ActionInput {
+                    id: "export_m3u8".into(),
+                    label: "同步生成 M3U8 播放列表".into(),
+                    kind: InputKind::Boolean,
+                    required: false,
+                    advanced: true,
+                    default_value: Some("false".into()),
                     placeholder: None,
                     validation: None,
                     choices: Vec::new(),
