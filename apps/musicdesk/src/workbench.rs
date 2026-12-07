@@ -3589,7 +3589,7 @@ impl crate::MusicDesk {
                         this.settings
                             .library_folders
                             .iter()
-                            .any(|folder| folder.enabled && dir.starts_with(&folder.path))
+                            .any(|folder| dir.starts_with(&folder.path))
                             || this
                                 .settings
                                 .library_directory
