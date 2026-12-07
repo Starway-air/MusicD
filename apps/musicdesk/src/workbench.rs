@@ -3530,11 +3530,12 @@ impl crate::MusicDesk {
                     Ok(())
                 })??;
                 let execution_flow = flow.clone();
-                let retry_plan = plan.download_stage.clone().map(|stage| RunPlan {
-                    playlist_tracks: plan.playlist_tracks.clone(),
-                    download_stage: Some(stage),
-                    operation_count: plan.operation_count,
-                    ..RunPlan::default()
+                let retry_plan = plan.download_stage.clone().map(|stage| {
+                    let mut retry = RunPlan::default();
+                    retry.playlist_tracks = plan.playlist_tracks.clone();
+                    retry.download_stage = Some(stage);
+                    retry.operation_count = plan.operation_count;
+                    retry
                 });
                 runtime
                     .spawn_blocking(move || {
