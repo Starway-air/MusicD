@@ -703,8 +703,60 @@ pub(super) struct PlannedDownloadStage {
     pub(super) size_policy: Option<crate::domain::SizeSelectionPolicy>,
     pub(super) parallelism: Option<usize>,
     pub(super) filename_template: Option<String>,
+    pub(super) folder_mode: Option<String>,
     pub(super) connections: Option<usize>,
     track_output: Option<(String, String)>,
+}
+
+fn sanitize_playlist_folder_name(raw: &str) -> Option<String> {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .map(|ch| {
+            if matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || ch.is_control()
+            {
+                '_'
+            } else {
+                ch
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.').trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let upper = trimmed.to_ascii_uppercase();
+    let reserved = matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
+    let safe: String = if reserved {
+        format!("{trimmed}_")
+    } else {
+        trimmed.to_owned()
+    };
+    Some(safe.chars().take(80).collect())
 }
 
 impl PlannedDownloadStage {
@@ -712,10 +764,41 @@ impl PlannedDownloadStage {
         if let Some(template) = &self.filename_template {
             base.download_filename_template.clone_from(template);
         }
+        match self.folder_mode.as_deref() {
+            Some("flat") | Some("by_playlist") => {
+                base.download_folder_mode = crate::settings::DownloadFolderMode::Flat;
+            }
+            Some("by_artist") => {
+                base.download_folder_mode = crate::settings::DownloadFolderMode::ByArtist;
+            }
+            Some("by_artist_album") => {
+                base.download_folder_mode = crate::settings::DownloadFolderMode::ByArtistAlbum;
+            }
+            _ => {}
+        }
         if let Some(connections) = self.connections {
             base.download_connections = connections;
         }
         base
+    }
+
+    pub(super) fn effective_output_dir(&self, playlist_title: Option<&str>) -> PathBuf {
+        if self.folder_mode.as_deref() == Some("by_playlist")
+            && let Some(folder) = playlist_title.and_then(sanitize_playlist_folder_name)
+        {
+            return self.output_dir.join(folder);
+        }
+        self.output_dir.clone()
+    }
+
+    pub(super) fn folder_mode_label(&self) -> &'static str {
+        match self.folder_mode.as_deref() {
+            Some("by_playlist") => "按歌单名建子目录",
+            Some("by_artist") => "按歌手分目录",
+            Some("by_artist_album") => "按歌手/专辑分目录",
+            Some("flat") => "平铺到保存目录",
+            _ => "跟随下载设置",
+        }
     }
 }
 
@@ -727,6 +810,7 @@ pub(super) struct RunPlan {
     pub(super) snapshot: Option<(PathBuf, usize)>,
     pub(super) playlist_tracks: Vec<PlaylistTrack>,
     pub(super) excluded_tracks: HashSet<usize>,
+    pub(super) existing_tracks: HashSet<usize>,
     pub(super) playlist_row_start: usize,
     pub(super) download_stage: Option<PlannedDownloadStage>,
     pub(super) downstream_steps: Vec<(WorkflowStep, CustomAction)>,
@@ -1061,7 +1145,7 @@ impl RunPlan {
                                     .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
                             })
                             .unwrap_or(50)
-                            .clamp(1, 500) as usize;
+                            .clamp(1, 1000) as usize;
                         let tracks = parse_playlist_items(&url, limit)
                             .with_context(|| format!("歌单解析失败：{}", url))?;
                         if tracks.is_empty() {
@@ -1173,6 +1257,13 @@ impl RunPlan {
                         if !playlist_provided {
                             bail!("批量下载需要上游「歌单链接解析」提供曲目");
                         }
+                        let folder_mode = resolved
+                            .parameters
+                            .get("folder_mode")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("inherit"))
+                            .map(str::to_owned);
                         let stage = PlannedDownloadStage {
                             step: step_info.clone(),
                             output_dir: dir_path,
@@ -1185,6 +1276,7 @@ impl RunPlan {
                             filename_template: super::nonempty_string(
                                 resolved.parameters.get("filename_template"),
                             ),
+                            folder_mode,
                             connections: super::parse_download_connections(
                                 resolved.parameters.get("connections"),
                             )?,
@@ -1193,6 +1285,11 @@ impl RunPlan {
                                 .map(|(source, output)| (source.to_owned(), output.to_owned()))
                                 .or_else(|| (!resolved.parameters.contains_key("tracks")).then(|| playlist_output.clone()).flatten()),
                         };
+                        let playlist_title = plan
+                            .playlist_tracks
+                            .iter()
+                            .find_map(|track| track.playlist_title.as_deref());
+                        let effective_dir = stage.effective_output_dir(playlist_title);
                         let naming = stage.settings(crate::settings::load_settings());
                         let predicted: Vec<Value> = plan
                             .playlist_tracks
@@ -1201,7 +1298,7 @@ impl RunPlan {
                                 Value::String(
                                     track
                                         .preview_path(
-                                            &stage.output_dir,
+                                            &effective_dir,
                                             &stage.quality,
                                             stage.platform.as_deref(),
                                             &naming,
@@ -1333,14 +1430,26 @@ impl RunPlan {
                 .map(|(step, action)| (step.clone(), (*action).clone()))
                 .collect();
             plan.playlist_row_start = plan.rows.len();
+            let playlist_title = plan
+                .playlist_tracks
+                .iter()
+                .find_map(|track| track.playlist_title.as_deref());
+            let effective_dir = stage.effective_output_dir(playlist_title);
             let naming = stage.settings(crate::settings::load_settings());
-            for track in &plan.playlist_tracks {
+            for (index, track) in plan.playlist_tracks.iter().enumerate() {
                 let target = track.preview_path(
-                    &stage.output_dir,
+                    &effective_dir,
                     &stage.quality,
                     stage.platform.as_deref(),
                     &naming,
                 );
+                let exists_locally = target.is_file()
+                    || ["flac", "mp3", "m4a", "wav", "ogg", "opus", "aac"]
+                        .iter()
+                        .any(|ext| target.with_extension(ext).is_file());
+                if exists_locally {
+                    plan.existing_tracks.insert(index);
+                }
                 plan.rows.push(PreviewRow::success(
                     PathBuf::from(format!("{} - {}", track.artist, track.title)),
                     Some(target),
@@ -1916,7 +2025,12 @@ impl RunPlan {
                 app_settings.download_filename_template.clone(),
                 app_settings.download_folder_mode,
             );
-            fs::create_dir_all(&download_stage.output_dir)
+            let playlist_title = self
+                .playlist_tracks
+                .iter()
+                .find_map(|track| track.playlist_title.as_deref());
+            let effective_output_dir = download_stage.effective_output_dir(playlist_title);
+            fs::create_dir_all(&effective_output_dir)
                 .context("无法创建下载目录")
                 .context(download_stage.step.clone())?;
 
@@ -1947,12 +2061,13 @@ impl RunPlan {
                         .map(|(idx, track)| {
                             let provider = provider.clone();
                             let downloader = downloader.clone();
-                            let output_dir = download_stage.output_dir.clone();
+                            let output_dir = effective_output_dir.clone();
                             let quality = download_stage.quality.clone();
                             let platform = download_stage.platform.clone();
                             let skip_existing = download_stage.skip_existing;
                             let allow_downgrade = download_stage.allow_downgrade;
                             let size_policy = download_stage.size_policy.clone();
+                            let track_label = format!("{} - {}", track.artist, track.title);
                             async move {
                                 if progress.is_cancelled() {
                                     let cancelled = crate::domain::DownloadOutcome {
@@ -1985,6 +2100,7 @@ impl RunPlan {
                                     };
                                     return (idx, cancelled);
                                 }
+                                progress.set_stage(format!("正在下载：{track_label}"));
                                 let outcome = super::download_one_track(
                                     &provider,
                                     &downloader,
@@ -2077,6 +2193,7 @@ impl RunPlan {
 
             let mut rows = Vec::with_capacity(outcomes.len());
             let mut downloaded_paths = Vec::with_capacity(outcomes.len());
+            let mut failed_track_indices = Vec::new();
             let mut skipped = report.skipped;
             let mut succeeded = report.succeeded;
             for (index, outcome, downstream) in outcomes {
@@ -2124,8 +2241,9 @@ impl RunPlan {
                                 skipped -= usize::from(outcome.reused);
                             }
                         }
-                        if row.error.is_none()
-                            && let Some(path) = &row.target
+                        if row.error.is_some() {
+                            failed_track_indices.push(index);
+                        } else if let Some(path) = &row.target
                             && path.is_file()
                         {
                             downloaded_paths.push(path.clone());
@@ -2137,11 +2255,12 @@ impl RunPlan {
                     let mut row = PreviewRow::success(song_label, None);
                     row.log.push(RunLogEntry::for_step(
                         &download_stage.step,
-                        &download_stage.output_dir,
+                        &effective_output_dir,
                         outcome.error.unwrap_or_else(|| "按策略跳过".into()),
                     ));
                     rows.push(row);
                 } else {
+                    failed_track_indices.push(index);
                     let mut row = PreviewRow::success(song_label, None);
                     let code = outcome
                         .error_code
@@ -2156,7 +2275,7 @@ impl RunPlan {
                         format!(" · 已尝试 {} 个候选", outcome.candidates_checked.len())
                     };
                     row.add_error(
-                        &download_stage.output_dir,
+                        &effective_output_dir,
                         anyhow::anyhow!(
                             "[{code}] 曲目「{} - {}」（音质 {} / 平台 {platform_label}{tried_suffix}）：{msg}",
                             track.artist,
@@ -2172,6 +2291,8 @@ impl RunPlan {
             report.succeeded = succeeded;
             report.skipped = skipped;
             report.failed = failed;
+            report.failed_track_indices = failed_track_indices;
+            report.output_dir = Some(effective_output_dir);
             report.outputs.insert(
                 download_stage.step.id.clone(),
                 serde_json::json!({"files": downloaded_paths}),
@@ -3023,7 +3144,7 @@ pub(super) fn parse_playlist_items(url_or_path: &str, limit: usize) -> Result<Ve
                 .error_for_status()?
                 .json()
                 .await?;
-            let tracks = body["playlist"]["tracks"]
+            let mut tracks = body["playlist"]["tracks"]
                 .as_array()
                 .or_else(|| body["result"]["tracks"].as_array())
                 .cloned()
@@ -3031,6 +3152,53 @@ pub(super) fn parse_playlist_items(url_or_path: &str, limit: usize) -> Result<Ve
             let playlist_title = body["playlist"]["name"]
                 .as_str()
                 .or_else(|| body["result"]["name"].as_str());
+            // Unauthenticated NetEase playlist/detail often truncates `tracks` to 10-20 songs while
+            // still returning the complete `trackIds` list; hydrate remaining IDs in batches of 200.
+            if let Some(track_ids) = body["playlist"]["trackIds"]
+                .as_array()
+                .or_else(|| body["result"]["trackIds"].as_array())
+                && tracks.len() < track_ids.len().min(limit)
+            {
+                let mut seen_ids: HashSet<String> = tracks
+                    .iter()
+                    .filter_map(|item| playlist_track_id(&item["id"]))
+                    .collect();
+                let missing_ids: Vec<String> = track_ids
+                    .iter()
+                    .take(limit)
+                    .filter_map(|entry| playlist_track_id(&entry["id"]))
+                    .filter(|tid| seen_ids.insert(tid.clone()))
+                    .collect();
+                for chunk in missing_ids.chunks(200) {
+                    if tracks.len() >= limit {
+                        break;
+                    }
+                    let c_param = serde_json::to_string(
+                        &chunk
+                            .iter()
+                            .filter_map(|tid| tid.parse::<u64>().ok())
+                            .map(|id| serde_json::json!({ "id": id }))
+                            .collect::<Vec<_>>(),
+                    )
+                    .unwrap_or_default();
+                    if c_param.is_empty() || c_param == "[]" {
+                        continue;
+                    }
+                    if let Ok(resp) = client
+                        .post("https://music.163.com/api/v3/song/detail")
+                        .header("Referer", "https://music.163.com/")
+                        .form(&[("c", c_param.as_str())])
+                        .timeout(std::time::Duration::from_secs(15))
+                        .send()
+                        .await
+                        && let Ok(resp) = resp.error_for_status()
+                        && let Ok(detail) = resp.json::<Value>().await
+                        && let Some(songs) = detail["songs"].as_array()
+                    {
+                        tracks.extend(songs.iter().cloned());
+                    }
+                }
+            }
             return Ok(tracks
                 .into_iter()
                 .take(limit)
@@ -3961,5 +4129,18 @@ In Too Deep
         assert_eq!(step.action_id, rename.action_id);
         assert!(logs[0].message.contains("已存在"));
         assert_eq!(std::fs::read(target).unwrap(), b"fixture");
+    }
+
+    #[test]
+    fn playlist_folder_name_sanitizes_illegal_and_reserved_windows_names() {
+        assert_eq!(
+            super::sanitize_playlist_folder_name("  周杰伦: 经典精选? / 2026  ").as_deref(),
+            Some("周杰伦_ 经典精选_ _ 2026")
+        );
+        assert_eq!(
+            super::sanitize_playlist_folder_name("CON").as_deref(),
+            Some("CON_")
+        );
+        assert_eq!(super::sanitize_playlist_folder_name("   ...  "), None);
     }
 }

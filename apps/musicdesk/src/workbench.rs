@@ -3196,10 +3196,17 @@ impl crate::MusicDesk {
         }
         let mut fields = HashMap::new();
         for input in &flow.runtime_inputs {
-            let value = action_input_default(input)
+            let mut value = action_input_default(input)
                 .as_ref()
                 .map(value_to_input_text)
                 .unwrap_or_default();
+            if value.is_empty()
+                && input.kind == InputKind::Folder
+                && input.id == "output_dir"
+                && !self.settings.download_dir.as_os_str().is_empty()
+            {
+                value = self.settings.download_dir.to_string_lossy().into_owned();
+            }
             let placeholder = input
                 .placeholder
                 .clone()
@@ -3213,6 +3220,10 @@ impl crate::MusicDesk {
             cx.observe(&entity, |_, _, cx| cx.notify()).detach();
             fields.insert(input.id.clone(), entity);
         }
+        let track_filter_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("按歌名、歌手或专辑筛选曲目…"));
+        cx.observe(&track_filter_input, |_, _, cx| cx.notify())
+            .detach();
         self.workbench_run_dialog = Some(RunDialog {
             sample_action: None,
             id: new_id(),
@@ -3221,9 +3232,12 @@ impl crate::MusicDesk {
             files,
             fields,
             plan: None,
+            retry_plan: None,
             report: None,
             row_limit: 100,
             selecting_tracks: false,
+            track_filter_input: Some(track_filter_input),
+            result_filter: ResultRowFilter::All,
             output_review: None,
             show_steps: false,
             show_log: true,
@@ -3514,22 +3528,23 @@ impl crate::MusicDesk {
                 let execution_flow = flow.clone();
                 runtime
                     .spawn_blocking(move || {
-                        plan.execute_with_progress(
+                        let report = plan.execute_with_progress(
                             &execution_flow,
                             &progress,
                             Some(&settings),
                             grant.as_ref(),
-                        )
+                        )?;
+                        Ok::<_, anyhow::Error>((report, plan))
                     })
                     .await
                     .context("工作流执行任务异常")?
                     .map(Some)
             }
             .await;
-            let mut report = match result {
-                Ok(Some(report)) => report,
+            let (mut report, finished_plan) = match result {
+                Ok(Some((report, plan))) => (report, Some(plan)),
                 Ok(None) => return,
-                Err(error) => ExecutionReport::failure(error),
+                Err(error) => (ExecutionReport::failure(error), None),
             };
             let entries = report.log_entries();
             let stats = [report.succeeded, report.skipped, report.failed];
@@ -3554,6 +3569,8 @@ impl crate::MusicDesk {
                     dialog.busy = false;
                     dialog.executing = false;
                     dialog.output_review = None;
+                    dialog.result_filter = ResultRowFilter::All;
+                    dialog.retry_plan = finished_plan;
                     dialog.report = Some(report);
                 }
                 this.workbench_load_run_history(cx);
@@ -3561,6 +3578,38 @@ impl crate::MusicDesk {
             });
         })
         .detach();
+    }
+
+    fn workbench_retry_failed_tracks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = self.workbench_run_dialog.as_mut() else {
+            return;
+        };
+        if dialog.busy {
+            return;
+        }
+        let failed: HashSet<usize> = dialog
+            .report
+            .as_ref()
+            .map(|r| r.failed_track_indices.iter().copied().collect())
+            .unwrap_or_default();
+        if failed.is_empty() {
+            return;
+        }
+        let Some(mut plan) = dialog.retry_plan.take() else {
+            return;
+        };
+        if plan.download_stage.is_none() || plan.playlist_tracks.is_empty() {
+            return;
+        }
+        plan.excluded_tracks = (0..plan.playlist_tracks.len())
+            .filter(|idx| !failed.contains(idx))
+            .collect();
+        dialog.plan = Some(plan);
+        dialog.report = None;
+        dialog.error = None;
+        dialog.result_filter = ResultRowFilter::All;
+        dialog.selecting_tracks = false;
+        self.workbench_execute_from_dialog(window, cx);
     }
 
     fn workbench_remove_asset_path(&mut self, path: &PathBuf, cx: &mut Context<Self>) {
@@ -4009,6 +4058,14 @@ impl crate::MusicDesk {
 
 /// State of the pre-run dialog: collect run-time inputs, show the complete
 /// preview, then execute. Execution re-plans and re-checks conflicts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum ResultRowFilter {
+    #[default]
+    All,
+    Failed,
+    Succeeded,
+}
+
 pub struct RunDialog {
     sample_action: Option<CustomAction>,
     id: String,
@@ -4017,9 +4074,12 @@ pub struct RunDialog {
     include_files: bool,
     pub fields: HashMap<String, Entity<InputState>>,
     plan: Option<RunPlan>,
+    retry_plan: Option<RunPlan>,
     report: Option<ExecutionReport>,
     row_limit: usize,
     selecting_tracks: bool,
+    track_filter_input: Option<Entity<InputState>>,
+    result_filter: ResultRowFilter,
     output_review: Option<run_view::OutputReviewEditor>,
     show_steps: bool,
     show_log: bool,
@@ -4110,6 +4170,8 @@ struct ExecutionReport {
     failed: usize,
     log_error: Option<String>,
     outputs: HashMap<String, serde_json::Value>,
+    failed_track_indices: Vec<usize>,
+    output_dir: Option<PathBuf>,
 }
 
 impl ExecutionReport {
@@ -4855,7 +4917,7 @@ fn is_false(value: &bool) -> bool {
 }
 
 pub(super) const BUILTIN_WORKFLOW_TEMPLATES: [&str; 3] = [
-    "歌单 / TXT 并发下载并自动匹配标签",
+    "歌单链接批量下载、匹配与归档",
     "目录音频自动匹配、重命名与归档",
     "筛选缺失标签/封面歌曲并一键补全",
 ];
@@ -4907,6 +4969,11 @@ fn builtin_workflow_template(index: usize) -> Option<Workflow> {
                     },
                     template_input("musicdesk.download_tracks", "quality"),
                     ActionInput {
+                        default_value: Some("by_playlist".into()),
+                        advanced: false,
+                        ..template_input("musicdesk.download_tracks", "folder_mode")
+                    },
+                    ActionInput {
                         default_value: Some("100".into()),
                         ..template_input("musicdesk.parse_playlist", "limit")
                     },
@@ -4940,6 +5007,7 @@ fn builtin_workflow_template(index: usize) -> Option<Workflow> {
                             ),
                             ("output_dir".into(), json!({"$input": "output_dir"})),
                             ("quality".into(), json!({"$input": "quality"})),
+                            ("folder_mode".into(), json!({"$input": "folder_mode"})),
                             ("platform".into(), json!({"$input": "platform"})),
                             ("allow_downgrade".into(), json!(true)),
                             ("skip_existing".into(), json!(true)),
@@ -6126,8 +6194,8 @@ pub(super) async fn download_one_track(
         track.artist.as_str(),
         track.album.as_str(),
     );
-    let song = if let Some(song) = direct_song {
-        song
+    let candidates: Vec<crate::domain::Song> = if let Some(song) = direct_song {
+        vec![song]
     } else {
         let query = format!("{title} {artist}").trim().to_owned();
         let platform_hint = platform_filter.map(str::to_ascii_lowercase);
@@ -6139,7 +6207,49 @@ pub(super) async fn download_one_track(
         };
         match provider.search_enabled(&query, enabled).await {
             Ok((songs, _)) => {
-                let best = songs
+                let score = |s: &crate::domain::Song| -> f64 {
+                    if track
+                        .platform
+                        .as_deref()
+                        .is_some_and(|platform| s.platform.eq_ignore_ascii_case(platform))
+                        && track.id.as_deref().is_some_and(|id| {
+                            s.id == id
+                                || serde_json::from_str::<serde_json::Value>(&s.id)
+                                    .ok()
+                                    .is_some_and(|payload| {
+                                        ["id", "songid", "songmid", "mid"].iter().any(|key| {
+                                            payload.get(key).is_some_and(|value| {
+                                                value.as_str().is_some_and(|value| value == id)
+                                                    || value.as_u64().is_some_and(|value| {
+                                                        value.to_string() == id
+                                                    })
+                                            })
+                                        })
+                                    })
+                        })
+                    {
+                        return 2.0;
+                    }
+                    let mut sc = crate::matching::similarity(title, &s.title) * 0.6;
+                    if !artist.is_empty() {
+                        sc += crate::matching::similarity(artist, &s.artist) * 0.25;
+                    }
+                    if !album.is_empty() {
+                        sc += crate::matching::similarity(album, &s.album) * 0.1;
+                    }
+                    if let Some((expected, actual)) = track.duration_seconds.zip(s.duration_seconds)
+                    {
+                        sc += if expected.abs_diff(actual) <= 3 {
+                            0.05
+                        } else if expected.abs_diff(actual) > 15 {
+                            -0.2
+                        } else {
+                            0.0
+                        };
+                    }
+                    sc
+                };
+                let mut scored: Vec<(f64, crate::domain::Song)> = songs
                     .into_iter()
                     .filter(|s| {
                         platform_filter.is_none_or(|filter| {
@@ -6150,85 +6260,63 @@ pub(super) async fn download_one_track(
                                     .is_some_and(|(plugin, _)| plugin.eq_ignore_ascii_case(filter))
                         })
                     })
-                    .max_by(|a, b| {
-                        let score =
-                            |s: &crate::domain::Song| {
-                                if track.platform.as_deref().is_some_and(|platform| {
-                                    s.platform.eq_ignore_ascii_case(platform)
-                                }) && track.id.as_deref().is_some_and(|id| {
-                                    s.id == id
-                                        || serde_json::from_str::<serde_json::Value>(&s.id)
-                                            .ok()
-                                            .is_some_and(|payload| {
-                                                ["id", "songid", "songmid", "mid"].iter().any(
-                                                    |key| {
-                                                        payload.get(key).is_some_and(|value| {
-                                                            value
-                                                                .as_str()
-                                                                .is_some_and(|value| value == id)
-                                                                || value.as_u64().is_some_and(
-                                                                    |value| value.to_string() == id,
-                                                                )
-                                                        })
-                                                    },
-                                                )
-                                            })
-                                }) {
-                                    return 2.0;
-                                }
-                                let mut sc = crate::matching::similarity(title, &s.title) * 0.6;
-                                if !artist.is_empty() {
-                                    sc += crate::matching::similarity(artist, &s.artist) * 0.25;
-                                }
-                                if !album.is_empty() {
-                                    sc += crate::matching::similarity(album, &s.album) * 0.1;
-                                }
-                                if let Some((expected, actual)) =
-                                    track.duration_seconds.zip(s.duration_seconds)
-                                {
-                                    sc += if expected.abs_diff(actual) <= 3 {
-                                        0.05
-                                    } else if expected.abs_diff(actual) > 15 {
-                                        -0.2
-                                    } else {
-                                        0.0
-                                    };
-                                }
-                                sc
-                            };
-                        score(a).total_cmp(&score(b))
-                    });
-                match best {
-                    Some(s) => s,
-                    None => {
-                        return crate::domain::DownloadOutcome {
-                            ok: false,
-                            status: crate::domain::DownloadStatus::Failed,
-                            error_code: Some(crate::domain::DownloadErrorCode::NoSearchResult),
-                            error: Some(format!("未搜索到匹配曲目：{query}")),
-                            path: None,
-                            platform: platform_filter.unwrap_or_default().to_owned(),
-                            provider_id: String::new(),
-                            song_id: String::new(),
-                            title: title.to_owned(),
-                            artist: artist.to_owned(),
-                            album: album.to_owned(),
-                            requested_quality: quality.to_owned(),
-                            actual_quality: None,
-                            downgraded: false,
-                            format: None,
-                            bitrate: None,
-                            sample_rate: None,
-                            bit_depth: None,
-                            actual_bytes: None,
-                            estimated_bytes: None,
-                            size_source: crate::domain::SizeSource::Unknown,
-                            reused: false,
-                            skipped: false,
-                            candidates_checked: Vec::new(),
-                        };
+                    .map(|s| (score(&s), s))
+                    .collect();
+                scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+                // Pick up to 5 strong candidates, preferring distinct sources first so a failing
+                // platform/sub-source automatically falls back to another working source.
+                let mut ranked: Vec<crate::domain::Song> = Vec::new();
+                let mut seen_sources: HashSet<String> = HashSet::new();
+                let mut overflow: Vec<crate::domain::Song> = Vec::new();
+                for (sc, s) in scored {
+                    if !ranked.is_empty() && sc < 0.45 {
+                        continue;
+                    }
+                    let src_key = crate::plugins::song_source_key(&s);
+                    if seen_sources.insert(src_key) {
+                        ranked.push(s);
+                        if ranked.len() >= 5 {
+                            break;
+                        }
+                    } else if overflow.len() < 3 {
+                        overflow.push(s);
                     }
                 }
+                for extra in overflow {
+                    if ranked.len() >= 5 {
+                        break;
+                    }
+                    ranked.push(extra);
+                }
+                if ranked.is_empty() {
+                    return crate::domain::DownloadOutcome {
+                        ok: false,
+                        status: crate::domain::DownloadStatus::Failed,
+                        error_code: Some(crate::domain::DownloadErrorCode::NoSearchResult),
+                        error: Some(format!("未搜索到匹配曲目：{query}")),
+                        path: None,
+                        platform: platform_filter.unwrap_or_default().to_owned(),
+                        provider_id: String::new(),
+                        song_id: String::new(),
+                        title: title.to_owned(),
+                        artist: artist.to_owned(),
+                        album: album.to_owned(),
+                        requested_quality: quality.to_owned(),
+                        actual_quality: None,
+                        downgraded: false,
+                        format: None,
+                        bitrate: None,
+                        sample_rate: None,
+                        bit_depth: None,
+                        actual_bytes: None,
+                        estimated_bytes: None,
+                        size_source: crate::domain::SizeSource::Unknown,
+                        reused: false,
+                        skipped: false,
+                        candidates_checked: Vec::new(),
+                    };
+                }
+                ranked
             }
             Err(err) => {
                 return crate::domain::DownloadOutcome {
@@ -6260,18 +6348,63 @@ pub(super) async fn download_one_track(
             }
         }
     };
-    downloader
-        .download_with_policy(
-            provider,
-            &song,
-            output_dir,
-            quality,
-            skip_existing,
-            allow_downgrade,
-            size_policy,
-            cancel,
-        )
-        .await
+
+    let mut all_checked = Vec::new();
+    let mut last_outcome: Option<crate::domain::DownloadOutcome> = None;
+    for song in &candidates {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            break;
+        }
+        let mut outcome = downloader
+            .download_with_policy(
+                provider,
+                song,
+                output_dir,
+                quality,
+                skip_existing,
+                allow_downgrade,
+                size_policy,
+                cancel,
+            )
+            .await;
+        all_checked.extend(outcome.candidates_checked.iter().cloned());
+        if outcome.ok
+            || outcome.skipped
+            || outcome.error_code == Some(crate::domain::DownloadErrorCode::Cancelled)
+        {
+            outcome.candidates_checked = all_checked;
+            return outcome;
+        }
+        last_outcome = Some(outcome);
+    }
+    let mut final_outcome = last_outcome.unwrap_or_else(|| crate::domain::DownloadOutcome {
+        ok: false,
+        status: crate::domain::DownloadStatus::Failed,
+        error_code: Some(crate::domain::DownloadErrorCode::Cancelled),
+        error: Some("已取消".into()),
+        path: None,
+        platform: platform_filter.unwrap_or_default().to_owned(),
+        provider_id: String::new(),
+        song_id: String::new(),
+        title: title.to_owned(),
+        artist: artist.to_owned(),
+        album: album.to_owned(),
+        requested_quality: quality.to_owned(),
+        actual_quality: None,
+        downgraded: false,
+        format: None,
+        bitrate: None,
+        sample_rate: None,
+        bit_depth: None,
+        actual_bytes: None,
+        estimated_bytes: None,
+        size_source: crate::domain::SizeSource::Unknown,
+        reused: false,
+        skipped: false,
+        candidates_checked: Vec::new(),
+    });
+    final_outcome.candidates_checked = all_checked;
+    final_outcome
 }
 
 fn auto_match_report_json(
@@ -8910,13 +9043,30 @@ fn builtin_action_definition(id: &str) -> Option<CustomAction> {
                     placeholder: None,
                     validation: None,
                     choices: vec![
-                        "jymaster".into(),
-                        "hires".into(),
-                        "lossless".into(),
-                        "320k".into(),
-                        "128k".into(),
-                        "jyeffect".into(),
-                        "sky".into(),
+                        "lossless=无损品质 (FLAC)".into(),
+                        "hires=Hi-Res 高解析".into(),
+                        "jymaster=臻品母带 (Master)".into(),
+                        "320k=极高音质 (320kbps)".into(),
+                        "128k=标准音质 (128kbps)".into(),
+                        "jyeffect=高清环绕声".into(),
+                        "sky=沉浸环绕声".into(),
+                    ],
+                },
+                ActionInput {
+                    id: "folder_mode".into(),
+                    label: "归档方式".into(),
+                    kind: InputKind::Choice,
+                    required: false,
+                    advanced: true,
+                    default_value: Some("inherit".into()),
+                    placeholder: None,
+                    validation: None,
+                    choices: vec![
+                        "inherit=跟随下载设置".into(),
+                        "by_playlist=按歌单名建子目录".into(),
+                        "by_artist=按歌手分目录".into(),
+                        "by_artist_album=按歌手/专辑分目录".into(),
+                        "flat=平铺到保存目录".into(),
                     ],
                 },
                 ActionInput {
@@ -9053,10 +9203,10 @@ fn builtin_action_definition(id: &str) -> Option<CustomAction> {
                     placeholder: None,
                     validation: None,
                     choices: vec![
-                        "all".into(),
-                        "tags_only".into(),
-                        "lyrics_only".into(),
-                        "cover_only".into(),
+                        "all=全部（标签 + 歌词 + 封面）".into(),
+                        "tags_only=仅标签信息".into(),
+                        "lyrics_only=仅歌词".into(),
+                        "cover_only=仅封面".into(),
                     ],
                 },
                 ActionInput {
@@ -9068,7 +9218,10 @@ fn builtin_action_definition(id: &str) -> Option<CustomAction> {
                     default_value: Some("blank_only".into()),
                     placeholder: None,
                     validation: None,
-                    choices: vec!["blank_only".into(), "overwrite_all".into()],
+                    choices: vec![
+                        "blank_only=仅补全空白字段".into(),
+                        "overwrite_all=覆盖全部已有字段".into(),
+                    ],
                 },
                 ActionInput {
                     id: "embed_lyrics".into(),

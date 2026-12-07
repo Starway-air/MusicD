@@ -1072,8 +1072,22 @@ impl MusicDesk {
                     path.display()
                 )));
             }
+            let playlist_title = plan
+                .playlist_tracks
+                .iter()
+                .find_map(|track| track.playlist_title.as_deref())
+                .filter(|title| !title.trim().is_empty());
             if !plan.playlist_tracks.is_empty() {
                 let total = plan.playlist_tracks.len();
+                let existing = plan.existing_tracks.len();
+                let title_prefix = playlist_title
+                    .map(|t| format!("歌单「{t}」· "))
+                    .unwrap_or_default();
+                let existing_suffix = if existing > 0 {
+                    format!(" · 本地已存在 {existing} 首")
+                } else {
+                    String::new()
+                };
                 if plan.download_stage.is_some() {
                     list = list.child(
                         div()
@@ -1082,7 +1096,7 @@ impl MusicDesk {
                             .items_center()
                             .gap_2()
                             .child(subtitle(format!(
-                                "下载曲目 · 已选 {} / {total}",
+                                "{title_prefix}已选 {} / {total} 首{existing_suffix}",
                                 total - plan.excluded_tracks.len()
                             )))
                             .child(ui::button("playlist-open-selection", "筛选歌曲").on_click(
@@ -1096,10 +1110,31 @@ impl MusicDesk {
                             )),
                     );
                 } else {
-                    list = list.child(subtitle(format!("歌单解析 · 共 {total} 首曲目")));
+                    list = list.child(subtitle(format!(
+                        "{title_prefix}歌单解析 · 共 {total} 首曲目"
+                    )));
                 }
             }
             if let Some(stage) = &plan.download_stage {
+                if !crate::plugins::has_music_search_plugin() {
+                    list = list.child(
+                        div()
+                            .w_full()
+                            .px_3()
+                            .py_2()
+                            .rounded(px(ui::metrics::RADIUS_CONTROL))
+                            .bg(ui::tokens::inset())
+                            .border_1()
+                            .border_color(ui::tokens::danger())
+                            .child(
+                                subtitle(
+                                    "当前尚未启用任何音源插件（musicUrl），执行下载将全部失败。请先前往「设置 → 插件」导入并启用音源插件。",
+                                )
+                                .text_color(ui::tokens::danger()),
+                            ),
+                    );
+                }
+                let effective_dir = stage.effective_output_dir(playlist_title);
                 let size_hint = stage
                     .size_policy
                     .as_ref()
@@ -1121,14 +1156,15 @@ impl MusicDesk {
                     .map(|n| format!(" · 并发 {n}"))
                     .unwrap_or_default();
                 list = list.child(subtitle(format!(
-                    "批量下载 · 音质 {}{size_hint}{parallel_hint} · {} · 保存至 {}",
+                    "批量下载 · 音质 {}{size_hint}{parallel_hint} · 归档：{} · {} · 保存至 {}",
                     stage.quality,
+                    stage.folder_mode_label(),
                     if stage.skip_existing {
                         "跳过已存在"
                     } else {
                         "不跳过"
                     },
-                    stage.output_dir.display()
+                    effective_dir.display()
                 )));
             }
             if blocked == 0 && plan.operation_count == 0 {
@@ -1250,50 +1286,134 @@ impl MusicDesk {
         cx: &mut Context<Self>,
     ) -> Div {
         let total = plan.playlist_tracks.len();
+        let existing_count = plan.existing_tracks.len();
+        let query = dialog
+            .track_filter_input
+            .as_ref()
+            .map(|input| input.read(cx).value().trim().to_lowercase())
+            .unwrap_or_default();
+        let matching_indices: Vec<usize> = plan
+            .playlist_tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, track)| {
+                query.is_empty()
+                    || track.title.to_lowercase().contains(&query)
+                    || track.artist.to_lowercase().contains(&query)
+                    || track.album.to_lowercase().contains(&query)
+            })
+            .map(|(index, _)| index)
+            .collect();
+        let matched_count = matching_indices.len();
+        let playlist_title = plan
+            .playlist_tracks
+            .iter()
+            .find_map(|track| track.playlist_title.as_deref())
+            .filter(|title| !title.trim().is_empty());
+        let mut toolbar = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(subtitle(if query.is_empty() {
+                format!("已选 {} / {total} 首", total - plan.excluded_tracks.len())
+            } else {
+                format!(
+                    "已选 {} / {total} 首（匹配 {matched_count} 首）",
+                    total - plan.excluded_tracks.len()
+                )
+            }))
+            .children(
+                [(true, "全选"), (false, "取消全选")].map(|(select, label)| {
+                    ui::button(("playlist-select-all", usize::from(select)), label).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            if let Some(plan) = this
+                                .workbench_run_dialog
+                                .as_mut()
+                                .and_then(|dialog| dialog.plan.as_mut())
+                            {
+                                if select {
+                                    plan.excluded_tracks.clear();
+                                } else {
+                                    plan.excluded_tracks =
+                                        (0..plan.playlist_tracks.len()).collect();
+                                }
+                            }
+                            cx.notify();
+                        }),
+                    )
+                }),
+            )
+            .child(
+                ui::button("playlist-invert-selection", "反选").on_click(cx.listener(
+                    |this, _, _, cx| {
+                        if let Some(plan) = this
+                            .workbench_run_dialog
+                            .as_mut()
+                            .and_then(|dialog| dialog.plan.as_mut())
+                        {
+                            let total = plan.playlist_tracks.len();
+                            let next: HashSet<usize> = (0..total)
+                                .filter(|index| !plan.excluded_tracks.contains(index))
+                                .collect();
+                            plan.excluded_tracks = next;
+                        }
+                        cx.notify();
+                    },
+                )),
+            );
+        if existing_count > 0 {
+            toolbar = toolbar.child(
+                ui::button(
+                    "playlist-skip-existing",
+                    format!("跳过已存在 ({existing_count})"),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(plan) = this
+                        .workbench_run_dialog
+                        .as_mut()
+                        .and_then(|dialog| dialog.plan.as_mut())
+                    {
+                        for &idx in &plan.existing_tracks {
+                            plan.excluded_tracks.insert(idx);
+                        }
+                    }
+                    cx.notify();
+                })),
+            );
+        }
         let mut list = div()
             .flex()
             .flex_col()
             .gap_2()
-            .child(section("筛选歌曲"))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .child(subtitle(format!(
-                        "已选 {} / {total}",
-                        total - plan.excluded_tracks.len()
-                    )))
-                    .children(
-                        [(true, "全选"), (false, "取消全选")].map(|(select, label)| {
-                            ui::button(("playlist-select-all", usize::from(select)), label)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(plan) = this
-                                        .workbench_run_dialog
-                                        .as_mut()
-                                        .and_then(|dialog| dialog.plan.as_mut())
-                                    {
-                                        if select {
-                                            plan.excluded_tracks.clear();
-                                        } else {
-                                            plan.excluded_tracks =
-                                                (0..plan.playlist_tracks.len()).collect();
-                                        }
-                                    }
-                                    cx.notify();
-                                }))
-                        }),
-                    ),
-            );
-        for (index, track) in plan
-            .playlist_tracks
-            .iter()
-            .take(dialog.row_limit)
-            .enumerate()
-        {
+            .child(section(
+                playlist_title
+                    .map(|t| format!("筛选歌曲 · {t}"))
+                    .unwrap_or_else(|| "筛选歌曲".into()),
+            ))
+            .when_some(dialog.track_filter_input.as_ref(), |box_div, input| {
+                box_div.child(TextInput::new(input).w_full())
+            })
+            .child(toolbar);
+        if matching_indices.is_empty() {
+            list = list.child(subtitle("没有匹配当前关键词的曲目。"));
+        }
+        for index in matching_indices.iter().copied().take(dialog.row_limit) {
+            let track = &plan.playlist_tracks[index];
             let checked = !plan.excluded_tracks.contains(&index);
-            let title = format!("{}. {} · {}", index + 1, track.title, track.artist);
+            let exists_locally = plan.existing_tracks.contains(&index);
+            let mut meta_parts = Vec::new();
+            if !track.artist.trim().is_empty() {
+                meta_parts.push(track.artist.clone());
+            }
+            if !track.album.trim().is_empty() {
+                meta_parts.push(track.album.clone());
+            }
+            if let Some(secs) = track.duration_seconds.filter(|&s| s > 0) {
+                meta_parts.push(format!("{:02}:{:02}", secs / 60, secs % 60));
+            }
+            let title_line = format!("{}. {}", index + 1, track.title);
+            let meta_line = meta_parts.join(" · ");
             list = list.child(
                 div()
                     .w_full()
@@ -1319,19 +1439,45 @@ impl MusicDesk {
                         ),
                     )
                     .child(
-                        div().flex_1().min_w_0().child(subtitle(title)).children(
-                            plan.rows
-                                .get(plan.playlist_row_start + index)
-                                .and_then(|row| row.target.as_ref())
-                                .map(|path| {
-                                    subtitle(path.display().to_string())
-                                        .text_color(ui::tokens::text_tertiary())
-                                }),
-                        ),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(subtitle(title_line).text_color(ui::tokens::text()))
+                                    .when(!meta_line.is_empty(), |row| {
+                                        row.child(subtitle(meta_line))
+                                    })
+                                    .when(exists_locally, |row| {
+                                        row.child(
+                                            div()
+                                                .px_2()
+                                                .py(px(1.))
+                                                .rounded_full()
+                                                .bg(ui::tokens::subtle())
+                                                .text_size(px(11.))
+                                                .text_color(ui::tokens::accent())
+                                                .child("本地已存在"),
+                                        )
+                                    }),
+                            )
+                            .children(
+                                plan.rows
+                                    .get(plan.playlist_row_start + index)
+                                    .and_then(|row| row.target.as_ref())
+                                    .map(|path| {
+                                        subtitle(path.display().to_string())
+                                            .text_color(ui::tokens::text_tertiary())
+                                    }),
+                            ),
                     ),
             );
         }
-        self.run_more(list, dialog, total, cx)
+        self.run_more(list, dialog, matched_count, cx)
     }
 
     fn run_result_view(
@@ -1340,12 +1486,87 @@ impl MusicDesk {
         report: &ExecutionReport,
         cx: &mut Context<Self>,
     ) -> Div {
-        let mut view = div().flex().flex_col().gap_2().child(section(format!(
-            "完成 {} · 跳过 {} · 失败 {}",
-            report.succeeded, report.skipped, report.failed
-        )));
+        let failed_rows = report.rows.iter().filter(|row| row.error.is_some()).count();
+        let succeeded_rows = report.rows.len().saturating_sub(failed_rows);
+        let mut action_bar = div().flex().flex_wrap().items_center().gap_2();
+        if !report.failed_track_indices.is_empty() && dialog.retry_plan.is_some() {
+            action_bar = action_bar.child(
+                ui::primary_button(
+                    "run-retry-failed-tracks",
+                    "refresh-cw",
+                    format!("重试失败曲目 ({})", report.failed_track_indices.len()),
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.workbench_retry_failed_tracks(window, cx);
+                })),
+            );
+        }
+        if let Some(dir) = report.output_dir.clone() {
+            action_bar = action_bar.child(
+                ui::icon_text_button("run-open-output-dir", "folder-open", "打开保存目录")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Err(error) = crate::file_actions::open_directory(&dir) {
+                            this.show_toast(&format!("无法打开保存目录：{error:#}"), true, cx);
+                        }
+                    })),
+            );
+        }
+        let mut view = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(section(format!(
+                "完成 {} · 跳过 {} · 失败 {}",
+                report.succeeded, report.skipped, report.failed
+            )))
+            .when(
+                (!report.failed_track_indices.is_empty() && dialog.retry_plan.is_some())
+                    || report.output_dir.is_some(),
+                |container| container.child(action_bar),
+            );
         if let Some(error) = &report.log_error {
             view = view.child(subtitle(error.clone()).text_color(ui::tokens::danger()));
+        }
+        if !report.rows.is_empty() {
+            let current_filter = dialog.result_filter;
+            view = view.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(6.))
+                    .children(
+                        [
+                            (
+                                ResultRowFilter::All,
+                                format!("全部 ({})", report.rows.len()),
+                            ),
+                            (ResultRowFilter::Failed, format!("仅失败 ({failed_rows})")),
+                            (
+                                ResultRowFilter::Succeeded,
+                                format!("仅成功 ({succeeded_rows})"),
+                            ),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(idx, (filter, label))| {
+                            ui::filter_chip(
+                                ("run-result-filter", idx),
+                                label,
+                                current_filter == filter,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    if let Some(dialog) = this.workbench_run_dialog.as_mut() {
+                                        dialog.result_filter = filter;
+                                        dialog.row_limit = 100;
+                                    }
+                                    cx.notify();
+                                },
+                            ))
+                        }),
+                    ),
+            );
         }
         view = view.child(
             div()
@@ -1386,11 +1607,20 @@ impl MusicDesk {
                 cx,
             ));
         }
-        for (index, row) in report
+        let filtered_rows: Vec<&PreviewRow> = report
             .rows
             .iter()
             .filter(|row| row.error.is_some())
             .chain(report.rows.iter().filter(|row| row.error.is_none()))
+            .filter(|row| match dialog.result_filter {
+                ResultRowFilter::All => true,
+                ResultRowFilter::Failed => row.error.is_some(),
+                ResultRowFilter::Succeeded => row.error.is_none(),
+            })
+            .collect();
+        for (index, row) in filtered_rows
+            .iter()
+            .copied()
             .take(dialog.row_limit)
             .enumerate()
         {
@@ -1401,7 +1631,7 @@ impl MusicDesk {
                 },
             ));
         }
-        self.run_more(view, dialog, report.rows.len(), cx)
+        self.run_more(view, dialog, filtered_rows.len(), cx)
     }
 
     pub(super) fn run_log_panel(
