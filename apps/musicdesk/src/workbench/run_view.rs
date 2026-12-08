@@ -26,7 +26,7 @@ fn file_name(path: &Path) -> String {
 }
 
 fn copy_error_button(id: impl Into<ElementId>, detail: String) -> impl IntoElement {
-    ui::icon_text_button(id, "copy", "复制错误详情").on_click(move |_, _, cx| {
+    ui::icon_button(id, "copy", "复制错误详情").on_click(move |_, _, cx| {
         cx.write_to_clipboard(ClipboardItem::new_string(detail.clone()));
     })
 }
@@ -1327,31 +1327,42 @@ impl MusicDesk {
                     "已选 {} / {total} 首（匹配 {matched_count} 首）",
                     total - plan.excluded_tracks.len()
                 )
-            }))
-            .children(
-                [(true, "全选"), (false, "取消全选")].map(|(select, label)| {
-                    ui::button(("playlist-select-all", usize::from(select)), label).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            if let Some(plan) = this
-                                .workbench_run_dialog
-                                .as_mut()
-                                .and_then(|dialog| dialog.plan.as_mut())
-                            {
-                                if select {
-                                    plan.excluded_tracks.clear();
-                                } else {
-                                    plan.excluded_tracks =
-                                        (0..plan.playlist_tracks.len()).collect();
-                                }
-                            }
-                            cx.notify();
-                        }),
-                    )
-                }),
+            }));
+        let mut sel_actions = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(
+                ui::icon_button("playlist-select-all", "list-checks", "全选").on_click(
+                    cx.listener(|this, _, _, cx| {
+                        if let Some(plan) = this
+                            .workbench_run_dialog
+                            .as_mut()
+                            .and_then(|dialog| dialog.plan.as_mut())
+                        {
+                            plan.excluded_tracks.clear();
+                        }
+                        cx.notify();
+                    }),
+                ),
             )
             .child(
-                ui::button("playlist-invert-selection", "反选").on_click(cx.listener(
-                    |this, _, _, cx| {
+                ui::icon_button("playlist-select-none", "square", "取消全选").on_click(
+                    cx.listener(|this, _, _, cx| {
+                        if let Some(plan) = this
+                            .workbench_run_dialog
+                            .as_mut()
+                            .and_then(|dialog| dialog.plan.as_mut())
+                        {
+                            plan.excluded_tracks = (0..plan.playlist_tracks.len()).collect();
+                        }
+                        cx.notify();
+                    }),
+                ),
+            )
+            .child(
+                ui::icon_button("playlist-invert-selection", "arrow-down-up", "反选").on_click(
+                    cx.listener(|this, _, _, cx| {
                         if let Some(plan) = this
                             .workbench_run_dialog
                             .as_mut()
@@ -1364,14 +1375,15 @@ impl MusicDesk {
                             plan.excluded_tracks = next;
                         }
                         cx.notify();
-                    },
-                )),
+                    }),
+                ),
             );
         if existing_count > 0 {
-            toolbar = toolbar.child(
-                ui::button(
+            sel_actions = sel_actions.child(
+                ui::icon_button(
                     "playlist-skip-existing",
-                    format!("跳过已存在 ({existing_count})"),
+                    "ban",
+                    format!("跳过本地已存在 ({existing_count})"),
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
                     if let Some(plan) = this
@@ -1387,6 +1399,7 @@ impl MusicDesk {
                 })),
             );
         }
+        toolbar = toolbar.w_full().justify_between().child(sel_actions);
         let mut list = div()
             .flex()
             .flex_col()
@@ -1493,10 +1506,10 @@ impl MusicDesk {
     ) -> Div {
         let failed_rows = report.rows.iter().filter(|row| row.error.is_some()).count();
         let succeeded_rows = report.rows.len().saturating_sub(failed_rows);
-        let mut action_bar = div().flex().flex_wrap().items_center().gap_2();
+        let mut action_bar = div().flex().items_center().gap_1();
         if !report.failed_track_indices.is_empty() && dialog.retry_plan.is_some() {
             action_bar = action_bar.child(
-                ui::primary_button(
+                ui::icon_button(
                     "run-retry-failed-tracks",
                     "refresh-cw",
                     format!("重试失败曲目 ({})", report.failed_track_indices.len()),
@@ -1506,31 +1519,17 @@ impl MusicDesk {
                 })),
             );
         }
-        if !report.failed_tracks_text.is_empty() {
-            let failed_list = report.failed_tracks_text.join("\n");
-            action_bar = action_bar.child(
-                ui::icon_text_button(
-                    "run-copy-failed-tracks",
-                    "copy",
-                    format!("复制失败曲目 ({})", report.failed_tracks_text.len()),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(failed_list.clone()));
-                    this.show_toast("已复制失败曲目清单", false, cx);
-                })),
-            );
-        }
         if report.failed > 0 {
             let has_ai = self.has_ai_configured();
             let diag_flow_id = dialog.flow.id.clone();
             let diag_flow_name = dialog.flow.name.clone();
             let diag_entries = report.log_entries();
             action_bar = action_bar.child(
-                ui::icon_text_button(
+                ui::icon_button(
                     "run-ai-diagnose",
                     "sparkles",
                     if has_ai {
-                        "AI 自动诊断修复"
+                        "AI 自动诊断与修复"
                     } else {
                         "复制 AI 修复提示词"
                     },
@@ -1569,29 +1568,48 @@ impl MusicDesk {
                 );
             }
         }
+        if !report.failed_tracks_text.is_empty() {
+            let failed_list = report.failed_tracks_text.join("\n");
+            action_bar = action_bar.child(
+                ui::icon_button(
+                    "run-copy-failed-tracks",
+                    "copy",
+                    format!("复制失败曲目清单 ({})", report.failed_tracks_text.len()),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(failed_list.clone()));
+                    this.show_toast("已复制失败曲目清单", false, cx);
+                })),
+            );
+        }
         if let Some(dir) = report.output_dir.clone() {
             action_bar = action_bar.child(
-                ui::icon_text_button("run-open-output-dir", "folder-open", "打开保存目录")
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                ui::icon_button("run-open-output-dir", "folder-open", "打开保存目录").on_click(
+                    cx.listener(move |this, _, _, cx| {
                         if let Err(error) = crate::file_actions::open_directory(&dir) {
                             this.show_toast(&format!("无法打开保存目录：{error:#}"), true, cx);
                         }
-                    })),
+                    }),
+                ),
             );
         }
         let has_actions = report.failed > 0
             || (!report.failed_track_indices.is_empty() && dialog.retry_plan.is_some())
             || !report.failed_tracks_text.is_empty()
             || report.output_dir.is_some();
-        let mut view = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(section(format!(
-                "完成 {} · 跳过 {} · 失败 {}",
-                report.succeeded, report.skipped, report.failed
-            )))
-            .when(has_actions, |container| container.child(action_bar));
+        let mut view = div().flex().flex_col().gap_2().child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(section(format!(
+                    "完成 {} · 跳过 {} · 失败 {}",
+                    report.succeeded, report.skipped, report.failed
+                )))
+                .when(has_actions, |header| header.child(action_bar)),
+        );
         if let Some(error) = &report.log_error {
             view = view.child(subtitle(error.clone()).text_color(ui::tokens::danger()));
         }
