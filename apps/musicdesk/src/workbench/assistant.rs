@@ -3660,6 +3660,7 @@ impl MusicDesk {
             .workflows
             .iter()
             .find(|flow| flow.id == workflow_id);
+        let has_workflow = workflow.is_some();
         let actions = self.workbench_action_revisions();
         let use_builtin = !force_copy_prompt && self.ai_profile().is_some();
         if use_builtin {
@@ -3677,7 +3678,7 @@ impl MusicDesk {
                 false,
             );
             self.workbench_dismiss_run(cx);
-            if workflow.is_some() {
+            if has_workflow {
                 self.open_workflow(workflow_id, window, cx);
             }
             self.workbench_chat_open = true;
