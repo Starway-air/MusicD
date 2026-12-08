@@ -430,11 +430,12 @@ fn script_contents(html: &str) -> Vec<&str> {
 }
 
 fn script_json_by_id(html: &str, id: &str) -> Option<Value> {
+    let needle = format!("id=\"{}\"", id.to_ascii_lowercase());
     script_contents(html)
         .into_iter()
         .zip(script_open_tags(html))
         .find_map(|(content, tag)| {
-            tag.contains(&format!("id=\"{id}\""))
+            tag.contains(&needle)
                 .then_some(content)
                 .and_then(|content| serde_json::from_str(content).ok())
         })
