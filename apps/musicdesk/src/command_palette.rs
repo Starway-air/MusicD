@@ -70,7 +70,7 @@ impl MusicDesk {
                 "download",
                 "下载队列",
                 "查看下载进度与重试任务",
-                PaletteAction::NavigatePage(Page::Downloads),
+                PaletteAction::NavigatePage(Page::Queue),
             ),
             (
                 "zap",
