@@ -468,7 +468,7 @@ impl MusicDesk {
         let count = saved.len();
         for entry in saved {
             self.downloads.push(download::QueueItem {
-                song: entry.into_song(),
+                song: entry.to_song(),
                 quality: entry.quality,
                 status: "上次未完成 · 点击重试".into(),
                 transferring: false,

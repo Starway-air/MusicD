@@ -90,7 +90,7 @@ impl PersistedQueueItem {
         }
     }
 
-    pub fn into_song(&self) -> Song {
+    pub fn to_song(&self) -> Song {
         Song {
             provider_id: static_provider_id(&self.provider_id),
             platform: static_platform(&self.platform),
@@ -169,7 +169,7 @@ mod tests {
         save_pending_queue_at(&path, std::slice::from_ref(&item)).unwrap();
         let loaded = load_pending_queue_at(&path);
         assert_eq!(loaded, vec![item]);
-        assert_eq!(loaded[0].into_song(), song);
+        assert_eq!(loaded[0].to_song(), song);
 
         save_pending_queue_at(&path, &[]).unwrap();
         assert!(!path.exists());

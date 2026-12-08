@@ -125,7 +125,9 @@ pub enum LosslessVerdict {
 
 #[derive(Clone, Debug)]
 pub struct LosslessCheckReport {
+    #[allow(dead_code)]
     pub cutoff_hz: u32,
+    #[allow(dead_code)]
     pub sample_rate: u32,
     pub verdict: LosslessVerdict,
     pub summary: String,

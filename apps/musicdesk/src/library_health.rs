@@ -134,10 +134,7 @@ fn normalized_identity(value: &str) -> String {
 
 fn strip_quality_suffixes(value: &str) -> &str {
     let mut end = value.trim_end();
-    loop {
-        let Some(opening) = end.rfind(|character| matches!(character, '[' | '(')) else {
-            break;
-        };
+    while let Some(opening) = end.rfind(['[', '(']) {
         let closing = end[opening..].chars().next_back().unwrap_or_default();
         if !matches!(
             (end.as_bytes()[opening], closing),
