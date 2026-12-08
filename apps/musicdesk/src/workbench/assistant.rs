@@ -3645,6 +3645,7 @@ impl MusicDesk {
         self.ai_profile().is_some()
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn workbench_diagnose_failure(
         &mut self,
         workflow_id: &str,
