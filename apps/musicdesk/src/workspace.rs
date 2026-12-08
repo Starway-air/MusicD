@@ -9,6 +9,11 @@ use gpui_component::{
 pub(crate) struct LibraryOrdering {
     pub index: usize,
 }
+#[derive(Clone, PartialEq, serde::Deserialize, Action)]
+#[action(no_json)]
+pub(crate) struct LibraryHealthAction {
+    pub index: usize,
+}
 use std::time::Instant;
 #[derive(Clone)]
 pub enum QualityPreview {
@@ -1030,6 +1035,48 @@ impl MusicDesk {
     fn status_bar(&self) -> Div {
         ui::status_bar(self.status.clone(), Vec::new())
     }
+    pub(crate) fn library_health_menu(&self) -> impl IntoElement {
+        use crate::library_health::HealthFilter;
+        let selected = self.library_health_filter;
+        let redundant_count: usize = self
+            .library_duplicate_groups
+            .iter()
+            .map(|g| g.redundant.len())
+            .sum();
+        let tooltip = if selected == HealthFilter::All {
+            "体检筛选".to_owned()
+        } else {
+            format!("体检筛选：{}", selected.label())
+        };
+        ui::SelectButton::icon_only("library-health-menu", "sliders-horizontal", tooltip)
+            .selected(selected != HealthFilter::All)
+            .popup_menu(move |mut menu, _, _| {
+                for (index, filter) in [
+                    HealthFilter::All,
+                    HealthFilter::MissingCover,
+                    HealthFilter::MissingLyrics,
+                    HealthFilter::MissingArtistOrAlbum,
+                    HealthFilter::Duplicates,
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    menu = menu.menu_with_check(
+                        filter.label(),
+                        filter == selected,
+                        Box::new(LibraryHealthAction { index }),
+                    );
+                }
+                if selected == HealthFilter::Duplicates && redundant_count > 0 {
+                    menu = menu.separator().menu(
+                        format!("选中 {redundant_count} 首低质重复曲目"),
+                        Box::new(LibraryHealthAction { index: 5 }),
+                    );
+                }
+                menu
+            })
+    }
+
     pub(crate) fn library_sort_menu(&self) -> impl IntoElement {
         let selected = self.settings.library_sort;
         let descending = self.settings.library_sort_descending;

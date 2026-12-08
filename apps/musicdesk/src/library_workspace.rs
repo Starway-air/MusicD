@@ -1421,76 +1421,6 @@ impl MusicDesk {
                                                 .prefix(ui::icon("search", 15., muted())),
                                         ),
                                 )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_wrap()
-                                        .items_center()
-                                        .gap(px(4.))
-                                        .children(
-                                            [
-                                                crate::library_health::HealthFilter::All,
-                                                crate::library_health::HealthFilter::MissingCover,
-                                                crate::library_health::HealthFilter::MissingLyrics,
-                                                crate::library_health::HealthFilter::MissingArtistOrAlbum,
-                                                crate::library_health::HealthFilter::Duplicates,
-                                            ]
-                                            .into_iter()
-                                            .enumerate()
-                                            .map(|(idx, filter)| {
-                                                ui::filter_chip(
-                                                    ("lib-health-filter", idx),
-                                                    filter.label(),
-                                                    self.library_health_filter == filter,
-                                                )
-                                                .on_click(
-                                                    cx.listener(move |this, _, _, cx| {
-                                                        this.library_health_filter = filter;
-                                                        this.refresh_library_view(cx);
-                                                        cx.notify();
-                                                    }),
-                                                )
-                                            }),
-                                        )
-                                        .when(
-                                            self.library_health_filter
-                                                == crate::library_health::HealthFilter::Duplicates
-                                                && !self.library_duplicate_groups.is_empty(),
-                                            |row| {
-                                                let redundant_count: usize = self
-                                                    .library_duplicate_groups
-                                                    .iter()
-                                                    .map(|g| g.redundant.len())
-                                                    .sum();
-                                                row.child(
-                                                    ui::icon_button(
-                                                        "lib-select-redundant",
-                                                        "trash-2",
-                                                        format!(
-                                                            "一键选中 {redundant_count} 首低质重复曲目"
-                                                        ),
-                                                    )
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.selected_paths = this
-                                                            .library_duplicate_groups
-                                                            .iter()
-                                                            .flat_map(|g| g.redundant.iter().cloned())
-                                                            .collect();
-                                                        this.library_batch = true;
-                                                        let count = this.selected_paths.len();
-                                                        this.show_toast(
-                                                            &format!(
-                                                                "已选中 {count} 首建议清理的重复曲目（已保留无损/高码率版本）"
-                                                            ),
-                                                            false,
-                                                            cx,
-                                                        );
-                                                        cx.notify();
-                                                    })),
-                                                )
-                                            },
-                                        ),
-                                )
                                 .child(div().flex_1())
                                 .child(
                                     ui::control_track()
@@ -1540,6 +1470,7 @@ impl MusicDesk {
                                                 }),
                                             ),
                                         )
+                                        .child(self.library_health_menu())
                                         .child(self.library_sort_menu()),
                                 )
                                 .child(

@@ -307,6 +307,43 @@ impl Render for MusicDesk {
                     this.workbench_insert_template_variable(event, window, cx);
                 },
             ))
+            .on_action(cx.listener(
+                |this, event: &crate::workspace::LibraryHealthAction, _, cx| {
+                    use crate::library_health::HealthFilter;
+                    match event.index {
+                        0..=4 => {
+                            let filters = [
+                                HealthFilter::All,
+                                HealthFilter::MissingCover,
+                                HealthFilter::MissingLyrics,
+                                HealthFilter::MissingArtistOrAlbum,
+                                HealthFilter::Duplicates,
+                            ];
+                            this.library_health_filter = filters[event.index];
+                            this.refresh_library_view(cx);
+                            cx.notify();
+                        }
+                        5 => {
+                            this.selected_paths = this
+                                .library_duplicate_groups
+                                .iter()
+                                .flat_map(|g| g.redundant.iter().cloned())
+                                .collect();
+                            this.library_batch = true;
+                            let count = this.selected_paths.len();
+                            this.show_toast(
+                                &format!(
+                                    "已选中 {count} 首建议清理的重复曲目（已保留无损/高码率版本）"
+                                ),
+                                false,
+                                cx,
+                            );
+                            cx.notify();
+                        }
+                        _ => {}
+                    }
+                },
+            ))
             .on_action(
                 cx.listener(|this, event: &crate::workspace::LibraryOrdering, _, cx| {
                     match event.index {
