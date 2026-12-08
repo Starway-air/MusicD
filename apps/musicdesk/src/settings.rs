@@ -111,6 +111,8 @@ pub struct AppSettings {
     pub lyric_input_latency_ms: i64,
     pub lyric_translation: bool,
     pub lyric_romanization: bool,
+    pub lyric_auto_simplify: bool,
+    pub lyric_strip_credits: bool,
     #[serde(deserialize_with = "deserialize_fields")]
     pub match_fields: [bool; 22],
     pub overwrite_existing_tags: bool,
@@ -175,6 +177,8 @@ impl Default for AppSettings {
             lyric_input_latency_ms: 0,
             lyric_translation: true,
             lyric_romanization: false,
+            lyric_auto_simplify: false,
+            lyric_strip_credits: false,
             match_fields: std::array::from_fn(|i| [0, 1, 2, 3, 8].contains(&i)),
             overwrite_existing_tags: false,
             library_directory: None,

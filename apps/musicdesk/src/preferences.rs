@@ -1256,6 +1256,12 @@ impl MusicDesk {
         for (id, title, on) in [
             (0usize, "加入翻译", self.settings.lyric_translation),
             (1, "加入罗马音", self.settings.lyric_romanization),
+            (2, "匹配后自动繁转简", self.settings.lyric_auto_simplify),
+            (
+                3,
+                "清理作词/作曲冗余头行",
+                self.settings.lyric_strip_credits,
+            ),
         ] {
             rows.push(
                 ui::row(
@@ -1263,11 +1269,23 @@ impl MusicDesk {
                     None,
                     ui::switch(("lyric-aux", id), on).on_click(cx.listener(
                         move |this, _, _, cx| {
-                            if id == 0 {
-                                this.settings.lyric_translation = !this.settings.lyric_translation;
-                            } else {
-                                this.settings.lyric_romanization =
-                                    !this.settings.lyric_romanization;
+                            match id {
+                                0 => {
+                                    this.settings.lyric_translation =
+                                        !this.settings.lyric_translation;
+                                }
+                                1 => {
+                                    this.settings.lyric_romanization =
+                                        !this.settings.lyric_romanization;
+                                }
+                                2 => {
+                                    this.settings.lyric_auto_simplify =
+                                        !this.settings.lyric_auto_simplify;
+                                }
+                                _ => {
+                                    this.settings.lyric_strip_credits =
+                                        !this.settings.lyric_strip_credits;
+                                }
                             }
                             this.persist_preferences(cx);
                         },

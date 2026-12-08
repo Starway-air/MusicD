@@ -15,6 +15,7 @@ pub(crate) enum Overlay {
     CoverViewer,
     Calibration,
     MatchReport,
+    CommandPalette,
 }
 
 impl Overlay {
@@ -30,6 +31,7 @@ impl Overlay {
             Overlay::CoverViewer => "cover-viewer",
             Overlay::Calibration => "calibration",
             Overlay::MatchReport => "match-report",
+            Overlay::CommandPalette => "command-palette",
         }
     }
 
@@ -321,6 +323,7 @@ impl crate::MusicDesk {
                     layers.push(self.render_calibration_dialog(cx).into_any_element())
                 }
                 Overlay::MatchReport => layers.push(self.render_match_report_dialog(cx)),
+                Overlay::CommandPalette => layers.push(self.render_command_palette(cx)),
             }
         }
         layers

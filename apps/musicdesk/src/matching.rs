@@ -989,16 +989,37 @@ pub fn write_metadata(
     {
         bail!("请先在设置中开启至少一种歌词保存方式");
     }
+    let mut processed_metadata;
+    let effective_metadata = if fields.contains(&MetadataField::Lyrics)
+        && !metadata.lyrics.trim().is_empty()
+        && (settings.lyric_auto_simplify || settings.lyric_strip_credits)
+    {
+        processed_metadata = metadata.clone();
+        processed_metadata.lyrics = crate::lyric_postprocess::postprocess_lyrics(
+            &metadata.lyrics,
+            &crate::lyric_postprocess::LyricPostprocessOptions {
+                traditional_to_simplified: settings.lyric_auto_simplify,
+                strip_credit_headers: settings.lyric_strip_credits,
+            },
+        );
+        &processed_metadata
+    } else {
+        metadata
+    };
     let embedded: Vec<_> = fields
         .iter()
         .copied()
         .filter(|f| *f != MetadataField::Lyrics || settings.embed_lyrics)
         .collect();
     if !embedded.is_empty() {
-        library::write_selected_fields(path, metadata, &embedded)?;
+        library::write_selected_fields(path, effective_metadata, &embedded)?;
     }
     if fields.contains(&MetadataField::Lyrics) && settings.save_sidecar_lrc {
-        write_sidecar(&library::sidecar_lrc_path(path), &metadata.lyrics, settings)?;
+        write_sidecar(
+            &library::sidecar_lrc_path(path),
+            &effective_metadata.lyrics,
+            settings,
+        )?;
     }
     Ok(())
 }

@@ -3086,7 +3086,7 @@ fn playlist_platform(url: &reqwest::Url) -> Option<&'static str> {
     } else if host == "y.qq.com" || host.ends_with(".y.qq.com") || host == "url.cn" {
         Some("qq")
     } else {
-        None
+        super::playlist_parsers::extended_playlist_platform(url)
     }
 }
 
@@ -3372,6 +3372,11 @@ pub(super) fn parse_playlist_items(url_or_path: &str, limit: usize) -> Result<Ve
                     })
                     .collect(),
             ));
+        }
+        if let Some(tracks) =
+            super::playlist_parsers::parse_extended_playlist(&parsed_url, &client, limit).await?
+        {
+            return Ok(dedup_playlist_tracks(tracks));
         }
         let text = client
             .get(parsed_url)

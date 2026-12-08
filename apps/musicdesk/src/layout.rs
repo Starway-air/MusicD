@@ -10,7 +10,13 @@ use gpui::{prelude::*, *};
 
 actions!(
     musicdesk,
-    [ToggleSidebar, CloseSettings, SelectLibraryAll, Quit]
+    [
+        ToggleSidebar,
+        CloseSettings,
+        SelectLibraryAll,
+        ToggleCommandPalette,
+        Quit
+    ]
 );
 
 impl Render for MusicDesk {
@@ -148,6 +154,9 @@ impl Render for MusicDesk {
                 },
             ))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
+            .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {
+                this.toggle_command_palette(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &CloseSettings, _, cx| {
                 this.dismiss_top_layer(cx);
             }))

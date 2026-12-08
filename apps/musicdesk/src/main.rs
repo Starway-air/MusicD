@@ -9,6 +9,7 @@ mod audio_analysis;
 mod audition;
 mod calibration;
 mod code_editor;
+mod command_palette;
 mod domain;
 mod download;
 mod edit_journal;
@@ -19,8 +20,10 @@ mod http;
 mod index;
 mod layout;
 mod library;
+mod library_health;
 mod library_workspace;
 mod lyric_advanced;
+mod lyric_postprocess;
 mod lyric_timeline;
 mod lyric_workspace;
 mod lyrics;
@@ -33,6 +36,7 @@ mod preferences;
 mod profile;
 mod provider;
 mod qrc;
+mod queue_store;
 mod search_order;
 mod selection;
 mod settings;
@@ -223,6 +227,11 @@ struct MusicDesk {
     library_loading: std::collections::HashSet<std::path::PathBuf>,
     library_view_generation: u64,
     library_view_signature: Option<library_workspace::LibraryViewSignature>,
+    library_health_filter: library_health::HealthFilter,
+    library_duplicate_paths: std::collections::HashSet<std::path::PathBuf>,
+    library_duplicate_groups: Vec<library_health::DuplicateGroup>,
+    lossless_check_result: Option<(std::path::PathBuf, audio_analysis::LosslessCheckReport)>,
+    command_palette_input: Entity<InputState>,
     workbench_state: workbench::WorkbenchState,
     workbench_triggers: workbench::triggers::TriggerStore,
     workbench_draft: Option<workbench::draft::DraftSession>,
@@ -533,7 +542,7 @@ impl MusicDesk {
         })
         .detach();
     }
-    fn select_library_track(
+    pub(crate) fn select_library_track(
         &mut self,
         track: library::LibraryTrack,
         window: &mut Window,
@@ -2895,6 +2904,8 @@ fn main() {
                 gpui::KeyBinding::new("cmd-q", layout::Quit, None),
                 gpui::KeyBinding::new("ctrl-\\", layout::ToggleSidebar, Some("MusicDesk")),
                 gpui::KeyBinding::new("cmd-\\", layout::ToggleSidebar, Some("MusicDesk")),
+                gpui::KeyBinding::new("ctrl-k", layout::ToggleCommandPalette, Some("MusicDesk")),
+                gpui::KeyBinding::new("cmd-k", layout::ToggleCommandPalette, Some("MusicDesk")),
                 gpui::KeyBinding::new("escape", layout::CloseSettings, Some("MusicDesk")),
                 gpui::KeyBinding::new("ctrl-a", layout::SelectLibraryAll, Some("MusicDesk")),
                 gpui::KeyBinding::new("cmd-a", layout::SelectLibraryAll, Some("MusicDesk")),
@@ -3055,6 +3066,14 @@ fn main() {
                             library_loading: Default::default(),
                             library_view_generation: 0,
                             library_view_signature: None,
+                            library_health_filter: library_health::HealthFilter::All,
+                            library_duplicate_paths: Default::default(),
+                            library_duplicate_groups: Vec::new(),
+                            lossless_check_result: None,
+                            command_palette_input: cx.new(|cx| {
+                                InputState::new(window, cx)
+                                    .placeholder("搜索页面、工作台流程或本地曲目… (Enter 执行)")
+                            }),
                             workbench_state: workbench::load_state(),
                             workbench_triggers: workbench::triggers::TriggerStore::load(),
                             workbench_draft: None,
@@ -3356,7 +3375,18 @@ fn main() {
                                 cx.notify();
                             },
                         );
-                        this._input_subscriptions = vec![query_subscription, filter_subscription];
+                        let palette_subscription = cx.subscribe(
+                            &this.command_palette_input,
+                            |_, _, _: &gpui_component::input::InputEvent, cx| {
+                                cx.notify();
+                            },
+                        );
+                        this._input_subscriptions = vec![
+                            query_subscription,
+                            filter_subscription,
+                            palette_subscription,
+                        ];
+                        this.restore_download_queue(cx);
                         this._input_subscriptions.push(cx.subscribe_in(
                             &this.pref_filename_template_input,
                             window,

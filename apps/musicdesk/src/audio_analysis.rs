@@ -2,7 +2,7 @@
 use anyhow::{Result, bail};
 use rodio::Source;
 use rustfft::{FftPlanner, num_complex::Complex};
-use std::{fs::File, path::Path};
+use std::{fs::File, path::Path, time::Duration};
 #[derive(Debug)]
 pub struct Analysis {
     pub png: Vec<u8>,
@@ -113,6 +113,144 @@ pub fn analyze(path: &Path, cancel: &std::sync::atomic::AtomicBool) -> Result<An
         png: png.into_inner(),
         duration_ms: count as u64 * 1000 / sample_rate as u64,
     })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LosslessVerdict {
+    Genuine,
+    SuspectTranscode,
+    LossyFormat,
+    Unknown,
+}
+
+#[derive(Clone, Debug)]
+pub struct LosslessCheckReport {
+    pub cutoff_hz: u32,
+    pub sample_rate: u32,
+    pub verdict: LosslessVerdict,
+    pub summary: String,
+}
+
+/// Estimates whether a lossless audio file has a high-frequency cutoff typical
+/// of an earlier lossy encode. Decoding is bounded to a 20 second seek and a
+/// five second analysis window.
+pub fn detect_lossless_authenticity(path: &Path) -> Result<LosslessCheckReport> {
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if matches!(
+        extension.as_str(),
+        "mp3" | "m4a" | "aac" | "ogg" | "opus" | "wma"
+    ) {
+        return Ok(LosslessCheckReport {
+            cutoff_hz: 0,
+            sample_rate: 0,
+            verdict: LosslessVerdict::LossyFormat,
+            summary: "该文件使用有损音频格式，无需进行频谱检测".to_owned(),
+        });
+    }
+
+    if !matches!(extension.as_str(), "flac" | "wav" | "aiff" | "alac" | "ape") {
+        return Ok(LosslessCheckReport {
+            cutoff_hz: 0,
+            sample_rate: 0,
+            verdict: LosslessVerdict::Unknown,
+            summary: "无法识别该音频格式的频谱特征".to_owned(),
+        });
+    }
+
+    let decoder = rodio::Decoder::try_from(File::open(path)?)?;
+    let channels = decoder.channels() as usize;
+    let sample_rate = decoder.sample_rate();
+    if sample_rate < 40_000 || channels == 0 {
+        return Ok(unknown_lossless_report(sample_rate, 0));
+    }
+
+    let mut samples = decoder.skip_duration(Duration::from_secs(20));
+    let maximum_frames = (sample_rate as usize).saturating_mul(5).min(2_000_000);
+    let mut mono = Vec::with_capacity(maximum_frames);
+    for _ in 0..maximum_frames {
+        let mut sum = 0.0f32;
+        let mut read = 0usize;
+        for _ in 0..channels {
+            if let Some(sample) = samples.next() {
+                sum += sample;
+                read += 1;
+            } else {
+                break;
+            }
+        }
+        if read == 0 {
+            break;
+        }
+        mono.push(sum / read as f32);
+    }
+
+    if mono.len() < 2048 {
+        return Ok(unknown_lossless_report(sample_rate, 0));
+    }
+
+    let mut planner = FftPlanner::<f32>::new();
+    let fft = planner.plan_fft_forward(2048);
+    let mut spectrum = vec![0.0f64; 1025];
+    let mut frames = 0u64;
+    let mut block = vec![Complex::new(0.0f32, 0.0f32); 2048];
+    for start in (0..=mono.len() - 2048).step_by(1024) {
+        for (index, value) in block.iter_mut().enumerate() {
+            let window = 0.5 - 0.5 * (2.0 * std::f32::consts::PI * index as f32 / 2047.0).cos();
+            *value = Complex::new(mono[start + index] * window, 0.0);
+        }
+        fft.process(&mut block);
+        for (power, value) in spectrum.iter_mut().zip(&block[..1025]) {
+            *power += f64::from(value.norm_sqr());
+        }
+        frames += 1;
+    }
+
+    let peak_power = spectrum.iter().copied().fold(0.0f64, f64::max);
+    if frames == 0 || peak_power <= f64::EPSILON {
+        return Ok(unknown_lossless_report(sample_rate, 0));
+    }
+    let threshold = peak_power * 1.0e-6;
+    let last_active_bin = spectrum
+        .iter()
+        .rposition(|power| *power >= threshold)
+        .unwrap_or_default();
+    let cutoff_hz = ((last_active_bin as u64 * u64::from(sample_rate)) / 2048) as u32;
+    let cutoff_khz = cutoff_hz as f32 / 1000.0;
+    let (verdict, summary) = if cutoff_hz < 16_500 {
+        (
+            LosslessVerdict::SuspectTranscode,
+            format!("截止频率约 {cutoff_khz:.1} kHz，疑似由有损音频转码"),
+        )
+    } else if cutoff_hz >= 18_500 {
+        (
+            LosslessVerdict::Genuine,
+            format!("频谱延伸至 {cutoff_khz:.1} kHz，符合真无损特征"),
+        )
+    } else {
+        (
+            LosslessVerdict::Unknown,
+            format!("截止频率约 {cutoff_khz:.1} kHz，频谱偏柔和或为低频人声/轻音乐"),
+        )
+    };
+    Ok(LosslessCheckReport {
+        cutoff_hz,
+        sample_rate,
+        verdict,
+        summary,
+    })
+}
+
+fn unknown_lossless_report(sample_rate: u32, cutoff_hz: u32) -> LosslessCheckReport {
+    LosslessCheckReport {
+        cutoff_hz,
+        sample_rate,
+        verdict: LosslessVerdict::Unknown,
+        summary: "音频采样率过低或有效样本不足，无法判断频谱特征".to_owned(),
+    }
 }
 
 #[cfg(test)]

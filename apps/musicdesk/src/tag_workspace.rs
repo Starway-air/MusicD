@@ -41,6 +41,75 @@ impl MusicDesk {
                 "手动匹配与编辑",
                 Some(format!("{filename} · 确认后保存写入文件")),
                 vec![
+                    ui::icon_button("parse-filename-tags", "pencil", "从文件名反推标题/歌手/音轨号")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let Some(path) = this.selected_library_path.clone() else {
+                                return;
+                            };
+                            let parsed = crate::library_health::parse_tags_from_filename(&path);
+                            let mut applied = 0usize;
+                            if let Some(title) = parsed.title {
+                                this.title_input
+                                    .update(cx, |input, cx| input.set_value(title, window, cx));
+                                this.library_fields[0] = true;
+                                applied += 1;
+                            }
+                            if let Some(artist) = parsed.artist {
+                                this.artist_input
+                                    .update(cx, |input, cx| input.set_value(artist, window, cx));
+                                this.library_fields[1] = true;
+                                applied += 1;
+                            }
+                            if let Some(num) = parsed.track_number {
+                                this.extra_tag_inputs[3].update(cx, |input, cx| {
+                                    input.set_value(num.to_string(), window, cx)
+                                });
+                                this.library_fields[7] = true;
+                                applied += 1;
+                            }
+                            if applied > 0 {
+                                this.show_toast(
+                                    &format!("已从文件名反推 {applied} 项标签，确认后点击保存"),
+                                    false,
+                                    cx,
+                                );
+                            } else {
+                                this.show_toast("未能从文件名解析出有效标签", true, cx);
+                            }
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                    ui::icon_button("lossless-spectrum-check", "audio-lines", "频谱真假无损检测")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let Some(path) = this.selected_library_path.clone() else {
+                                return;
+                            };
+                            this.show_toast("正在分析音频高频频谱…", false, cx);
+                            let check_path = path.clone();
+                            let task = this.runtime.spawn_blocking(move || {
+                                crate::audio_analysis::detect_lossless_authenticity(&check_path)
+                            });
+                            cx.spawn(async move |this, cx| {
+                                let result = task.await;
+                                let _ = this.update(cx, |this, cx| match result {
+                                    Ok(Ok(report)) => {
+                                        let is_suspect = report.verdict
+                                            == crate::audio_analysis::LosslessVerdict::SuspectTranscode;
+                                        this.show_toast(&report.summary, is_suspect, cx);
+                                        this.lossless_check_result = Some((path, report));
+                                        cx.notify();
+                                    }
+                                    Ok(Err(err)) => {
+                                        this.show_toast(&format!("频谱检测失败：{err}"), true, cx);
+                                    }
+                                    Err(err) => {
+                                        this.show_toast(&format!("频谱检测任务异常：{err}"), true, cx);
+                                    }
+                                });
+                            })
+                            .detach();
+                        }))
+                        .into_any_element(),
                     ui::icon_button("configured-match", "scan-search", "按设置匹配标签")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.open_match_picker(MatchScope::Configured, cx)

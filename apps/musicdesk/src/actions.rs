@@ -335,6 +335,7 @@ impl MusicDesk {
             cancel: cancel.clone(),
             path: None,
         });
+        self.persist_download_queue();
         let index = self.downloads.len() - 1;
         let settings = self.settings.clone();
         let manager = self.download_manager.clone();
@@ -422,6 +423,7 @@ impl MusicDesk {
                                         item.status = e;
                                     }
                                 }
+                                this.persist_download_queue();
                             }
                         }
                         if !this.background_mode {
@@ -436,6 +438,49 @@ impl MusicDesk {
         })
         .detach();
         self.show_toast("已加入下载队列", false, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn persist_download_queue(&self) {
+        let dir = self.settings.download_directory.clone();
+        let pending: Vec<crate::queue_store::PersistedQueueItem> = self
+            .downloads
+            .iter()
+            .filter(|item| !item.done || item.failed)
+            .map(|item| {
+                crate::queue_store::PersistedQueueItem::from_song(
+                    &item.song,
+                    item.quality.clone(),
+                    item.quality.clone(),
+                    dir.clone(),
+                    item.status.clone(),
+                )
+            })
+            .collect();
+        let _ = crate::queue_store::save_pending_queue(&pending);
+    }
+
+    pub(crate) fn restore_download_queue(&mut self, cx: &mut Context<Self>) {
+        let saved = crate::queue_store::load_pending_queue();
+        if saved.is_empty() {
+            return;
+        }
+        let count = saved.len();
+        for entry in saved {
+            self.downloads.push(download::QueueItem {
+                song: entry.into_song(),
+                quality: entry.quality,
+                status: "上次未完成 · 点击重试".into(),
+                transferring: false,
+                received: 0,
+                total: None,
+                done: true,
+                failed: true,
+                cancel: Arc::new(AtomicBool::new(false)),
+                path: None,
+            });
+        }
+        self.show_toast(&format!("已恢复 {count} 项上次未完成下载任务"), false, cx);
         cx.notify();
     }
     pub(crate) fn show_toast(&mut self, message: &str, error: bool, cx: &mut Context<Self>) {

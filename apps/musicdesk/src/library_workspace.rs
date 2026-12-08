@@ -104,6 +104,7 @@ pub(crate) struct LibraryViewSignature {
     sort: settings::LibrarySort,
     descending: bool,
     grouped: bool,
+    health: crate::library_health::HealthFilter,
 }
 
 pub(crate) fn load_library_summary(
@@ -199,6 +200,7 @@ impl MusicDesk {
             sort: self.settings.library_sort,
             descending: self.settings.library_sort_descending,
             grouped: self.settings.library_group_by_folder,
+            health: self.library_health_filter,
         }
     }
 
@@ -228,12 +230,21 @@ impl MusicDesk {
 
     fn rebuild_fallback_view(&mut self, cx: &App) {
         let query = self.library_filter.read(cx).value().to_lowercase();
+        let health = self.library_health_filter;
+        let all_refs: Vec<&library::LibraryTrack> = self.library_fallback.iter().collect();
+        let (dup_groups, dup_set) = if health == crate::library_health::HealthFilter::Duplicates {
+            let groups = crate::library_health::find_duplicate_groups(&all_refs);
+            let set = crate::library_health::duplicate_path_set(&groups);
+            (groups, set)
+        } else {
+            (Vec::new(), std::collections::HashSet::new())
+        };
         let mut indices: Vec<usize> = self
             .library_fallback
             .iter()
             .enumerate()
             .filter(|(_, track)| {
-                query.is_empty()
+                let text_ok = query.is_empty()
                     || format!(
                         "{} {} {} {}",
                         track.metadata.title,
@@ -242,10 +253,13 @@ impl MusicDesk {
                         track.path.display()
                     )
                     .to_lowercase()
-                    .contains(&query)
+                    .contains(&query);
+                text_ok && crate::library_health::matches_health_filter(track, health, &dup_set)
             })
             .map(|(index, _)| index)
             .collect();
+        self.library_duplicate_groups = dup_groups;
+        self.library_duplicate_paths = dup_set;
         library::sort_indices(
             &self.library_fallback,
             &mut indices,
@@ -304,14 +318,40 @@ impl MusicDesk {
         let sort = signature.sort;
         let descending = signature.descending;
         let grouped = signature.grouped;
+        let health = signature.health;
         let task = self.runtime.spawn_blocking(move || {
-            let index = index.lock().ok()?;
-            index
-                .query_path_list(filter.as_deref(), sort, descending, grouped, 1_000_000)
-                .ok()
+            let paths = {
+                let index = index.lock().ok()?;
+                index
+                    .query_path_list(filter.as_deref(), sort, descending, grouped, 1_000_000)
+                    .ok()?
+            };
+            if health == crate::library_health::HealthFilter::All {
+                return Some((paths, Vec::new(), std::collections::HashSet::new()));
+            }
+            let loaded: Vec<library::LibraryTrack> = paths
+                .into_iter()
+                .map(|path| load_library_summary(Some(index.clone()), path))
+                .collect();
+            let refs: Vec<&library::LibraryTrack> = loaded.iter().collect();
+            let (groups, dup_set) = if health == crate::library_health::HealthFilter::Duplicates {
+                let g = crate::library_health::find_duplicate_groups(&refs);
+                let s = crate::library_health::duplicate_path_set(&g);
+                (g, s)
+            } else {
+                (Vec::new(), std::collections::HashSet::new())
+            };
+            let filtered = loaded
+                .into_iter()
+                .filter(|track| {
+                    crate::library_health::matches_health_filter(track, health, &dup_set)
+                })
+                .map(|track| track.path)
+                .collect();
+            Some((filtered, groups, dup_set))
         });
         cx.spawn(async move |this, cx| {
-            let Ok(Some(paths)) = task.await else {
+            let Ok(Some((paths, groups, dup_set))) = task.await else {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
@@ -319,6 +359,8 @@ impl MusicDesk {
                     return;
                 }
                 this.library_paths = paths;
+                this.library_duplicate_groups = groups;
+                this.library_duplicate_paths = dup_set;
                 let paths = this
                     .library_paths
                     .iter()
@@ -1377,6 +1419,76 @@ impl MusicDesk {
                                             TextInput::new(&self.library_filter)
                                                 .h(px(34.))
                                                 .prefix(ui::icon("search", 15., muted())),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap(px(4.))
+                                        .children(
+                                            [
+                                                crate::library_health::HealthFilter::All,
+                                                crate::library_health::HealthFilter::MissingCover,
+                                                crate::library_health::HealthFilter::MissingLyrics,
+                                                crate::library_health::HealthFilter::MissingArtistOrAlbum,
+                                                crate::library_health::HealthFilter::Duplicates,
+                                            ]
+                                            .into_iter()
+                                            .enumerate()
+                                            .map(|(idx, filter)| {
+                                                ui::filter_chip(
+                                                    ("lib-health-filter", idx),
+                                                    filter.label(),
+                                                    self.library_health_filter == filter,
+                                                )
+                                                .on_click(
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        this.library_health_filter = filter;
+                                                        this.refresh_library_view(cx);
+                                                        cx.notify();
+                                                    }),
+                                                )
+                                            }),
+                                        )
+                                        .when(
+                                            self.library_health_filter
+                                                == crate::library_health::HealthFilter::Duplicates
+                                                && !self.library_duplicate_groups.is_empty(),
+                                            |row| {
+                                                let redundant_count: usize = self
+                                                    .library_duplicate_groups
+                                                    .iter()
+                                                    .map(|g| g.redundant.len())
+                                                    .sum();
+                                                row.child(
+                                                    ui::icon_button(
+                                                        "lib-select-redundant",
+                                                        "trash-2",
+                                                        format!(
+                                                            "一键选中 {redundant_count} 首低质重复曲目"
+                                                        ),
+                                                    )
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.selected_paths = this
+                                                            .library_duplicate_groups
+                                                            .iter()
+                                                            .flat_map(|g| g.redundant.iter().cloned())
+                                                            .collect();
+                                                        this.library_batch = true;
+                                                        let count = this.selected_paths.len();
+                                                        this.show_toast(
+                                                            &format!(
+                                                                "已选中 {count} 首建议清理的重复曲目（已保留无损/高码率版本）"
+                                                            ),
+                                                            false,
+                                                            cx,
+                                                        );
+                                                        cx.notify();
+                                                    })),
+                                                )
+                                            },
                                         ),
                                 )
                                 .child(div().flex_1())

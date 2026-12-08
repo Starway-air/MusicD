@@ -10,6 +10,7 @@ pub(crate) mod flow_editor;
 pub(crate) mod home;
 pub(crate) mod input_defaults;
 mod os_sandbox;
+mod playlist_parsers;
 mod storage;
 pub(crate) mod triggers;
 use crate::{theme_color, ui, workspace::label};
@@ -5016,7 +5017,7 @@ fn builtin_workflow_template(index: usize) -> Option<Workflow> {
                         advanced: false,
                         default_value: None,
                         placeholder: Some(
-                            "粘贴网易云/QQ歌单链接、本地 .txt/.m3u 路径，或直接粘贴多行“歌名 - 歌手”"
+                            "粘贴网易云/QQ/酷狗/酷我/Apple Music/Spotify 歌单链接、本地 .txt/.m3u 路径，或直接粘贴多行“歌名 - 歌手”"
                                 .into(),
                         ),
                         choices: Vec::new(),
