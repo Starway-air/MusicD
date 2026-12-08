@@ -1,11 +1,13 @@
 //! Global Ctrl+K / Cmd+K command palette for instant navigation, workflow launch, and track search.
 
-use crate::{MusicDesk, Page, overlays::Overlay, preferences::SettingsPage, ui};
+use crate::{
+    MusicDesk, Page, overlays::Overlay, preferences::SettingsPage, ui, workspace::surface,
+};
 use gpui::{prelude::*, *};
 use gpui_component::input::TextInput;
 use std::path::PathBuf;
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 enum PaletteAction {
     NavigatePage(Page),
     OpenSettings(SettingsPage),
@@ -13,7 +15,7 @@ enum PaletteAction {
     OpenTrack(PathBuf),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct PaletteItem {
     icon: &'static str,
     title: String,
@@ -90,21 +92,21 @@ impl MusicDesk {
             ),
             (
                 "tags",
-                "设置 · 标签与来源",
-                "配置自动匹配字段与标签源顺序",
-                PaletteAction::OpenSettings(SettingsPage::Tagging),
+                "设置 · 标签与歌词",
+                "配置自动匹配字段、歌词繁转简与去头行",
+                PaletteAction::OpenSettings(SettingsPage::Tags),
             ),
             (
                 "audio-lines",
-                "设置 · 歌词",
-                "配置歌词来源、繁转简与去头行",
-                PaletteAction::OpenSettings(SettingsPage::Lyrics),
+                "设置 · 歌词来源",
+                "配置歌词搜索来源与优先级顺序",
+                PaletteAction::OpenSettings(SettingsPage::LyricSources),
             ),
             (
                 "sparkles",
                 "设置 · AI 模型",
                 "配置内置工作台 AI 智能体模型",
-                PaletteAction::OpenSettings(SettingsPage::Ai),
+                PaletteAction::OpenSettings(SettingsPage::AiModels),
             ),
         ];
         for (icon, title, subtitle, action) in nav_entries {
@@ -200,7 +202,7 @@ impl MusicDesk {
             }
             PaletteAction::RunWorkflow(flow_id) => {
                 self.page = Page::Workbench;
-                self.workbench_open_run_dialog(&flow_id, window, cx);
+                self.workbench_prepare_run(&flow_id, window, cx);
             }
             PaletteAction::OpenTrack(path) => {
                 self.page = Page::Library;
@@ -245,7 +247,7 @@ impl MusicDesk {
                     .max_w_full()
                     .max_h(px(460.))
                     .rounded(px(ui::metrics::RADIUS_DIALOG))
-                    .bg(ui::tokens::surface())
+                    .bg(surface())
                     .border_1()
                     .border_color(ui::tokens::border())
                     .shadow_lg()
