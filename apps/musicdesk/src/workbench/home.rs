@@ -805,6 +805,56 @@ impl crate::MusicDesk {
                         .child(error),
                 )
             })
+            .when_some(
+                {
+                    let mut watch_count = 0usize;
+                    let mut schedule_count = 0usize;
+                    for flow in &self.workbench_state.workflows {
+                        let t = self.workbench_triggers.get(&flow.id);
+                        if t.on_folder_change {
+                            watch_count += 1;
+                        }
+                        if t.schedule_enabled {
+                            schedule_count += 1;
+                        }
+                    }
+                    let total = watch_count + schedule_count;
+                    (total > 0).then(|| {
+                        let mut parts = Vec::new();
+                        if watch_count > 0 {
+                            parts.push(format!("目录监视 {watch_count}"));
+                        }
+                        if schedule_count > 0 {
+                            parts.push(format!("定时调度 {schedule_count}"));
+                        }
+                        format!("自动触发运行中 · {}", parts.join(" · "))
+                    })
+                },
+                |d, summary| {
+                    d.child(
+                        div().px(px(ui::metrics::GUTTER)).pb_2().child(
+                            div()
+                                .w_full()
+                                .px_3()
+                                .py(px(6.))
+                                .rounded(px(ui::metrics::RADIUS_CONTROL))
+                                .bg(ui::tokens::subtle())
+                                .border_1()
+                                .border_color(ui::tokens::border_soft())
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(ui::icon("timer", 13., ui::tokens::accent()))
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(ui::tokens::text_secondary())
+                                        .child(summary),
+                                ),
+                        ),
+                    )
+                },
+            )
             .child({
                 let gutter = if self.compact_layout {
                     12.
@@ -1026,6 +1076,37 @@ impl crate::MusicDesk {
                                                     })
                                                     .child(format!("失败 {}", entry.failed)),
                                             )
+                                            .when(entry.failed > 0, |bar| {
+                                                let has_ai = self.has_ai_configured();
+                                                let diag_flow_id = entry.workflow_id.clone();
+                                                let diag_flow_name = entry.workflow_name.clone();
+                                                let diag_run_id = entry.run_id.clone();
+                                                let diag_entries = entry.entries.clone();
+                                                bar.child(
+                                                    ui::icon_button(
+                                                        ("wb-history-ai-diagnose", idx),
+                                                        "sparkles",
+                                                        if has_ai {
+                                                            "AI 自动诊断与修复"
+                                                        } else {
+                                                            "复制 AI 修复提示词"
+                                                        },
+                                                    )
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.workbench_diagnose_failure(
+                                                                &diag_flow_id,
+                                                                &diag_flow_name,
+                                                                Some(diag_run_id.as_str()),
+                                                                &diag_entries,
+                                                                false,
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    )),
+                                                )
+                                            })
                                             .child(
                                                 ui::icon_button_active(
                                                     ("wb-history-expand", idx),

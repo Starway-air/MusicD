@@ -1976,6 +1976,179 @@ fn sanitize_diagnostic_text(raw: &str) -> String {
         .collect()
 }
 
+pub(super) fn format_failure_diagnosis_prompt(
+    workflow: Option<&Workflow>,
+    workflow_id: &str,
+    workflow_name: &str,
+    run_id: Option<&str>,
+    entries: &[super::run_plan::RunLogEntry],
+    actions: &[CustomAction],
+    for_external_ai: bool,
+) -> String {
+    let failed_entries: Vec<&super::run_plan::RunLogEntry> =
+        entries.iter().filter(|entry| entry.failed).collect();
+    let error_lines: Vec<String> = failed_entries
+        .iter()
+        .take(20)
+        .enumerate()
+        .map(|(idx, entry)| {
+            let detail = entry
+                .detail()
+                .lines()
+                .map(sanitize_diagnostic_text)
+                .collect::<Vec<_>>()
+                .join("\n  ");
+            format!("{}. {}", idx + 1, detail)
+        })
+        .collect();
+    let omitted = failed_entries.len().saturating_sub(20);
+    let mut error_block = if error_lines.is_empty() {
+        "（未捕获到具体步骤报错明细，请结合流程配置与运行日志进一步排查）".to_owned()
+    } else {
+        error_lines.join("\n")
+    };
+    if omitted > 0 {
+        error_block.push_str(&format!("\n…另有 {omitted} 条报错已省略"));
+    }
+
+    let involves_music_source = failed_entries.iter().any(|entry| {
+        let step_hit = entry.step.as_ref().is_some_and(|s| {
+            matches!(
+                s.action_id.as_str(),
+                "musicdesk.download_tracks" | "musicdesk.parse_playlist"
+            )
+        });
+        let msg = &entry.message;
+        step_hit
+            || msg.contains("下载")
+            || msg.contains("音源")
+            || msg.contains("插件")
+            || msg.contains("脚本执行失败")
+            || msg.contains("歌单")
+    });
+
+    if !for_external_ai {
+        let mut prompt = format!(
+            "请帮我自动诊断并修复流程「{workflow_name}」（ID: `{workflow_id}`）刚刚发生的运行报错。\n"
+        );
+        if let Some(rid) = run_id.filter(|id| !id.trim().is_empty()) {
+            prompt.push_str(&format!("运行记录 ID：`{rid}`。\n"));
+        }
+        prompt.push_str("\n### 捕获到的报错明细\n");
+        prompt.push_str(&error_block);
+        prompt.push_str(
+            "\n\n### 执行要求\n\
+1. 立即调用诊断工具核查根因（如 `get_workflow`、`inspect_workflow_issues`、`get_run_log`",
+        );
+        if involves_music_source {
+            prompt.push_str("、`diagnose_music_sources`");
+        }
+        prompt.push_str(
+            "）；若是自定义脚本动作报错，请用 `get_action` 读取源码。\n\
+2. 若根因属于流程参数、连线或自定义脚本缺陷，请**直接修复**并运行 `verify_action_sandbox` / `verify_workflow_sandbox` 验证至 `ok: true` 后交付可应用的草稿。\n\
+3. 若根因属于外部插件参数、音源失效或网络权限问题，请明确指出具体插件/子音源与一步步修复方法。",
+        );
+        return prompt;
+    }
+
+    let mut prompt = String::from(
+        "我正在使用 **MusicDesk**（本地音乐搜索、下载、标签管理与自动化工作台软件）运行自动化流程时遇到报错，请你帮我定位根因并给出可直接落地的修复方案。\n\n",
+    );
+    prompt.push_str(&format!(
+        "## 1. 流程信息\n- 流程名称：{workflow_name}\n- 流程 ID：`{workflow_id}`\n"
+    ));
+    if let Some(rid) = run_id.filter(|id| !id.trim().is_empty()) {
+        prompt.push_str(&format!("- 运行记录 ID：`{rid}`\n"));
+    }
+    if let Some(flow) = workflow {
+        let steps_summary: Vec<Value> = flow
+            .steps
+            .iter()
+            .map(|step| {
+                let mut safe_params = serde_json::Map::new();
+                for (k, v) in &step.parameters {
+                    let lower = k.to_ascii_lowercase();
+                    if lower.contains("key")
+                        || lower.contains("token")
+                        || lower.contains("secret")
+                        || lower.contains("password")
+                    {
+                        safe_params.insert(k.clone(), Value::String("[已隐藏]".into()));
+                    } else if let Some(s) = v.as_str() {
+                        safe_params.insert(k.clone(), Value::String(sanitize_diagnostic_text(s)));
+                    } else {
+                        safe_params.insert(k.clone(), v.clone());
+                    }
+                }
+                json!({
+                    "id": step.id,
+                    "action_id": step.action_id,
+                    "version": step.action_version,
+                    "enabled": step.enabled,
+                    "parameters": safe_params,
+                })
+            })
+            .collect();
+        if let Ok(pretty) = serde_json::to_string_pretty(&json!({
+            "file_mode": flow.work_file_policy(),
+            "parallelism": flow.parallelism,
+            "steps": steps_summary,
+        })) {
+            prompt.push_str("\n### 流程结构摘要（已脱敏）\n```json\n");
+            prompt.push_str(&pretty);
+            prompt.push_str("\n```\n");
+        }
+    }
+
+    prompt.push_str("\n## 2. 报错明细\n");
+    prompt.push_str(&error_block);
+    prompt.push('\n');
+
+    // Include source code of any custom script action involved in the failure so external AI can patch it directly.
+    let mut attached_actions = HashSet::new();
+    let mut custom_sources = Vec::new();
+    for entry in &failed_entries {
+        if let Some(step) = &entry.step
+            && !is_builtin_action_id(&step.action_id)
+            && attached_actions.insert(step.action_id.clone())
+            && let Some(action) = actions.iter().find(|a| a.id == step.action_id)
+        {
+            let body = action_source::effective_script_body(action);
+            if !body.trim().is_empty() {
+                custom_sources.push((action.name.clone(), action.id.clone(), body));
+            }
+        }
+    }
+    if !custom_sources.is_empty() {
+        prompt.push_str(
+            "\n## 3. 出错自定义动作源码（QuickJS `async function run(ctx, item, input)`）\n",
+        );
+        for (name, id, body) in custom_sources {
+            let truncated: String = body.chars().take(4000).collect();
+            prompt.push_str(&format!(
+                "\n### {name} (`{id}`)\n```javascript\n{truncated}\n```\n"
+            ));
+        }
+    }
+
+    if involves_music_source {
+        let diag = diagnose_music_sources();
+        if let Ok(pretty) = serde_json::to_string_pretty(&diag) {
+            prompt.push_str("\n## 音源插件健康诊断（已脱敏，不含密钥）\n```json\n");
+            prompt.push_str(&pretty);
+            prompt.push_str("\n```\n");
+        }
+    }
+
+    prompt.push_str(
+        "\n## 请你协助\n\
+1. 先用简洁中文指出最可能的根因（区分是流程参数/连线错误、脚本代码 Bug，还是外部音源插件/网络问题）。\n\
+2. 如果是自定义动作脚本 Bug，请直接给出修复后的完整 `async function run(ctx, item, input)` 代码。\n\
+3. 如果是流程参数或音源插件配置问题，请给出一步步具体的修改操作建议。",
+    );
+    prompt
+}
+
 fn diagnose_music_sources() -> Value {
     let catalog = crate::plugins::summaries();
     let has_music_search = crate::plugins::has_music_search_plugin();
@@ -2416,6 +2589,35 @@ mod tests {
                 assert!(plugin.get(forbidden).is_none());
             }
         }
+        let sample_entry = super::super::run_plan::RunLogEntry {
+            step: None,
+            path: std::path::PathBuf::from("demo.flac"),
+            message: "下载失败 https://secret.invalid/?api_key=xyz987".into(),
+            failed: true,
+        };
+        let builtin_prompt = super::format_failure_diagnosis_prompt(
+            None,
+            "wf-1",
+            "歌单链接批量下载、匹配与归档",
+            Some("run-42"),
+            std::slice::from_ref(&sample_entry),
+            &[],
+            false,
+        );
+        assert!(builtin_prompt.contains("diagnose_music_sources"));
+        assert!(!builtin_prompt.contains("xyz987"));
+        let external_prompt = super::format_failure_diagnosis_prompt(
+            None,
+            "wf-1",
+            "歌单链接批量下载、匹配与归档",
+            Some("run-42"),
+            std::slice::from_ref(&sample_entry),
+            &[],
+            true,
+        );
+        assert!(external_prompt.contains("MusicDesk"));
+        assert!(external_prompt.contains("音源插件健康诊断"));
+        assert!(!external_prompt.contains("xyz987"));
     }
 
     #[test]
@@ -3439,6 +3641,72 @@ fn field(label: &'static str, input: &Entity<InputState>) -> Div {
 }
 
 impl MusicDesk {
+    pub(super) fn has_ai_configured(&self) -> bool {
+        self.ai_profile().is_some()
+    }
+
+    pub(super) fn workbench_diagnose_failure(
+        &mut self,
+        workflow_id: &str,
+        workflow_name: &str,
+        run_id: Option<&str>,
+        entries: &[super::run_plan::RunLogEntry],
+        force_copy_prompt: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let workflow = self
+            .workbench_state
+            .workflows
+            .iter()
+            .find(|flow| flow.id == workflow_id);
+        let actions = self.workbench_action_revisions();
+        let use_builtin = !force_copy_prompt && self.ai_profile().is_some();
+        if use_builtin {
+            if self.workbench_ai.chat.is_some() {
+                self.show_toast("内置 AI 正在处理中，请稍候", false, cx);
+                return;
+            }
+            let prompt = format_failure_diagnosis_prompt(
+                workflow,
+                workflow_id,
+                workflow_name,
+                run_id,
+                entries,
+                &actions,
+                false,
+            );
+            self.workbench_dismiss_run(cx);
+            if workflow.is_some() {
+                self.open_workflow(workflow_id, window, cx);
+            }
+            self.workbench_chat_open = true;
+            self.workbench_ai
+                .prompt
+                .update(cx, |input, cx| input.set_value(prompt, window, cx));
+            self.send_workbench_prompt(window, cx);
+            self.show_toast("已启动内置 AI 自动诊断与修复", false, cx);
+            cx.notify();
+        } else {
+            let prompt = format_failure_diagnosis_prompt(
+                workflow,
+                workflow_id,
+                workflow_name,
+                run_id,
+                entries,
+                &actions,
+                true,
+            );
+            cx.write_to_clipboard(ClipboardItem::new_string(prompt));
+            let msg = if force_copy_prompt {
+                "已复制 AI 诊断与修复提示词"
+            } else {
+                "未配置内置 AI，已复制完整修复提示词，可直接粘贴到 ChatGPT / Claude / DeepSeek 等 AI 工具"
+            };
+            self.show_toast(msg, false, cx);
+        }
+    }
+
     fn ai_profile(&self) -> Option<&ModelProfile> {
         self.settings
             .ai_models

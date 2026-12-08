@@ -1520,6 +1520,55 @@ impl MusicDesk {
                 })),
             );
         }
+        if report.failed > 0 {
+            let has_ai = self.has_ai_configured();
+            let diag_flow_id = dialog.flow.id.clone();
+            let diag_flow_name = dialog.flow.name.clone();
+            let diag_entries = report.log_entries();
+            action_bar = action_bar.child(
+                ui::icon_text_button(
+                    "run-ai-diagnose",
+                    "sparkles",
+                    if has_ai {
+                        "AI 自动诊断修复"
+                    } else {
+                        "复制 AI 修复提示词"
+                    },
+                )
+                .on_click(cx.listener({
+                    let diag_flow_id = diag_flow_id.clone();
+                    let diag_flow_name = diag_flow_name.clone();
+                    let diag_entries = diag_entries.clone();
+                    move |this, _, window, cx| {
+                        this.workbench_diagnose_failure(
+                            &diag_flow_id,
+                            &diag_flow_name,
+                            None,
+                            &diag_entries,
+                            false,
+                            window,
+                            cx,
+                        );
+                    }
+                })),
+            );
+            if has_ai {
+                action_bar = action_bar.child(
+                    ui::icon_button("run-copy-ai-prompt", "file-text", "复制外部 AI 修复提示词")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.workbench_diagnose_failure(
+                                &diag_flow_id,
+                                &diag_flow_name,
+                                None,
+                                &diag_entries,
+                                true,
+                                window,
+                                cx,
+                            );
+                        })),
+                );
+            }
+        }
         if let Some(dir) = report.output_dir.clone() {
             action_bar = action_bar.child(
                 ui::icon_text_button("run-open-output-dir", "folder-open", "打开保存目录")
@@ -1530,7 +1579,8 @@ impl MusicDesk {
                     })),
             );
         }
-        let has_actions = (!report.failed_track_indices.is_empty() && dialog.retry_plan.is_some())
+        let has_actions = report.failed > 0
+            || (!report.failed_track_indices.is_empty() && dialog.retry_plan.is_some())
             || !report.failed_tracks_text.is_empty()
             || report.output_dir.is_some();
         let mut view = div()
@@ -1694,15 +1744,46 @@ impl MusicDesk {
                             .items_center()
                             .gap_1()
                             .when(!errors.is_empty(), |actions| {
-                                actions.child(
-                                    ui::icon_button("run-log-copy", "copy", "一键复制报错详情")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            cx.write_to_clipboard(ClipboardItem::new_string(
-                                                errors.clone(),
-                                            ));
-                                            this.show_toast("已复制报错详情", false, cx);
-                                        })),
-                                )
+                                let has_ai = self.has_ai_configured();
+                                let diag_flow_id = workflow_id.to_owned();
+                                let diag_flow_name = flow
+                                    .map(|f| f.name.clone())
+                                    .unwrap_or_else(|| workflow_id.to_owned());
+                                let diag_entries = entries.to_vec();
+                                actions
+                                    .child(
+                                        ui::icon_button(
+                                            ("run-log-ai-diagnose", id.1),
+                                            "sparkles",
+                                            if has_ai {
+                                                "AI 自动诊断与修复"
+                                            } else {
+                                                "复制 AI 修复提示词"
+                                            },
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.workbench_diagnose_failure(
+                                                    &diag_flow_id,
+                                                    &diag_flow_name,
+                                                    None,
+                                                    &diag_entries,
+                                                    false,
+                                                    window,
+                                                    cx,
+                                                );
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        ui::icon_button("run-log-copy", "copy", "一键复制报错详情")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    errors.clone(),
+                                                ));
+                                                this.show_toast("已复制报错详情", false, cx);
+                                            })),
+                                    )
                             })
                             .child(
                                 ui::icon_button(

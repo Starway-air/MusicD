@@ -991,6 +991,25 @@ impl crate::MusicDesk {
                     .summary_badge()
                     .unwrap_or_else(|| "仅手动运行".to_owned());
                 let trigger_flow_id = flow.id.clone();
+                let eligibility_err = trigger
+                    .is_active()
+                    .then(|| {
+                        let actions = self.workbench_action_revisions();
+                        super::triggers::check_auto_trigger_eligibility(flow, &actions).err()
+                    })
+                    .flatten();
+                let last_run_hint = (trigger.is_active() && trigger.last_triggered_at > 0)
+                    .then(|| {
+                        chrono::DateTime::from_timestamp(trigger.last_triggered_at as i64, 0).map(
+                            |d| {
+                                format!(
+                                    "上次触发：{}",
+                                    d.with_timezone(&chrono::Local).format("%m/%d %H:%M")
+                                )
+                            },
+                        )
+                    })
+                    .flatten();
                 div()
                     .flex_none()
                     .flex()
@@ -1060,8 +1079,46 @@ impl crate::MusicDesk {
                                         ),
                                     }),
                                 )
+                                .menu_with_check(
+                                    "每天 08:00 自动运行",
+                                    trigger.schedule_enabled
+                                        && trigger.schedule_daily_time.as_deref() == Some("08:00"),
+                                    Box::new(WorkbenchSetTrigger {
+                                        flow_id: trigger_flow_id.clone(),
+                                        action: WorkbenchTriggerAction::ScheduleDaily(
+                                            "08:00".into(),
+                                        ),
+                                    }),
+                                )
+                                .menu_with_check(
+                                    "每天 21:00 自动运行",
+                                    trigger.schedule_enabled
+                                        && trigger.schedule_daily_time.as_deref() == Some("21:00"),
+                                    Box::new(WorkbenchSetTrigger {
+                                        flow_id: trigger_flow_id.clone(),
+                                        action: WorkbenchTriggerAction::ScheduleDaily(
+                                            "21:00".into(),
+                                        ),
+                                    }),
+                                )
                             }),
                     )
+                    .when_some(eligibility_err, |col, reason| {
+                        col.child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(ui::tokens::danger())
+                                .child(format!("暂无法自动触发：{reason}")),
+                        )
+                    })
+                    .when_some(last_run_hint, |col, hint| {
+                        col.child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(ui::tokens::text_tertiary())
+                                .child(hint),
+                        )
+                    })
             })
             .child(
                 div()
