@@ -1037,16 +1037,19 @@ impl MusicDesk {
     }
     pub(crate) fn library_health_menu(&self) -> impl IntoElement {
         use crate::library_health::HealthFilter;
+        use gpui_component::Selectable;
         let selected = self.library_health_filter;
         let redundant_count: usize = self
             .library_duplicate_groups
             .iter()
             .map(|g| g.redundant.len())
             .sum();
-        let tooltip = if selected == HealthFilter::All {
-            "体检筛选".to_owned()
-        } else {
-            format!("体检筛选：{}", selected.label())
+        let tooltip = match selected {
+            HealthFilter::All => "体检筛选",
+            HealthFilter::MissingCover => "体检筛选：缺封面",
+            HealthFilter::MissingLyrics => "体检筛选：缺歌词",
+            HealthFilter::MissingArtistOrAlbum => "体检筛选：缺歌手/专辑",
+            HealthFilter::Duplicates => "体检筛选：重复曲目",
         };
         ui::SelectButton::icon_only("library-health-menu", "sliders-horizontal", tooltip)
             .selected(selected != HealthFilter::All)
