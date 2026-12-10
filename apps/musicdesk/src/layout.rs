@@ -615,6 +615,72 @@ impl MusicDesk {
         } else {
             "Ctrl+\\"
         };
+        let palette_shortcut = if cfg!(target_os = "macos") {
+            "⌘K"
+        } else {
+            "Ctrl+K"
+        };
+        if open {
+            return div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            img(ui::app_icon_image())
+                                .size(px(18.))
+                                .flex_none()
+                                .rounded(px(4.))
+                                .object_fit(ObjectFit::Contain),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(14.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(ui::tokens::text())
+                                .child("MusicDesk"),
+                        )
+                        .children(self.header_update_pill(cx)),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(2.))
+                        .child(
+                            ui::icon_button(
+                                "open-command-palette",
+                                "search",
+                                format!("快捷命令与搜索 · {palette_shortcut}"),
+                            )
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.toggle_command_palette(window, cx);
+                                },
+                            )),
+                        )
+                        .child(
+                            ui::icon_button(
+                                "toggle-sidebar",
+                                "panel-left-close",
+                                format!("收起侧栏 · {shortcut}"),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+                        ),
+                );
+        }
         div()
             .flex()
             .items_center()
@@ -622,42 +688,42 @@ impl MusicDesk {
             .child(
                 ui::app_icon_hover_button(
                     "toggle-sidebar",
-                    if open {
-                        "panel-left-close"
-                    } else {
-                        "panel-left-open"
-                    },
-                    if open {
-                        format!("收起侧栏 · {shortcut}")
-                    } else {
-                        format!("展开侧栏 · {shortcut}")
-                    },
+                    "panel-left-open",
+                    format!("展开侧栏 · {shortcut}"),
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
             )
-            .when(!open, |d| {
-                let has_search = crate::plugins::has_music_search_plugin();
-                d.child(
-                    ui::icon_button(
-                        "go-home",
-                        "home",
-                        if has_search {
-                            "返回音乐搜索"
-                        } else {
-                            "返回本地曲库"
-                        },
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.switch_page(
-                            if has_search {
-                                Page::Search
-                            } else {
-                                Page::Library
-                            },
-                            cx,
-                        );
-                    })),
+            .child(
+                ui::icon_button(
+                    "open-command-palette",
+                    "search",
+                    format!("快捷命令与搜索 · {palette_shortcut}"),
                 )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.toggle_command_palette(window, cx);
+                })),
+            )
+            .child({
+                let has_search = crate::plugins::has_music_search_plugin();
+                ui::icon_button(
+                    "go-home",
+                    "home",
+                    if has_search {
+                        "返回音乐搜索"
+                    } else {
+                        "返回本地曲库"
+                    },
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.switch_page(
+                        if has_search {
+                            Page::Search
+                        } else {
+                            Page::Library
+                        },
+                        cx,
+                    );
+                }))
             })
             .children(self.header_update_pill(cx))
     }
@@ -799,7 +865,7 @@ impl MusicDesk {
                     .flex()
                     .items_center()
                     .pl(px(leading))
-                    .pr(px(18.))
+                    .pr(px(12.))
                     .title_bar()
                     .child(self.header_navigation(cx)),
             )
