@@ -408,6 +408,7 @@ struct MusicDesk {
     update_state: update::UpdateState,
     update_cancel: Arc<AtomicBool>,
     update_announced_version: Option<String>,
+    update_ready_toast_dismissed: Option<String>,
     watch_attempts: HashMap<std::path::PathBuf, std::time::Instant>,
     watch_report: String,
 
@@ -423,6 +424,7 @@ struct MusicDesk {
     settings_page: preferences::SettingsPage,
     page_before_settings: Page,
     show_licenses: bool,
+    changelog_expanded: std::collections::HashSet<String>,
     anim: ui::TransitionState,
     _appearance_subscription: Subscription,
 }
@@ -2534,19 +2536,19 @@ impl MusicDesk {
                 .timer(std::time::Duration::from_secs(10))
                 .await;
             loop {
-                let should_check = this
+                let next_wait_secs = this
                     .update(cx, |this, cx| {
                         if this.settings.auto_update {
                             this.check_app_update(false, cx);
                         }
-                        true
+                        if this.background_mode { 6 * 3600 } else { 3600 }
                     })
-                    .unwrap_or(false);
-                if !should_check {
+                    .ok();
+                let Some(wait_secs) = next_wait_secs else {
                     break;
-                }
+                };
                 cx.background_executor()
-                    .timer(std::time::Duration::from_secs(12 * 3600))
+                    .timer(std::time::Duration::from_secs(wait_secs))
                     .await;
             }
         })
@@ -2748,6 +2750,7 @@ impl MusicDesk {
         }
         match update::launch_install(&path, info.kind) {
             Ok(()) => {
+                let _ = settings::save_settings(&self.settings);
                 self.update_state = update::UpdateState::Installing(info);
                 #[cfg(target_os = "windows")]
                 {
@@ -2917,21 +2920,36 @@ fn main() {
                     .build()
                     .expect("Tokio runtime should start"),
             );
-            let initial_size = size(px(1180.), px(760.));
+            let initial_settings = {
+                let _span = profile::span("startup", "load_settings");
+                settings::load_settings()
+            };
+            let mut initial_size = size(
+                px(initial_settings.window_width.unwrap_or(1180.)),
+                px(initial_settings.window_height.unwrap_or(760.)),
+            );
+            let mut start_maximized = initial_settings.window_maximized;
             #[cfg(debug_assertions)]
-            let initial_size = std::env::var("MUSICDESK_TEST_WINDOW_SIZE")
+            if let Some((w, h)) = std::env::var("MUSICDESK_TEST_WINDOW_SIZE")
                 .ok()
                 .and_then(|v| {
                     v.split_once('x')
                         .and_then(|(w, h)| Some((w.parse::<f32>().ok()?, h.parse::<f32>().ok()?)))
                 })
                 .filter(|(w, h)| *w >= 820. && *h >= 560. && *w <= 4096. && *h <= 2160.)
-                .map(|(w, h)| size(px(w), px(h)))
-                .unwrap_or(initial_size);
+            {
+                initial_size = size(px(w), px(h));
+                start_maximized = false;
+            }
             let bounds = Bounds::centered(None, initial_size, cx);
+            let window_bounds = if start_maximized {
+                WindowBounds::Maximized(bounds)
+            } else {
+                WindowBounds::Windowed(bounds)
+            };
             cx.open_window(
                 WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_bounds: Some(window_bounds),
                     window_background: WindowBackgroundAppearance::Blurred,
                     window_min_size: Some(size(px(820.), px(560.))),
                     titlebar: Some(gpui::TitlebarOptions {
@@ -2955,10 +2973,7 @@ fn main() {
                             .map(|index| Arc::new(std::sync::Mutex::new(index)))
                     };
                     let view = cx.new(|cx| {
-                        let settings = {
-                            let _span = profile::span("startup", "load_settings");
-                            settings::load_settings()
-                        };
+                        let settings = initial_settings;
                         ui::set_animations_enabled(settings.animations_enabled);
                         let dark_mode = settings.appearance.is_dark(matches!(
                             window.appearance(),
@@ -3332,6 +3347,7 @@ fn main() {
                             update_state: update::UpdateState::default(),
                             update_cancel: Arc::new(AtomicBool::new(false)),
                             update_announced_version: None,
+                            update_ready_toast_dismissed: None,
                             watch_attempts: HashMap::new(),
                             watch_report: String::new(),
                             background_mode: false,
@@ -3350,6 +3366,10 @@ fn main() {
                                 Page::Library
                             },
                             show_licenses: false,
+                            changelog_expanded: std::iter::once(
+                                env!("CARGO_PKG_VERSION").to_string(),
+                            )
+                            .collect(),
                             anim: Default::default(),
                             _appearance_subscription: appearance_subscription,
                         }
@@ -3500,6 +3520,8 @@ fn main() {
                                                         cx.notify();
                                                     }
                                                     tray::Event::Quit => {
+                                                        let _ =
+                                                            settings::save_settings(&this.settings);
                                                         this.cancel_lyric_calibration();
                                                         this.audition.stop();
                                                         this.match_cancel
@@ -3529,12 +3551,14 @@ fn main() {
                                 let hidden = weak
                                     .update(cx, |this, _| {
                                         if this.settings.close_to_tray && this.tray.is_some() {
+                                            let _ = settings::save_settings(&this.settings);
                                             this.background_mode = true;
                                             this.audition.pause();
                                             this.cancel_lyric_calibration();
                                             tray::set_visible(hwnd, false);
                                             true
                                         } else {
+                                            let _ = settings::save_settings(&this.settings);
                                             this.cancel_lyric_calibration();
                                             this.audition.stop();
                                             this.match_cancel.store(true, Ordering::Relaxed);
@@ -3558,6 +3582,7 @@ fn main() {
                         let weak = view.downgrade();
                         window.on_window_should_close(cx, move |_, cx| {
                             let _ = weak.update(cx, |this, _| {
+                                let _ = settings::save_settings(&this.settings);
                                 this.cancel_lyric_calibration();
                                 this.audition.stop();
                                 this.match_cancel.store(true, Ordering::Relaxed);

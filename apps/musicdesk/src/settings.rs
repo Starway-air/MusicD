@@ -126,6 +126,11 @@ pub struct AppSettings {
     pub animations_enabled: bool,
     pub sidebar_open: bool,
     pub sidebar_width: f32,
+    pub window_maximized: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_width: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_height: Option<f32>,
     pub library_grid: bool,
     pub library_double_click_matches: bool,
     pub library_sort: LibrarySort,
@@ -191,6 +196,9 @@ impl Default for AppSettings {
             animations_enabled: true,
             sidebar_open: true,
             sidebar_width: 240.,
+            window_maximized: false,
+            window_width: None,
+            window_height: None,
             library_grid: true,
             library_double_click_matches: true,
             library_sort: LibrarySort::Filename,
@@ -238,6 +246,12 @@ pub fn load_settings() -> AppSettings {
     settings.download_connections = settings.download_connections.clamp(1, 16);
     settings.workbench_default_parallelism = settings.workbench_default_parallelism.clamp(1, 64);
     settings.sidebar_width = sidebar_width(settings.sidebar_width, 1400.);
+    settings.window_width = settings
+        .window_width
+        .filter(|w| w.is_finite() && (820.0..=4096.0).contains(w));
+    settings.window_height = settings
+        .window_height
+        .filter(|h| h.is_finite() && (560.0..=2160.0).contains(h));
     settings.audio_output_device = settings
         .audio_output_device
         .as_deref()

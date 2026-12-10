@@ -13,6 +13,7 @@ gpui = "0.2.2"
 # 便携版 Release：跨 crate 优化并去掉符号表，减小分发体积。
 # 保持 panic 策略为默认展开（GPUI 与依赖未做 abort 验证）。
 [profile.release]
+opt-level = "s"
 lto = "thin"
 codegen-units = 1
 strip = "symbols"

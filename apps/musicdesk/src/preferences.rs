@@ -1772,6 +1772,7 @@ impl MusicDesk {
                     ),
             )
             .child(self.about_update_section(cx))
+            .child(self.about_changelog_section(cx))
             .child(ui::group(
                 None,
                 vec![
@@ -1906,5 +1907,147 @@ impl MusicDesk {
             None,
             vec![ui::row(title, detail, div().children(control)).into_any_element()],
         )
+    }
+
+    fn about_changelog_section(&self, cx: &mut Context<Self>) -> Div {
+        const RELEASES: &[(&str, &str, &[&str])] = &[
+            (
+                "1.1.4",
+                "2026-12",
+                &[
+                    "工作台失败步骤支持一键 AI 诊断修复，未配置 AI 时一键复制诊断提示词",
+                    "新增曲库体检与重复文件检测、FFT 无损频谱检测、按文件名提取标签",
+                    "新增 Ctrl+K 全局命令面板、下载队列持久化、扩展歌单解析与歌词简繁/去制作人信息后处理",
+                    "侧栏顶栏重构（收起时应用图标悬停切换、展开时统一标题栏与快捷搜索）",
+                ],
+            ),
+            (
+                "1.1.3",
+                "2026-12",
+                &[
+                    "歌单批量下载流程全面优化：网易云完整曲目补全、纯文本歌单导入与跨源多候选兜底",
+                    "新增按歌单分目录归档与 M3U8 导出、记忆上次运行参数、失败曲目一键重试",
+                ],
+            ),
+            (
+                "1.1.2",
+                "2026-12",
+                &[
+                    "新增更新胶囊液面波浪进度动画，对齐 quiet.md 交互",
+                    "修复双击流程误生成草稿的问题，补充真实插件错误透传与 AI 音源诊断工具",
+                ],
+            ),
+            (
+                "1.1.1",
+                "2026-12",
+                &[
+                    "流程与动作参数支持中文显示别名映射",
+                    "修复设置页说明文字误截断与关于页图标显示，支持应用单实例限制",
+                ],
+            ),
+            (
+                "1.1.0",
+                "2026-12",
+                &[
+                    "应用内更新重启防卡死优化，对齐 quiet.md 单行更新面板",
+                    "补齐工作台目录监听/定时触发、动作安全隔离与动态插件运行时能力",
+                ],
+            ),
+        ];
+
+        let current_ver = env!("CARGO_PKG_VERSION");
+        let muted = theme_color(0x85878c, 0x929599);
+        let ink = theme_color(0x25272b, 0xf1f2f3);
+
+        let rows: Vec<AnyElement> = RELEASES
+            .iter()
+            .map(|(ver, date, notes)| {
+                let ver_owned = (*ver).to_string();
+                let expanded = self.changelog_expanded.contains(*ver);
+                let is_current = *ver == current_ver;
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("changelog-row-{ver}")))
+                            .w_full()
+                            .px(px(14.))
+                            .py(px(11.))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(10.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme_rgba(0x00000008, 0xffffff08)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !this.changelog_expanded.remove(&ver_owned) {
+                                    this.changelog_expanded.insert(ver_owned.clone());
+                                }
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(ink)
+                                            .child(format!("v{ver}")),
+                                    )
+                                    .child(div().text_size(px(12.)).text_color(muted).child(*date))
+                                    .when(is_current, |d| {
+                                        d.child(
+                                            div()
+                                                .px(px(6.))
+                                                .py(px(1.))
+                                                .rounded(px(999.))
+                                                .bg(theme_rgba(0x3a85f71a, 0x80aef924))
+                                                .text_size(px(11.))
+                                                .text_color(theme_color(0x2d6fd6, 0x9ac0fb))
+                                                .child("当前版本"),
+                                        )
+                                    }),
+                            )
+                            .child(ui::icon(
+                                if expanded {
+                                    "chevron-up"
+                                } else {
+                                    "chevron-down"
+                                },
+                                14.,
+                                muted,
+                            )),
+                    )
+                    .when(expanded, |d| {
+                        d.child(
+                            div()
+                                .px(px(16.))
+                                .pb(px(12.))
+                                .flex()
+                                .flex_col()
+                                .gap(px(5.))
+                                .children(notes.iter().map(|line| {
+                                    div()
+                                        .flex()
+                                        .items_start()
+                                        .gap(px(8.))
+                                        .text_size(px(12.5))
+                                        .line_height(px(18.))
+                                        .text_color(muted)
+                                        .child(div().child("•"))
+                                        .child(div().flex_1().min_w_0().child(*line))
+                                })),
+                        )
+                    })
+                    .into_any_element()
+            })
+            .collect();
+
+        ui::group(Some("更新日志"), rows)
     }
 }

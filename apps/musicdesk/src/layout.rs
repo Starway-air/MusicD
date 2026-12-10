@@ -26,6 +26,20 @@ impl Render for MusicDesk {
         let ink = theme_color(0x25272b, 0xf1f2f3);
         let accent = theme_color(0x3a85f7, 0x80aef9);
         let width = f32::from(window.bounds().size.width);
+        let height = f32::from(window.bounds().size.height);
+        if !self.background_mode {
+            let maximized = window.is_maximized();
+            self.settings.window_maximized = maximized;
+            if !maximized
+                && width.is_finite()
+                && height.is_finite()
+                && (820.0..=4096.0).contains(&width)
+                && (560.0..=2160.0).contains(&height)
+            {
+                self.settings.window_width = Some(width.round());
+                self.settings.window_height = Some(height.round());
+            }
+        }
         let sidebar_width = if self.settings.sidebar_open {
             crate::settings::sidebar_width(self.settings.sidebar_width, width)
         } else {
@@ -33,7 +47,7 @@ impl Render for MusicDesk {
         };
         self.sidebar_actual_width = sidebar_width;
         self.workspace_width = width - sidebar_width;
-        self.workspace_height = f32::from(window.bounds().size.height) - ui::HEADER_H;
+        self.workspace_height = height - ui::HEADER_H;
         self.compact_layout = self.workspace_width < 760.;
         self.anim.sync(
             self.page as u8,
@@ -419,10 +433,79 @@ impl Render for MusicDesk {
                     window,
                 )
             }))
+            .children(self.render_update_ready_toast(cx))
     }
 }
 
 impl MusicDesk {
+    fn render_update_ready_toast(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let crate::update::UpdateState::Ready { info, .. } = &self.update_state else {
+            return None;
+        };
+        if self.update_ready_toast_dismissed.as_deref() == Some(info.version.as_str()) {
+            return None;
+        }
+        let version = info.version.clone();
+        let bottom_offset = if self.toast.is_some() { 64. } else { 20. };
+        Some(
+            div()
+                .id("update-ready-toast")
+                .absolute()
+                .right(px(20.))
+                .bottom(px(bottom_offset))
+                .px(px(14.))
+                .py(px(10.))
+                .rounded(px(12.))
+                .bg(theme_rgba(0xfcfdfef2, 0x26282ef2))
+                .border_1()
+                .border_color(theme_rgba(0x00000018, 0xffffff18))
+                .shadow_lg()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme_color(0x25272b, 0xf1f2f3))
+                                .child(format!("v{} 已下载就绪", info.version)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(theme_color(0x6f7278, 0x9fa3aa))
+                                .child("重启即可完成更新"),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            ui::primary_button("update-toast-restart", "refresh-cw", "立即重启")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.install_app_update(cx);
+                                })),
+                        )
+                        .child(
+                            ui::icon_button("update-toast-later", "x", "稍后提醒").on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.update_ready_toast_dismissed = Some(version.clone());
+                                    cx.notify();
+                                }),
+                            ),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn sidebar_resize_handle(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("sidebar-resize")
