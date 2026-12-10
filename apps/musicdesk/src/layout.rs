@@ -620,7 +620,7 @@ impl MusicDesk {
             .items_center()
             .gap(px(4.))
             .child(
-                ui::icon_button(
+                ui::app_icon_hover_button(
                     "toggle-sidebar",
                     if open {
                         "panel-left-close"

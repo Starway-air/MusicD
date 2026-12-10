@@ -264,6 +264,62 @@ pub fn icon_button(
     icon_button_active(id, name, label, false)
 }
 
+/// Sidebar toggle button that shows the MusicDesk app icon at rest and morphs
+/// into the panel-toggle glyph on hover.
+pub fn app_icon_hover_button(
+    id: impl Into<ElementId>,
+    hover_glyph: &'static str,
+    label: impl Into<SharedString>,
+) -> Stateful<Div> {
+    let label: SharedString = label.into();
+    div()
+        .id(id)
+        .group("app-icon-hover-btn")
+        .no_drag()
+        .relative()
+        .size(px(metrics::CONTROL_H_SM))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(metrics::RADIUS_CONTROL))
+        .cursor_pointer()
+        .hover(|style| style.bg(tokens::subtle()))
+        .active(|style| style.bg(tokens::inset()))
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .opacity(1.0)
+                .group_hover("app-icon-hover-btn", |s| s.opacity(0.0))
+                .child(
+                    img(app_icon_image())
+                        .size(px(18.))
+                        .rounded(px(4.))
+                        .object_fit(ObjectFit::Contain),
+                ),
+        )
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .opacity(0.0)
+                .group_hover("app-icon-hover-btn", |s| s.opacity(1.0))
+                .child(icon(hover_glyph, 16., tokens::text_secondary())),
+        )
+        .tooltip(move |_, cx| {
+            let text = label.clone();
+            cx.new(|_| gpui_component::tooltip::Tooltip::new(text))
+                .into()
+        })
+}
+
 pub fn icon_button_active(
     id: impl Into<ElementId>,
     name: &'static str,
