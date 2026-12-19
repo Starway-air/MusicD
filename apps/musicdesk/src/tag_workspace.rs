@@ -3,6 +3,7 @@ use crate::workspace::{MatchScope, empty, label};
 use crate::*;
 use gpui::{prelude::*, *};
 use gpui_component::input::TextInput;
+use gpui_component::scroll::ScrollableElement;
 use library::MetadataField;
 fn border() -> Rgba {
     theme_rgba(0x0000000e, 0xffffff12)
@@ -210,18 +211,19 @@ impl MusicDesk {
                 ),
             )
             .when(open, |d| {
-                let panel = div()
+                let panel = ui::components::elevated_surface(div())
                     .id("match-source-filter-floating")
                     .w(px(340.))
+                    .max_h(px(360.))
+                    .overflow_y_scrollbar()
                     .occlude()
-                    .shadow_lg()
                     .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                         this.match_source_menu_open = false;
                         cx.notify();
                     }))
                     .child(self.match_source_filter_panel(cx));
                 d.child(ui::filter_popover(
-                    Corner::TopRight,
+                    Anchor::TopRight,
                     ui::fade_panel("match-source-filter-panel", self.anim.popover_seq, panel),
                 ))
             })
@@ -487,7 +489,7 @@ impl MusicDesk {
             )
             .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::FitList)
             .size_full()
-            .track_scroll(self.scrollers.candidates.clone())
+            .track_scroll(&self.scrollers.candidates)
             .into_any_element()
         } else {
             uniform_list("tag-candidates", count, move |range, _, cx| {
@@ -580,7 +582,7 @@ impl MusicDesk {
             })
             .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::FitList)
             .size_full()
-            .track_scroll(self.scrollers.candidates.clone())
+            .track_scroll(&self.scrollers.candidates)
             .into_any_element()
         };
         div()
@@ -624,7 +626,6 @@ impl MusicDesk {
                     .when(count > 0, |d| {
                         d.child(list)
                             .child(gpui_component::scroll::Scrollbar::vertical(
-                                &self.scrollers.candidates_bar,
                                 &self.scrollers.candidates,
                             ))
                     })
@@ -641,7 +642,7 @@ impl MusicDesk {
                     }),
             )
     }
-    fn tag_input(&self, index: usize, input: &Entity<gpui_component::input::InputState>) -> Div {
+    fn tag_input(&self, index: usize, input: &Entity<crate::WrappedInputState>) -> Div {
         div()
             .flex_1()
             .min_w_0()
@@ -680,7 +681,7 @@ impl MusicDesk {
                             MouseButton::Left,
                             cx.listener(|this, e: &MouseDownEvent, window, cx| {
                                 if e.click_count == 2 {
-                                    this.focus_handle.focus(window);
+                                    this.focus_handle.focus(window, cx);
                                     this.open_overlay(crate::overlays::Overlay::CoverViewer, cx);
                                     this.cover_zoom = 1.;
                                     this.cover_scroll.set_offset(point(px(0.), px(0.)));
@@ -1242,7 +1243,7 @@ impl MusicDesk {
                         .w_full()
                         .overflow_scroll()
                         .track_scroll(&self.cover_scroll)
-                        .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, window, cx| {
+                        .on_scroll(cx.listener(|this, e: &ScrollEvent, window, cx| {
                             if e.modifiers.control || e.modifiers.platform {
                                 let delta = f32::from(e.delta.pixel_delta(window.line_height()).y);
                                 this.cover_zoom = (this.cover_zoom

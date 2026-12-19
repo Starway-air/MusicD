@@ -1,4 +1,5 @@
 //! Versioned automation workspace data model and portable workflow bundles.
+use gpui_component::scroll::ScrollableElement;
 pub(crate) mod action_catalog;
 pub(crate) mod action_source;
 pub(crate) mod assistant;
@@ -16,12 +17,7 @@ pub(crate) mod triggers;
 use crate::{theme_color, ui, workspace::label};
 use anyhow::{Context as AnyhowContext, Result, bail};
 use gpui::{prelude::*, *};
-use gpui_component::{
-    StyledExt,
-    input::InputState,
-    popup_menu::PopupMenuExt,
-    scroll::{ScrollHandleOffsetable, ScrollbarAxis},
-};
+use gpui_component::{input::InputState, popup_menu::PopupMenuExt, scroll::ScrollHandleOffsetable};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -111,12 +107,12 @@ pub(crate) struct WorkbenchUiState {
     pub action_filter_open: bool,
     pub action_group_filter: Option<String>,
     pub action_group_modal: Option<Vec<String>>,
-    pub action_group_modal_input: Entity<InputState>,
+    pub action_group_modal_input: Entity<crate::WrappedInputState>,
     pub action_context_menu: Option<(String, Point<Pixels>)>,
-    pub action_id_input: Entity<InputState>,
+    pub action_id_input: Entity<crate::WrappedInputState>,
     pub action_version_input: Entity<InputState>,
-    pub action_group_input: Entity<InputState>,
-    pub action_desc_input: Entity<InputState>,
+    pub action_group_input: Entity<crate::WrappedInputState>,
+    pub action_desc_input: Entity<crate::WrappedInputState>,
     pub action_source_input: Entity<crate::code_editor::CodeEditorState>,
     pub action_output_rows: Vec<OutputPortEditor>,
     pub action_source_error: Option<String>,
@@ -135,9 +131,9 @@ pub(crate) struct WorkbenchUiState {
     pub flow_inspector_width: f32,
     pub flow_inspector_open: bool,
     flow_issues_open: bool,
-    pending_step_fields: HashMap<String, HashMap<String, Entity<InputState>>>,
+    pending_step_fields: HashMap<String, HashMap<String, Entity<crate::WrappedInputState>>>,
     pub step_parallelism_input: Entity<InputState>,
-    pub flow_version_input: Entity<InputState>,
+    pub flow_version_input: Entity<crate::WrappedInputState>,
     pub step_advanced_expanded: HashSet<String>,
     pub graph_advanced_expanded: HashSet<String>,
     pub action_param_validation_expanded: HashSet<usize>,
@@ -506,11 +502,11 @@ fn sticky_workbench_group(
 }
 
 pub(crate) struct ActionInputEditor {
-    pub id: Entity<InputState>,
-    pub label: Entity<InputState>,
-    pub placeholder: Entity<InputState>,
-    pub default_value: Entity<InputState>,
-    pub choices: Entity<InputState>,
+    pub id: Entity<crate::WrappedInputState>,
+    pub label: Entity<crate::WrappedInputState>,
+    pub placeholder: Entity<crate::WrappedInputState>,
+    pub default_value: Entity<crate::WrappedInputState>,
+    pub choices: Entity<crate::WrappedInputState>,
     validation: ValidationEditor,
     pub kind: InputKind,
     pub required: bool,
@@ -519,16 +515,16 @@ pub(crate) struct ActionInputEditor {
 }
 
 struct ValidationEditor {
-    min: Entity<InputState>,
-    max: Entity<InputState>,
-    pattern: Entity<InputState>,
-    message: Entity<InputState>,
+    min: Entity<crate::WrappedInputState>,
+    max: Entity<crate::WrappedInputState>,
+    pattern: Entity<crate::WrappedInputState>,
+    message: Entity<crate::WrappedInputState>,
     format: input_validation::FormatChoice,
     integer_only: bool,
 }
 
 impl ActionInputEditor {
-    fn contains_field(&self, field: &Entity<InputState>) -> bool {
+    fn contains_field(&self, field: &Entity<crate::WrappedInputState>) -> bool {
         [
             &self.id,
             &self.label,
@@ -545,7 +541,9 @@ impl ActionInputEditor {
 
     fn to_input(&self, cx: &App) -> Result<ActionInput> {
         use input_validation::InputValidation;
-        let read = |field: &Entity<InputState>| nonempty_input(field.read(cx).value().as_ref());
+        let read = |field: &Entity<crate::WrappedInputState>| {
+            nonempty_input(field.read(cx).value().as_ref())
+        };
         let label = read(&self.label).unwrap_or_default();
         let mut rules = InputValidation::default();
         if self.kind == InputKind::Number {
@@ -1641,7 +1639,7 @@ impl crate::MusicDesk {
             value: String,
             window: &mut Window,
             cx: &mut Context<crate::MusicDesk>,
-        ) -> Entity<InputState> {
+        ) -> Entity<crate::WrappedInputState> {
             let entity = crate::ui::wrapped_input(window, cx, 1, 3, placeholder);
             entity.update(cx, |state, cx| state.set_value(value, window, cx));
             entity
@@ -1877,7 +1875,7 @@ impl crate::MusicDesk {
     /// Opens the native picker for a File/Folder parameter and writes the
     /// absolute path back into that parameter's input.
     pub(super) fn workbench_pick_parameter_path_ext(
-        field: Entity<InputState>,
+        field: Entity<crate::WrappedInputState>,
         directory: bool,
         extensions: &[String],
         window: &mut Window,
@@ -1909,7 +1907,7 @@ impl crate::MusicDesk {
     }
 
     fn workbench_pick_parameter_path(
-        field: Entity<InputState>,
+        field: Entity<crate::WrappedInputState>,
         directory: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -2238,7 +2236,7 @@ impl crate::MusicDesk {
                                     .min_h_0()
                                     .max_h(px(310.))
                                     .pr(px(ui::metrics::SCROLLBAR_GUTTER))
-                                    .scrollable(ScrollbarAxis::Vertical)
+                                    .overflow_y_scrollbar()
                                     .flex()
                                     .flex_col()
                                     .gap(px(6.))
@@ -2460,7 +2458,7 @@ impl crate::MusicDesk {
                                     .flex_1()
                                     .min_h_0()
                                     .pr(px(ui::metrics::SCROLLBAR_GUTTER))
-                                    .scrollable(ScrollbarAxis::Vertical)
+                                    .overflow_y_scrollbar()
                                     .child(label(action_summary)),
                             ),
                     )
@@ -2905,11 +2903,7 @@ impl crate::MusicDesk {
                 .clone()
                 .filter(|value| !value.trim().is_empty())
                 .unwrap_or_else(|| input.label.clone());
-            let entity = if matches!(input.kind, InputKind::Number | InputKind::Boolean) {
-                cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
-            } else {
-                crate::ui::wrapped_input(window, cx, 1, 4, placeholder)
-            };
+            let entity = crate::ui::wrapped_input(window, cx, 1, 4, placeholder);
             entity.update(cx, |state, cx| state.set_value(initial, window, cx));
             cx.observe(&entity, |_, _, cx| cx.notify()).detach();
             self.workbench_parameter_inputs.insert(input.id, entity);
@@ -2920,7 +2914,7 @@ impl crate::MusicDesk {
     fn workbench_step_fields(
         &self,
         step: &WorkflowStep,
-    ) -> Option<&HashMap<String, Entity<InputState>>> {
+    ) -> Option<&HashMap<String, Entity<crate::WrappedInputState>>> {
         if self.workbench_selected_step.as_deref() == Some(&step.id) {
             Some(&self.workbench_parameter_inputs)
         } else {
@@ -3227,11 +3221,7 @@ impl crate::MusicDesk {
                 .placeholder
                 .clone()
                 .unwrap_or_else(|| input.label.clone());
-            let entity = if matches!(input.kind, InputKind::Number | InputKind::Boolean) {
-                cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
-            } else {
-                crate::ui::wrapped_input(window, cx, 1, 4, placeholder)
-            };
+            let entity = crate::ui::wrapped_input(window, cx, 1, 4, placeholder);
             entity.update(cx, |state, cx| state.set_value(value, window, cx));
             cx.observe(&entity, |_, _, cx| cx.notify()).detach();
             fields.insert(input.id.clone(), entity);
@@ -3950,7 +3940,7 @@ impl crate::MusicDesk {
                     div()
                         .size_full()
                         .pr(px(ui::metrics::SCROLLBAR_GUTTER))
-                        .scrollable(ScrollbarAxis::Vertical)
+                        .overflow_y_scrollbar()
                         .child(list),
                 ),
             )
@@ -4137,7 +4127,7 @@ pub struct RunDialog {
     pub flow: Workflow,
     pub files: Vec<PathBuf>,
     include_files: bool,
-    pub fields: HashMap<String, Entity<InputState>>,
+    pub fields: HashMap<String, Entity<crate::WrappedInputState>>,
     plan: Option<RunPlan>,
     retry_plan: Option<RunPlan>,
     report: Option<ExecutionReport>,

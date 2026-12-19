@@ -38,7 +38,7 @@ impl MusicDesk {
         let Some(original) = self.lyric_document.lines.get(self.lyric_line).cloned() else {
             return true;
         };
-        let value = |input: &Entity<InputState>| input.read(cx).value().to_string();
+        let value = |input: &Entity<crate::WrappedInputState>| input.read(cx).value().to_string();
         let start = value(&self.lyric_time);
         let end = value(&self.lyric_end);
         let text = value(&self.lyric_text);
@@ -898,7 +898,7 @@ impl MusicDesk {
                                                             this.lyric_select_line(i, window, cx);
                                                             this.lyric_word_select(wi, window, cx);
                                                         }
-                                                        this.focus_handle.focus(window);
+                                                        this.focus_handle.focus(window, cx);
                                                         cx.stop_propagation();
                                                     },
                                                 ),
@@ -989,7 +989,7 @@ impl MusicDesk {
                             {
                                 this.lyric_jump(t, cx);
                             }
-                            this.focus_handle.focus(window);
+                            this.focus_handle.focus(window, cx);
                             this.lyric_word = 0;
                             this.lyric_select_line(i, window, cx);
                             this.lyric_word_select(0, window, cx);
@@ -1371,13 +1371,9 @@ impl MusicDesk {
                             }),
                         ),
                     );
-                let dialog = div()
+                let dialog = ui::dialog_panel()
                     .w_full()
                     .max_w(px(400.))
-                    .rounded(px(12.))
-                    .bg(theme_color(0xffffff, 0x222326))
-                    .border_1()
-                    .border_color(line())
                     .p_4()
                     .flex()
                     .flex_col()
@@ -1392,16 +1388,8 @@ impl MusicDesk {
                     .child(label("保留全部信息可返回选择 TTML。继续会按所选格式处理。"))
                     .child(buttons);
                 d.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .bg(rgba(0x00000066))
-                        .occlude()
-                        .p_4()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(dialog),
+                    ui::modal_scrim("lyric-output-scrim")
+                        .child(ui::dialog_entrance("lyric-output-dialog", dialog)),
                 )
             })
     }
@@ -1455,12 +1443,12 @@ impl MusicDesk {
                             if event.click_count() == 2 {
                                 this.lyric_jump(seek, cx);
                             }
-                            this.focus_handle.focus(window);
+                            this.focus_handle.focus(window, cx);
                         }))
                 }),
         );
 
-        let field = |title: &'static str, input: &Entity<InputState>| {
+        let field = |title: &'static str, input: &Entity<crate::WrappedInputState>| {
             div()
                 .flex_1()
                 .min_w_0()
@@ -1929,7 +1917,7 @@ impl MusicDesk {
                         }
                         this.audition.pause();
                         this.open_overlay(crate::overlays::Overlay::Calibration, cx);
-                        this.focus_handle.focus(window);
+                        this.focus_handle.focus(window, cx);
                         cx.notify();
                     }),
                 ),

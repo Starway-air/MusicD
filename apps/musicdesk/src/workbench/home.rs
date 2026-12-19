@@ -1,4 +1,5 @@
 use super::*;
+use gpui_component::scroll::ScrollableElement;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum WorkbenchPage {
@@ -578,7 +579,7 @@ impl crate::MusicDesk {
                 .unwrap_or_default()
         })
         .size_full()
-        .track_scroll(self.scrollers.workbench_flows.clone());
+        .track_scroll(&self.scrollers.workbench_flows);
         let scroll_y =
             -f32::from(ScrollHandleOffsetable::offset(&self.scrollers.workbench_flows).y);
         let list_end_y = (row_count as f32 * 44. - scroll_y).max(0.);
@@ -1000,7 +1001,7 @@ impl crate::MusicDesk {
                 Some(Ok(entries)) => div()
                     .id("wb-history-scroll")
                     .size_full()
-                    .scrollable(ScrollbarAxis::Vertical)
+                    .overflow_y_scrollbar()
                     .w_full()
                     .min_w_0()
                     .flex()

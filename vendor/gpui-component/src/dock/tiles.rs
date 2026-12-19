@@ -7,7 +7,7 @@ use std::{
 use crate::{
     h_flex,
     history::{History, HistoryItem},
-    scroll::{Scrollbar, ScrollbarState},
+    scroll::Scrollbar,
     v_flex, ActiveTheme, Icon, IconName,
 };
 
@@ -138,7 +138,7 @@ pub struct Tiles {
     resizing_drag_data: Option<ResizeDrag>,
     bounds: Bounds<Pixels>,
     history: History<TileChange>,
-    scroll_state: ScrollbarState,
+    scroll_state: (),
     scroll_handle: ScrollHandle,
 }
 
@@ -192,7 +192,7 @@ impl Tiles {
             resizing_drag_data: None,
             bounds: Bounds::default(),
             history: History::new().group_interval(std::time::Duration::from_millis(100)),
-            scroll_state: ScrollbarState::default(),
+            scroll_state: (),
             scroll_handle: ScrollHandle::default(),
         }
     }
@@ -1057,7 +1057,7 @@ impl Render for Tiles {
                     .right_0()
                     .bottom_0()
                     .child(
-                        Scrollbar::both(&self.scroll_state, &self.scroll_handle)
+                        Scrollbar::new(&self.scroll_handle)
                             .scroll_size(scroll_size),
                     ),
             )

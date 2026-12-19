@@ -1,13 +1,14 @@
-use gpui::{
-    div, prelude::FluentBuilder as _, App, Corners, Edges, ElementId, InteractiveElement,
-    IntoElement, ParentElement, RenderOnce, StatefulInteractiveElement as _, StyleRefinement,
-    Styled, Window,
-};
-use std::{cell::Cell, rc::Rc};
+use gpui::Corners;
+use gpui::InteractiveElement;
+use gpui::ParentElement;
+use gpui::{App, Axis, Edges, ElementId, IntoElement, Window};
+use gpui::{RenderOnce, StyleRefinement, Styled, div, prelude::FluentBuilder as _};
+use gpui_base::LogicalStyledExt as _;
+use std::rc::Rc;
 
 use crate::{
-    button::{Button, ButtonVariant, ButtonVariants},
     Disableable, Sizable, Size, StyledExt,
+    button::{Button, ButtonVariant, ButtonVariants},
 };
 
 /// A ButtonGroup element, to wrap multiple buttons in a group.
@@ -18,6 +19,7 @@ pub struct ButtonGroup {
     children: Vec<Button>,
     pub(super) multiple: bool,
     pub(super) disabled: bool,
+    pub(super) layout: Axis,
 
     // The button props
     pub(super) compact: bool,
@@ -48,13 +50,14 @@ impl ButtonGroup {
             outline: false,
             multiple: false,
             disabled: false,
+            layout: Axis::Horizontal,
             on_click: None,
         }
     }
 
     /// Adds a button as a child to the ButtonGroup.
     pub fn child(mut self, child: Button) -> Self {
-        self.children.push(child.disabled(self.disabled));
+        self.children.push(child);
         self
     }
 
@@ -64,19 +67,29 @@ impl ButtonGroup {
         self
     }
 
-    /// With the multiple selection mode.
+    /// With the multiple selection mode, default is false (single selection).
     pub fn multiple(mut self, multiple: bool) -> Self {
         self.multiple = multiple;
         self
     }
 
+    /// Set the layout of the button group. Default is `Axis::Horizontal`.
+    pub fn layout(mut self, layout: Axis) -> Self {
+        self.layout = layout;
+        self
+    }
+
     /// With the compact mode for the ButtonGroup.
+    ///
+    /// See also: [`Button::compact()`]
     pub fn compact(mut self) -> Self {
         self.compact = true;
         self
     }
 
     /// With the outline mode for the ButtonGroup.
+    ///
+    /// See also: [`Button::outline()`]
     pub fn outline(mut self) -> Self {
         self.outline = true;
         self
@@ -135,10 +148,9 @@ impl ButtonVariants for ButtonGroup {
 }
 
 impl RenderOnce for ButtonGroup {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let children_len = self.children.len();
         let mut selected_ixs: Vec<usize> = Vec::new();
-        let state = Rc::new(Cell::new(None));
 
         for (ix, child) in self.children.iter().enumerate() {
             if child.selected {
@@ -146,17 +158,38 @@ impl RenderOnce for ButtonGroup {
             }
         }
 
+        // A keyboard click runs only the focused child's listener, never the
+        // group's, so every child computes the group's next selection from
+        // this frame's snapshot.
+        let selected_ixs = Rc::new(selected_ixs);
+        let on_click: Option<Rc<dyn Fn(&Vec<usize>, &mut Window, &mut App)>> =
+            self.on_click.map(Rc::from);
+        let multiple = self.multiple;
+
+        let vertical = self.layout == Axis::Vertical;
+        let group_disabled = self.disabled;
+
         div()
             .id(self.id)
             .flex()
-            .items_center()
+            .when(vertical, |this| this.flex_col().justify_center())
+            .when(!vertical, |this| this.flex_row_dir(cx).items_center())
             .refine_style(&self.style)
             .children(
                 self.children
                     .into_iter()
                     .enumerate()
                     .map(|(child_index, child)| {
-                        let state = Rc::clone(&state);
+                        let selected_ixs = Rc::clone(&selected_ixs);
+                        let on_click = on_click.clone();
+                        // The group as a whole is a toggle control, so every
+                        // child advertises its pressed state.
+                        let selected = child.selected;
+                        // A disabled group disables every child, however it was
+                        // added; an enabled group keeps each child's own state.
+                        let child = child
+                            .toggled(selected)
+                            .when(group_disabled, |this| this.disabled(true));
                         let child = if children_len == 1 {
                             child
                         } else if child_index == 0 {
@@ -164,8 +197,8 @@ impl RenderOnce for ButtonGroup {
                             child
                                 .border_corners(Corners {
                                     top_left: true,
-                                    top_right: false,
-                                    bottom_left: true,
+                                    top_right: vertical,
+                                    bottom_left: !vertical,
                                     bottom_right: false,
                                 })
                                 .border_edges(Edges {
@@ -178,24 +211,29 @@ impl RenderOnce for ButtonGroup {
                             // Last
                             child
                                 .border_edges(Edges {
-                                    left: false,
-                                    top: true,
+                                    left: vertical,
+                                    top: !vertical,
                                     right: true,
                                     bottom: true,
                                 })
                                 .border_corners(Corners {
                                     top_left: false,
-                                    top_right: true,
-                                    bottom_left: false,
+                                    top_right: !vertical,
+                                    bottom_left: vertical,
                                     bottom_right: true,
                                 })
                         } else {
                             // Middle
                             child
-                                .border_corners(Corners::all(false))
+                                .border_corners(Corners {
+                                    top_left: false,
+                                    top_right: false,
+                                    bottom_left: false,
+                                    bottom_right: false,
+                                })
                                 .border_edges(Edges {
-                                    left: false,
-                                    top: true,
+                                    left: vertical,
+                                    top: !vertical,
                                     right: true,
                                     bottom: true,
                                 })
@@ -204,34 +242,235 @@ impl RenderOnce for ButtonGroup {
                         .when_some(self.variant, |this, variant| this.with_variant(variant))
                         .when(self.compact, |this| this.compact())
                         .when(self.outline, |this| this.outline())
-                        .on_click(move |_, _, _| {
-                            state.set(Some(child_index));
+                        .when_some(on_click, |this, on_click| {
+                            this.on_click(move |_, window, cx| {
+                                let mut next = selected_ixs.as_ref().clone();
+                                if multiple {
+                                    if let Some(position) =
+                                        next.iter().position(|&selected| selected == child_index)
+                                    {
+                                        next.remove(position);
+                                    } else {
+                                        next.push(child_index);
+                                    }
+                                } else {
+                                    next.clear();
+                                    next.push(child_index);
+                                }
+                                on_click(&next, window, cx);
+                            })
                         });
 
                         child
                     }),
             )
-            .when_some(
-                self.on_click.filter(|_| !self.disabled),
-                move |this, on_click| {
-                    this.on_click(move |_, window, cx| {
-                        let mut selected_ixs = selected_ixs.clone();
-                        if let Some(ix) = state.get() {
-                            if self.multiple {
-                                if let Some(pos) = selected_ixs.iter().position(|&i| i == ix) {
-                                    selected_ixs.remove(pos);
-                                } else {
-                                    selected_ixs.push(ix);
-                                }
-                            } else {
-                                selected_ixs.clear();
-                                selected_ixs.push(ix);
-                            }
-                        }
+    }
+}
 
-                        on_click(&selected_ixs, window, cx);
-                    })
-                },
-            )
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Selectable as _;
+    use gpui::{
+        Axis, Context, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, Render, TestAppContext,
+        VisualTestContext, point, px,
+    };
+    use std::{cell::Cell, rc::Rc};
+
+    struct GroupHarness {
+        multiple: bool,
+        install_group_callback: bool,
+        child_clicks: Rc<Cell<usize>>,
+        group_changes: Rc<std::cell::RefCell<Vec<Vec<usize>>>>,
+    }
+
+    impl Render for GroupHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let child_clicks = self.child_clicks.clone();
+            let mut group = ButtonGroup::new("group")
+                .multiple(self.multiple)
+                .size(px(120.))
+                .child(
+                    Button::new("one")
+                        .label("One")
+                        .on_click(move |_, _, _| child_clicks.set(child_clicks.get() + 1)),
+                )
+                .child(Button::new("two").label("Two").selected(true));
+            if self.install_group_callback {
+                let changes = self.group_changes.clone();
+                group = group.on_click(move |next, _, _| changes.borrow_mut().push(next.clone()));
+            }
+            group
+        }
+    }
+
+    fn group_harness(
+        cx: &mut TestAppContext,
+        multiple: bool,
+        install_group_callback: bool,
+    ) -> (
+        &mut VisualTestContext,
+        Rc<Cell<usize>>,
+        Rc<std::cell::RefCell<Vec<Vec<usize>>>>,
+    ) {
+        cx.update(crate::init);
+        let child_clicks = Rc::new(Cell::new(0));
+        let changes = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view({
+            let child_clicks = child_clicks.clone();
+            let group_changes = changes.clone();
+            move |_, _| GroupHarness {
+                multiple,
+                install_group_callback,
+                child_clicks,
+                group_changes,
+            }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        (cx, child_clicks, changes)
+    }
+
+    fn activate_key(cx: &mut VisualTestContext, key: &str) {
+        let keystroke =
+            cx.update(|_, cx| Keystroke::parse_with_os(key, cx.platform_info().os).unwrap());
+        cx.simulate_event(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(KeyUpEvent { keystroke });
+    }
+
+    fn click_first(cx: &mut VisualTestContext) {
+        cx.simulate_click(point(px(10.), px(60.)), Modifiers::default());
+    }
+
+    #[gpui::test]
+    fn legacy_group_callback_overrides_the_child_callback(cx: &mut TestAppContext) {
+        let (cx, child_clicks, changes) = group_harness(cx, false, true);
+        click_first(cx);
+        assert_eq!(child_clicks.get(), 0);
+        assert_eq!(changes.borrow().as_slice(), &[vec![0]]);
+    }
+
+    #[gpui::test]
+    fn legacy_child_callback_survives_without_a_group_callback(cx: &mut TestAppContext) {
+        let (cx, child_clicks, changes) = group_harness(cx, false, false);
+        click_first(cx);
+        assert_eq!(child_clicks.get(), 1);
+        assert!(changes.borrow().is_empty());
+    }
+
+    #[gpui::test]
+    fn legacy_single_and_multiple_results_use_the_rendered_selection(cx: &mut TestAppContext) {
+        let (cx, _, single) = group_harness(cx, false, true);
+        click_first(cx);
+        assert_eq!(single.borrow().as_slice(), &[vec![0]]);
+
+        let (cx, _, multiple) = group_harness(cx, true, true);
+        click_first(cx);
+        assert_eq!(multiple.borrow().as_slice(), &[vec![1, 0]]);
+    }
+
+    #[gpui::test]
+    fn keyboard_click_reaches_the_group_callback(cx: &mut TestAppContext) {
+        // Enter on a focused child reports the same single selection a
+        // pointer click does.
+        let (cx, _, changes) = group_harness(cx, false, true);
+        cx.update(|window, cx| window.focus_next(cx));
+        activate_key(cx, "enter");
+        assert_eq!(changes.borrow().as_slice(), &[vec![0]]);
+
+        // Space toggles the focused child in a multiple group, on top of the
+        // rendered selection.
+        let (cx, _, changes) = group_harness(cx, true, true);
+        cx.update(|window, cx| window.focus_next(cx));
+        activate_key(cx, "space");
+        assert_eq!(changes.borrow().as_slice(), &[vec![1, 0]]);
+    }
+
+    #[gpui::test]
+    fn disabled_group_disables_children_in_any_builder_order(cx: &mut TestAppContext) {
+        struct DisabledOrderHarness(Rc<Cell<usize>>);
+
+        impl Render for DisabledOrderHarness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let button = |id: &'static str, clicks: Rc<Cell<usize>>| {
+                    Button::new(id)
+                        .label("Button")
+                        .on_click(move |_, _, _| clicks.set(clicks.get() + 1))
+                };
+                crate::v_flex()
+                    .child(
+                        ButtonGroup::new("disabled-before-child")
+                            .size(px(120.))
+                            .disabled(true)
+                            .child(button("first", self.0.clone())),
+                    )
+                    .child(
+                        ButtonGroup::new("disabled-after-child")
+                            .size(px(120.))
+                            .child(button("second", self.0.clone()))
+                            .disabled(true),
+                    )
+                    .child(
+                        ButtonGroup::new("disabled-children")
+                            .size(px(120.))
+                            .disabled(true)
+                            .children([button("third", self.0.clone())]),
+                    )
+                    .child(
+                        ButtonGroup::new("enabled-group")
+                            .size(px(120.))
+                            .child(button("fourth", self.0.clone()).disabled(true)),
+                    )
+                    // Control: proves the click points land on the buttons.
+                    .child(
+                        ButtonGroup::new("enabled-control")
+                            .size(px(120.))
+                            .child(button("fifth", self.0.clone())),
+                    )
+            }
+        }
+
+        cx.update(crate::init);
+        let clicks = Rc::new(Cell::new(0));
+        let (_, cx) = cx.add_window_view({
+            let clicks = clicks.clone();
+            move |_, _| DisabledOrderHarness(clicks)
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        for y in [60., 180., 300., 420.] {
+            cx.simulate_click(point(px(10.), px(y)), Modifiers::default());
+        }
+        assert_eq!(clicks.get(), 0);
+        cx.simulate_click(point(px(10.), px(540.)), Modifiers::default());
+        assert_eq!(clicks.get(), 1);
+    }
+
+    #[gpui::test]
+    fn test_button_group_builder(_cx: &mut gpui::TestAppContext) {
+        let group = ButtonGroup::new("complex-group")
+            .child(Button::new("btn1").label("One"))
+            .child(Button::new("btn2").label("Two"))
+            .child(Button::new("btn3").label("Three"))
+            .primary()
+            .large()
+            .outline()
+            .compact()
+            .multiple(true)
+            .layout(Axis::Vertical)
+            .disabled(false)
+            .on_click(|_, _, _| {});
+
+        assert_eq!(group.children.len(), 3);
+        assert_eq!(group.variant, Some(ButtonVariant::Primary));
+        assert_eq!(group.size, Some(Size::Large));
+        assert!(group.outline);
+        assert!(group.compact);
+        assert!(group.multiple);
+        assert_eq!(group.layout, Axis::Vertical);
+        assert!(!group.disabled);
+        assert!(group.on_click.is_some());
     }
 }

@@ -8,6 +8,7 @@ use crate::{MusicDesk, preferences::SettingsPage, settings, ui};
 use anyhow::{Context as _, Result, bail};
 use futures_util::StreamExt;
 use gpui::{ClipboardItem, prelude::*, *};
+use gpui_component::scroll::ScrollableElement;
 use gpui_component::{
     input::{InputEvent, InputState, TextInput},
     scroll::{Scrollbar, ScrollbarState},
@@ -3291,9 +3292,9 @@ struct PendingMessageEdit {
 
 pub(crate) struct AssistantState {
     edit_id: Option<String>,
-    name: Entity<InputState>,
-    endpoint: Entity<InputState>,
-    model: Entity<InputState>,
+    name: Entity<crate::WrappedInputState>,
+    endpoint: Entity<crate::WrappedInputState>,
+    model: Entity<crate::WrappedInputState>,
     key: Entity<InputState>,
     prompt: Entity<InputState>,
     prompt_thread: Option<String>,
@@ -3321,11 +3322,16 @@ impl AssistantState {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<MusicDesk>) -> Self {
         let prompt = cx.new(|cx| {
             InputState::new(window, cx)
-                .multi_line()
                 .placeholder("描述需要创建的动作、接口连线或自动化流程…（Ctrl+Enter 发送）")
         });
         let prompt_sub = cx.subscribe_in(&prompt, window, |this, _, event, window, cx| {
-            if matches!(event, InputEvent::PressEnter { secondary: true }) {
+            if matches!(
+                event,
+                InputEvent::PressEnter {
+                    secondary: true,
+                    ..
+                }
+            ) {
                 this.send_workbench_prompt(window, cx);
             }
         });
@@ -3556,7 +3562,7 @@ impl AssistantState {
     }
 
     fn form(&self, cx: &App) -> Result<ModelProfile> {
-        let field = |input: &Entity<InputState>| {
+        let field = |input: &Entity<crate::WrappedInputState>| {
             input
                 .read(cx)
                 .value()
@@ -3592,12 +3598,13 @@ impl AssistantState {
             (&self.name, profile.map(|p| p.name.as_str())),
             (&self.endpoint, profile.map(|p| p.endpoint.as_str())),
             (&self.model, profile.map(|p| p.model.as_str())),
-            (&self.key, None),
         ] {
             field.update(cx, |input, cx| {
                 input.set_value(value.unwrap_or("").to_owned(), window, cx)
             });
         }
+        self.key
+            .update(cx, |input, cx| input.set_value("", window, cx));
     }
 
     fn push(&mut self, thread: &str, role: &str, text: String) {
@@ -3626,7 +3633,7 @@ impl AssistantState {
     }
 }
 
-fn field(label: &'static str, input: &Entity<InputState>) -> Div {
+fn field(label: &'static str, input: &Entity<crate::WrappedInputState>) -> Div {
     div()
         .flex()
         .flex_col()
@@ -4678,7 +4685,7 @@ impl MusicDesk {
 
         let mut history_stream = div()
             .id("ai-history")
-            .overflow_y_scroll()
+            .overflow_y_scrollbar()
             .overflow_x_hidden()
             .flex_1()
             .min_h_0()
@@ -4902,7 +4909,7 @@ impl MusicDesk {
                 .id("ai-sessions-list")
                 .flex_none()
                 .max_h(px(210.))
-                .overflow_y_scroll()
+                .overflow_y_scrollbar()
                 .p_2()
                 .pr(px(ui::metrics::SCROLLBAR_GUTTER))
                 .rounded(px(10.))
@@ -5691,10 +5698,8 @@ impl MusicDesk {
                                             "ai-thought-md-{thread}-{turn_idx}-{ridx}-{tidx}"
                                         )),
                                         thought.clone(),
-                                        window,
-                                        cx,
                                     )
-                                    .selectable(),
+                                    .selectable(true),
                                 ),
                         );
                     }
@@ -5714,10 +5719,8 @@ impl MusicDesk {
                                             "ai-note-md-{thread}-{turn_idx}-{ridx}"
                                         )),
                                         round_item.note.clone(),
-                                        window,
-                                        cx,
                                     )
-                                    .selectable(),
+                                    .selectable(true),
                                 ),
                         );
                     }
@@ -6075,7 +6078,7 @@ impl MusicDesk {
                             .min_w_0()
                             .text_size(px(12.))
                             .text_color(ui::tokens::text())
-                            .child(TextView::markdown(prose_id, md, window, cx).selectable())
+                            .child(TextView::markdown(prose_id, md).selectable(true))
                             .into_any_element(),
                     );
                 }
@@ -6185,10 +6188,10 @@ impl MusicDesk {
         headers: Vec<String>,
         aligns: Vec<TableAlign>,
         rows: Vec<Vec<String>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (handle, sb_state) = self.workbench_ai.hscroll(scroll_key);
+        let (handle, _) = self.workbench_ai.hscroll(scroll_key);
         let col_count = headers
             .len()
             .max(rows.iter().map(Vec::len).max().unwrap_or(0))
@@ -6234,10 +6237,8 @@ impl MusicDesk {
                         TextView::markdown(
                             SharedString::from(format!("ai-tbl-hdr-{scroll_key}-{cidx}")),
                             text,
-                            window,
-                            cx,
                         )
-                        .selectable(),
+                        .selectable(true),
                     ),
             );
         }
@@ -6281,10 +6282,8 @@ impl MusicDesk {
                                     "ai-tbl-cell-{scroll_key}-{ridx}-{cidx}"
                                 )),
                                 text,
-                                window,
-                                cx,
                             )
-                            .selectable(),
+                            .selectable(true),
                         ),
                 );
             }
@@ -6318,11 +6317,11 @@ impl MusicDesk {
                     .min_w_0()
                     .overflow_hidden()
                     .track_scroll(&handle)
-                    .on_scroll_wheel(move |event, window, cx| {
+                    .on_scroll(move |event, window, cx| {
                         let Some(delta_x) = ui::horizontal_wheel_delta(event) else {
                             return;
                         };
-                        let max_x = wheel_handle.max_offset().width;
+                        let max_x = wheel_handle.max_offset().x;
                         if max_x > px(0.5) {
                             let offset = wheel_handle.offset();
                             let next_x = (offset.x + delta_x).clamp(-max_x, px(0.));
@@ -6348,7 +6347,7 @@ impl MusicDesk {
                     .left_0()
                     .right_0()
                     .bottom_0()
-                    .child(Scrollbar::horizontal(&sb_state, &handle)),
+                    .child(Scrollbar::horizontal(&handle)),
             )
             .into_any_element()
     }

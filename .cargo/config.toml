@@ -1,1 +1,1 @@
-paths = ["vendor/gpui-component"]
+# Local GPUI patches are pinned in [patch.crates-io] in the workspace manifest.

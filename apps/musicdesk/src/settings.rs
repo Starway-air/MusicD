@@ -28,6 +28,58 @@ impl Appearance {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum ThemePreset {
+    #[default]
+    QuietFrost,
+    FluentAcrylic,
+    MacSonoma,
+    LinearObsidian,
+    RaycastEmber,
+    NordicAurora,
+    Catppuccin,
+    TokyoNight,
+    SolarizedPaper,
+    RosePine,
+    MonochromeInk,
+    EmeraldGlass,
+}
+
+impl ThemePreset {
+    pub const ALL: [Self; 12] = [
+        Self::QuietFrost,
+        Self::FluentAcrylic,
+        Self::MacSonoma,
+        Self::LinearObsidian,
+        Self::RaycastEmber,
+        Self::NordicAurora,
+        Self::Catppuccin,
+        Self::TokyoNight,
+        Self::SolarizedPaper,
+        Self::RosePine,
+        Self::MonochromeInk,
+        Self::EmeraldGlass,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::QuietFrost => "Quiet Frost",
+            Self::FluentAcrylic => "Fluent Acrylic",
+            Self::MacSonoma => "Mac Sonoma",
+            Self::LinearObsidian => "Linear Obsidian",
+            Self::RaycastEmber => "Raycast Ember",
+            Self::NordicAurora => "Nordic Aurora",
+            Self::Catppuccin => "Catppuccin",
+            Self::TokyoNight => "Tokyo Night",
+            Self::SolarizedPaper => "Solarized Paper",
+            Self::RosePine => "Rose Pine",
+            Self::MonochromeInk => "Monochrome Ink",
+            Self::EmeraldGlass => "Emerald Glass",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SearchSort {
     #[default]
     Source,
@@ -122,7 +174,17 @@ pub struct AppSettings {
     pub embed_lyrics: bool,
     pub save_sidecar_lrc: bool,
     pub appearance: Appearance,
+    #[serde(default)]
+    pub theme_preset: ThemePreset,
+    #[serde(default)]
+    pub glass_scope: crate::backdrop::GlassScope,
+    #[serde(default = "default_sidebar_opacity")]
+    pub sidebar_opacity: u8,
+    #[serde(default = "default_canvas_opacity")]
+    pub canvas_opacity: u8,
     pub glass_sidebar: bool,
+    #[serde(default)]
+    pub backdrop_material: crate::backdrop::BackdropMaterial,
     pub animations_enabled: bool,
     pub sidebar_open: bool,
     pub sidebar_width: f32,
@@ -192,7 +254,12 @@ impl Default for AppSettings {
             embed_lyrics: true,
             save_sidecar_lrc: true,
             appearance: Appearance::System,
+            theme_preset: ThemePreset::QuietFrost,
+            glass_scope: crate::backdrop::GlassScope::FullWindow,
+            sidebar_opacity: 28,
+            canvas_opacity: 64,
             glass_sidebar: true,
+            backdrop_material: crate::backdrop::BackdropMaterial::Acrylic,
             animations_enabled: true,
             sidebar_open: true,
             sidebar_width: 240.,
@@ -206,6 +273,43 @@ impl Default for AppSettings {
             download_sources: DownloadSources::default(),
             search_sort: SearchSort::Source,
             audio_output_device: None,
+        }
+    }
+}
+
+fn default_sidebar_opacity() -> u8 {
+    28
+}
+
+fn default_canvas_opacity() -> u8 {
+    64
+}
+
+impl AppSettings {
+    pub fn sync_visuals(&self) {
+        crate::ui::tokens::set_theme_preset(self.theme_preset);
+        crate::ui::tokens::set_glass_config(
+            self.glass_scope,
+            self.sidebar_opacity,
+            self.canvas_opacity,
+        );
+    }
+
+    pub fn effective_backdrop(&self) -> crate::backdrop::BackdropMaterial {
+        if self.glass_sidebar && self.glass_scope != crate::backdrop::GlassScope::Off {
+            self.backdrop_material
+        } else {
+            crate::backdrop::BackdropMaterial::Solid
+        }
+    }
+
+    pub fn set_backdrop_material(&mut self, material: crate::backdrop::BackdropMaterial) {
+        self.backdrop_material = material;
+        self.glass_sidebar = material.is_translucent();
+        if !self.glass_sidebar {
+            self.glass_scope = crate::backdrop::GlassScope::Off;
+        } else if self.glass_scope == crate::backdrop::GlassScope::Off {
+            self.glass_scope = crate::backdrop::GlassScope::FullWindow;
         }
     }
 }
@@ -241,6 +345,8 @@ pub fn load_settings() -> AppSettings {
         .unwrap_or_default();
 
     settings.lyric_input_latency_ms = settings.lyric_input_latency_ms.clamp(-500, 500);
+    settings.sidebar_opacity = settings.sidebar_opacity.clamp(8, 90);
+    settings.canvas_opacity = settings.canvas_opacity.clamp(20, 98);
     settings.download_concurrency = settings.download_concurrency.clamp(1, 32);
     settings.match_concurrency = settings.match_concurrency.clamp(1, 32);
     settings.download_connections = settings.download_connections.clamp(1, 16);
@@ -258,6 +364,8 @@ pub fn load_settings() -> AppSettings {
         .map(str::trim)
         .filter(|name| !name.is_empty())
         .map(str::to_owned);
+    let effective_backdrop = settings.effective_backdrop();
+    settings.set_backdrop_material(effective_backdrop);
     if settings.library_folders.is_empty()
         && let Some(path) = settings.library_directory.clone()
     {

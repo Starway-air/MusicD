@@ -7,12 +7,13 @@ use gpui::{
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font,
     FontStyle, FontWeight, GlobalElementId, HighlightStyle, Hsla, InspectorElementId, IntoElement,
     KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, Render,
-    ScrollDelta, ScrollWheelEvent, ShapedLine, SharedString, Size, Style, TextRun, UTF16Selection,
-    UnderlineStyle, Window, div, fill, point, prelude::*, px, relative, rgb, rgba, size,
+    ScrollDelta, ScrollEvent, ShapedLine, SharedString, Size, Style, TextAlign, TextRun,
+    UTF16Selection, UnderlineStyle, Window, div, fill, point, prelude::*, px, relative, rgb, rgba,
+    size,
 };
 use gpui_component::{
     input::{InputEvent, InputState, TextInput},
-    scroll::{ScrollHandleOffsetable, Scrollbar, ScrollbarState},
+    scroll::{ScrollHandleOffsetable, Scrollbar},
 };
 use std::{
     cell::{Cell, RefCell},
@@ -707,6 +708,24 @@ impl ScrollHandleOffsetable for CodeScrollHandle {
     }
 }
 
+impl gpui_component::scroll::ScrollbarHandle for CodeScrollHandle {
+    fn viewport_bounds(&self) -> Bounds<Pixels> {
+        Bounds::new(Point::default(), self.0.get().viewport_size)
+    }
+
+    fn offset(&self) -> Point<Pixels> {
+        self.offset()
+    }
+
+    fn set_offset(&self, offset: Point<Pixels>) {
+        self.set_clamped(offset);
+    }
+
+    fn content_size(&self) -> Size<Pixels> {
+        self.0.get().content_size
+    }
+}
+
 #[derive(Default)]
 struct EditorLayoutCache {
     bounds: Bounds<Pixels>,
@@ -735,7 +754,6 @@ pub struct CodeEditorState {
     undo_stack: Vec<(String, usize, usize)>,
     redo_stack: Vec<(String, usize, usize)>,
     scroll_handle: CodeScrollHandle,
-    scroll_state: ScrollbarState,
     last_scrollbar_flags: Cell<(bool, bool)>,
     dragging: bool,
     layout_cache: Rc<RefCell<EditorLayoutCache>>,
@@ -793,7 +811,6 @@ impl CodeEditorState {
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             scroll_handle: CodeScrollHandle::default(),
-            scroll_state: ScrollbarState::default(),
             last_scrollbar_flags: Cell::new((false, false)),
             dragging: false,
             layout_cache: Rc::new(RefCell::new(EditorLayoutCache::default())),
@@ -832,7 +849,6 @@ impl CodeEditorState {
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             scroll_handle: CodeScrollHandle::default(),
-            scroll_state: ScrollbarState::default(),
             last_scrollbar_flags: Cell::new((false, false)),
             dragging: false,
             layout_cache: Rc::new(RefCell::new(EditorLayoutCache::default())),
@@ -1307,7 +1323,7 @@ impl CodeEditorState {
             return;
         }
         let ks = &event.keystroke;
-        let secondary = ks.modifiers.secondary();
+        let secondary = ks.modifiers.secondary(cx);
         let shift = ks.modifiers.shift;
         let key = ks.key.as_str();
 
@@ -1435,7 +1451,7 @@ impl CodeEditorState {
             "escape" if self.find_open => {
                 self.find_open = false;
                 self.find_matches.clear();
-                self.focus_handle.focus(window);
+                self.focus_handle.focus(window, cx);
                 cx.stop_propagation();
                 cx.notify();
             }
@@ -1527,7 +1543,7 @@ impl CodeEditorState {
         }
     }
 
-    fn on_scroll_wheel(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) {
+    fn on_scroll_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         if self.read_only {
             let Some(delta_x) = ui::horizontal_wheel_delta(event) else {
                 return;
@@ -1829,7 +1845,7 @@ impl Render for CodeEditorState {
                         this.find_open = false;
                         this.find_matches.clear();
                         this.find_active = None;
-                        this.focus_handle.focus(window);
+                        this.focus_handle.focus(window, cx);
                         cx.stop_propagation();
                         cx.notify();
                     } else {
@@ -1838,7 +1854,7 @@ impl Render for CodeEditorState {
                 }),
             )
             .on_key_down(cx.listener(Self::on_key_down))
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                 this.on_scroll_wheel(event, cx);
             }));
 
@@ -1896,7 +1912,7 @@ impl Render for CodeEditorState {
                             cx.listener(|this, _, window, cx| {
                                 this.find_open = false;
                                 this.find_matches.clear();
-                                this.focus_handle.focus(window);
+                                this.focus_handle.focus(window, cx);
                                 cx.notify();
                             }),
                         ),
@@ -1910,9 +1926,9 @@ impl Render for CodeEditorState {
             self.scroll_handle.max_x() > px(0.5) || self.scroll_handle.max_y() > px(0.5)
         };
         let scrollbar = if read_only {
-            Scrollbar::horizontal(&self.scroll_state, &self.scroll_handle)
+            Scrollbar::horizontal(&self.scroll_handle)
         } else {
-            Scrollbar::both(&self.scroll_state, &self.scroll_handle)
+            Scrollbar::new(&self.scroll_handle)
         };
 
         let _ = window;
@@ -1927,7 +1943,7 @@ impl Render for CodeEditorState {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                        this.focus_handle.focus(window);
+                        this.focus_handle.focus(window, cx);
                         let offset = this.offset_for_point(event.position);
                         match event.click_count {
                             2 => {
@@ -1990,14 +2006,6 @@ impl Render for CodeEditorState {
 
 struct CodeCanvasElement {
     entity: Entity<CodeEditorState>,
-}
-
-impl IntoElement for CodeCanvasElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 struct CodePrepaint {
@@ -2371,7 +2379,14 @@ impl Element for CodeCanvasElement {
 
             // Placeholder or shaped syntax-highlighted lines
             if let Some(placeholder) = &prepaint.placeholder_line {
-                let _ = placeholder.paint(point(text_origin_x, text_origin_y), lh, window, cx);
+                let _ = placeholder.paint(
+                    point(text_origin_x, text_origin_y),
+                    lh,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
             } else {
                 for (row, line) in prepaint
                     .shaped_lines
@@ -2381,7 +2396,14 @@ impl Element for CodeCanvasElement {
                     .skip(first_vis)
                 {
                     let y = text_origin_y + lh * row as f32;
-                    let _ = line.paint(point(text_origin_x, y), lh, window, cx);
+                    let _ = line.paint(
+                        point(text_origin_x, y),
+                        lh,
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    );
                 }
             }
 
@@ -2439,7 +2461,8 @@ impl Element for CodeCanvasElement {
                                 ));
                             }
                             let x = bounds.origin.x + prepaint.gutter_w - num_line.width - px(10.);
-                            let _ = num_line.paint(point(x, y), lh, window, cx);
+                            let _ =
+                                num_line.paint(point(x, y), lh, TextAlign::Left, None, window, cx);
                         }
                     }
                 },

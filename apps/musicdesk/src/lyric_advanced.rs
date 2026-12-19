@@ -285,7 +285,7 @@ impl MusicDesk {
         })
         .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::FitList)
         .size_full()
-        .track_scroll(self.scrollers.structure.clone());
+        .track_scroll(&self.scrollers.structure);
         div()
             .size_full()
             .min_w_0()
@@ -424,7 +424,7 @@ impl MusicDesk {
                                 .flex_basis(px(200.))
                                 .min_w(px(180.))
                                 .max_w(px(240.))
-                                .flex_grow()
+                                .flex_grow(1.)
                                 .flex()
                                 .flex_col()
                                 .gap(px(4.))
@@ -461,7 +461,7 @@ impl MusicDesk {
     }
     pub(crate) fn start_lyric_calibration(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.audition.pause();
-        self.focus_handle.focus(window);
+        self.focus_handle.focus(window, cx);
         if self.lyric_calibration.is_running() {
             self.cancel_lyric_calibration();
             self.lyric_calibration.message = "测量已停止，可重新开始。".into();
@@ -588,7 +588,6 @@ impl MusicDesk {
         div()
             .id("calibration-view")
             .size_full()
-            .overflow_y_scroll()
             .px(px(20.))
             .py(px(16.))
             .flex()

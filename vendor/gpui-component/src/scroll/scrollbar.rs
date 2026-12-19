@@ -6,8 +6,22 @@ use std::{
 };
 
 use crate::{ActiveTheme, AxisExt};
+trait ScrollbarModeCompat {
+    fn is_hover(&self) -> bool;
+    fn is_always(&self) -> bool;
+}
+
+impl ScrollbarModeCompat for gpui_base::ScrollbarMode {
+    fn is_hover(&self) -> bool {
+        matches!(self, Self::Hover)
+    }
+
+    fn is_always(&self) -> bool {
+        matches!(self, Self::Always)
+    }
+}
 use gpui::{
-    fill, point, px, relative, size, App, Axis, BorderStyle, Bounds, ContentMask, Corner,
+    fill, point, px, relative, size, Anchor, App, Axis, BorderStyle, Bounds, ContentMask,
     CursorStyle, Edges, Element, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId,
     IntoElement, LayoutId, ListState, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
     Pixels, Point, Position, ScrollHandle, ScrollWheelEvent, Size, Style, Timer,
@@ -409,7 +423,7 @@ impl Scrollbar {
     }
 
     fn style_for_normal(cx: &App) -> (Hsla, Hsla, Hsla, Pixels, Pixels, Pixels) {
-        let (width, inset, radius) = match cx.theme().scrollbar_show {
+        let (width, inset, radius) = match cx.theme().scrollbar_mode {
             ScrollbarShow::Scrolling => (THUMB_WIDTH, THUMB_INSET, THUMB_RADIUS),
             _ => (THUMB_ACTIVE_WIDTH, THUMB_ACTIVE_INSET, THUMB_ACTIVE_RADIUS),
         };
@@ -425,7 +439,7 @@ impl Scrollbar {
     }
 
     fn style_for_idle(cx: &App) -> (Hsla, Hsla, Hsla, Pixels, Pixels, Pixels) {
-        let (width, inset, radius) = match cx.theme().scrollbar_show {
+        let (width, inset, radius) = match cx.theme().scrollbar_mode {
             ScrollbarShow::Scrolling => (THUMB_WIDTH, THUMB_INSET, THUMB_RADIUS),
             _ => (THUMB_ACTIVE_WIDTH, THUMB_ACTIVE_INSET, THUMB_ACTIVE_RADIUS),
         };
@@ -644,13 +658,13 @@ impl Element for Scrollbar {
             let thumb_length = thumb_end - thumb_start - inset * 2;
             let thumb_bounds = if is_vertical {
                 Bounds::from_corner_and_size(
-                    Corner::TopRight,
+                    Anchor::TopRight,
                     bounds.top_right() + point(-inset, inset + thumb_start),
                     size(WIDTH, thumb_length),
                 )
             } else {
                 Bounds::from_corner_and_size(
-                    Corner::BottomLeft,
+                    Anchor::BottomLeft,
                     bounds.bottom_left() + point(inset + thumb_start, -inset),
                     size(thumb_length, WIDTH),
                 )
@@ -659,13 +673,13 @@ impl Element for Scrollbar {
             // The actual render area of the thumb
             let thumb_fill_bounds = if is_vertical {
                 Bounds::from_corner_and_size(
-                    Corner::TopRight,
+                    Anchor::TopRight,
                     bounds.top_right() + point(-inset, inset + thumb_start),
                     size(thumb_width, thumb_length),
                 )
             } else {
                 Bounds::from_corner_and_size(
-                    Corner::BottomLeft,
+                    Anchor::BottomLeft,
                     bounds.bottom_left() + point(inset + thumb_start, -inset),
                     size(thumb_length, thumb_width),
                 )
@@ -708,8 +722,8 @@ impl Element for Scrollbar {
         let view_id = window.current_view();
         let hitbox_bounds = prepaint.hitbox.bounds;
         let is_visible =
-            self.state.get().is_scrollbar_visible() || cx.theme().scrollbar_show.is_always();
-        let is_hover_to_show = cx.theme().scrollbar_show.is_hover();
+            self.state.get().is_scrollbar_visible() || cx.theme().scrollbar_mode.is_always();
+        let is_hover_to_show = cx.theme().scrollbar_mode.is_hover();
 
         // Update last_scroll_time when offset is changed.
         if self.scroll_handle.offset() != self.state.get().last_scroll_offset {

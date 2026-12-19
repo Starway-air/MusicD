@@ -1,8 +1,8 @@
 //! Settings navigation and controls follow quiet-md's MIT-licensed settings UI.
 
-use crate::{MusicDesk, Page, library, settings, theme_color, theme_rgba, ui};
+use crate::{MusicDesk, Page, backdrop, library, settings, theme_color, theme_rgba, ui};
 use gpui::{prelude::*, *};
-use gpui_component::{input::TextInput, scroll::ScrollbarShow};
+use gpui_component::input::TextInput;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum SettingsPage {
@@ -22,6 +22,7 @@ pub enum SettingsPage {
     PluginDetails,
     PluginGroup,
     AudioOutputs,
+    ThemeGallery,
 }
 
 impl SettingsPage {
@@ -47,6 +48,7 @@ impl SettingsPage {
     pub fn parent(self) -> Self {
         match self {
             Self::AudioOutputs => Self::General,
+            Self::ThemeGallery => Self::Appearance,
             Self::LyricSources | Self::TagSources | Self::CoverSources => Self::Tags,
             Self::DownloadSources => Self::Sources,
             Self::PluginDetails | Self::PluginGroup => Self::Plugins,
@@ -70,6 +72,7 @@ impl SettingsPage {
             Self::PluginDetails => "插件设置",
             Self::PluginGroup => "扩展包详情",
             Self::AudioOutputs => "音频输出设备",
+            Self::ThemeGallery => "12 套主题风格库",
         }
     }
 
@@ -77,6 +80,7 @@ impl SettingsPage {
         match self {
             Self::General => "sliders-horizontal",
             Self::AudioOutputs => "volume-2",
+            Self::ThemeGallery => "palette",
             Self::Appearance => "palette",
             Self::Sources => "plug",
             Self::Downloads => "download",
@@ -153,6 +157,7 @@ impl MusicDesk {
             WindowAppearance::Dark | WindowAppearance::VibrantDark
         ));
         crate::DARK_MODE.store(self.dark_mode, std::sync::atomic::Ordering::Relaxed);
+        self.settings.sync_visuals();
         gpui_component::Theme::change(
             if self.dark_mode {
                 gpui_component::ThemeMode::Dark
@@ -162,14 +167,28 @@ impl MusicDesk {
             Some(window),
             cx,
         );
-        gpui_component::Theme::global_mut(cx).scrollbar_show = ScrollbarShow::Always;
+        gpui_component::Theme::global_mut(cx).scrollbar_mode =
+            gpui_component::scroll::ScrollbarMode::Hover;
         // Root otherwise paints an opaque surface underneath the sidebar.
         gpui_component::Theme::global_mut(cx).colors.background = transparent_black();
-        window.set_background_appearance(if self.settings.glass_sidebar {
+        window.set_background_appearance(if self.settings.effective_backdrop().is_translucent() {
             WindowBackgroundAppearance::Blurred
         } else {
             WindowBackgroundAppearance::Opaque
         });
+        #[cfg(target_os = "windows")]
+        {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            if let Ok(RawWindowHandle::Win32(handle)) =
+                HasWindowHandle::window_handle(window).map(|value| value.as_raw())
+            {
+                backdrop::apply_window_backdrop(
+                    handle.hwnd.get(),
+                    self.settings.effective_backdrop(),
+                    self.dark_mode,
+                );
+            }
+        }
         cx.notify();
     }
 
@@ -201,6 +220,7 @@ impl MusicDesk {
         let body = match page {
             SettingsPage::General => self.general_preferences(cx),
             SettingsPage::Appearance => self.appearance_preferences(cx),
+            SettingsPage::ThemeGallery => self.theme_gallery_preferences(cx),
             SettingsPage::Sources => self.source_preferences(cx),
             SettingsPage::Downloads => self.download_preferences(cx),
             SettingsPage::AiModels => self.ai_model_preferences(cx),
@@ -705,13 +725,76 @@ impl MusicDesk {
             settings::Appearance::Light => 1,
             settings::Appearance::Dark => 2,
         };
+        let scope = ui::control_track().children(crate::backdrop::GlassScope::ALL.into_iter().map(
+            |scope| {
+                let active = self.settings.glass_scope == scope;
+                ui::track_segment(("glass-scope", scope as u32), scope.label(), active).on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        this.settings.glass_scope = scope;
+                        this.settings.glass_sidebar = scope != crate::backdrop::GlassScope::Off;
+                        this.sync_appearance(window, cx);
+                        this.persist_preferences(cx);
+                    }),
+                )
+            },
+        ));
+        let material =
+            ui::control_track().children(crate::backdrop::BackdropMaterial::ALL.into_iter().map(
+                |material| {
+                    let active = self.settings.effective_backdrop() == material;
+                    ui::track_segment(
+                        ("backdrop-material", material as u32),
+                        material.label(),
+                        active,
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.settings.set_backdrop_material(material);
+                        this.sync_appearance(window, cx);
+                        this.persist_preferences(cx);
+                    }))
+                },
+            ));
+        let sidebar_view = cx.entity().downgrade();
+        let sidebar_slider = ui::components::slider_control_with_change(
+            "slider-sidebar-opacity",
+            (f32::from(self.settings.sidebar_opacity) - 8.) / (90. - 8.),
+            180.,
+            format!("{}%", self.settings.sidebar_opacity),
+            move |ratio, window, cx| {
+                let value = (8. + ratio * (90. - 8.)).round().clamp(8., 90.) as u8;
+                let _ = sidebar_view.update(cx, |this, cx| {
+                    if this.settings.sidebar_opacity != value {
+                        this.settings.sidebar_opacity = value;
+                        this.sync_appearance(window, cx);
+                        this.persist_preferences(cx);
+                    }
+                });
+            },
+        );
+        let canvas_view = cx.entity().downgrade();
+        let canvas_slider = ui::components::slider_control_with_change(
+            "slider-canvas-opacity",
+            (f32::from(self.settings.canvas_opacity) - 20.) / (98. - 20.),
+            180.,
+            format!("{}%", self.settings.canvas_opacity),
+            move |ratio, window, cx| {
+                let value = (20. + ratio * (98. - 20.)).round().clamp(20., 98.) as u8;
+                let _ = canvas_view.update(cx, |this, cx| {
+                    if this.settings.canvas_opacity != value {
+                        this.settings.canvas_opacity = value;
+                        this.sync_appearance(window, cx);
+                        this.persist_preferences(cx);
+                    }
+                });
+            },
+        );
         div()
             .w_full()
             .flex()
             .flex_col()
             .gap(px(28.))
             .child(ui::group(
-                None,
+                Some("界面主题"),
                 vec![
                     ui::row(
                         "外观",
@@ -733,6 +816,18 @@ impl MusicDesk {
                         ),
                     )
                     .into_any_element(),
+                    ui::navigation_row(
+                        "appearance-theme-gallery",
+                        "主题风格库",
+                        Some(format!(
+                            "{} · 12 套主题与配色预览",
+                            self.settings.theme_preset.label()
+                        )),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.navigate_settings(SettingsPage::ThemeGallery, cx);
+                    }))
+                    .into_any_element(),
                     ui::row(
                         "玻璃侧栏",
                         Some("半透明侧栏透出桌面模糊背景".into()),
@@ -743,6 +838,30 @@ impl MusicDesk {
                                 this.persist_preferences(cx);
                             }),
                         ),
+                    )
+                    .into_any_element(),
+                    ui::row(
+                        "玻璃范围",
+                        Some("选择材质透过整个窗口还是仅作用于侧栏".into()),
+                        scope,
+                    )
+                    .into_any_element(),
+                    ui::row(
+                        "Windows 材质",
+                        Some("Windows 11 原生 Acrylic / Mica / Solid".into()),
+                        material,
+                    )
+                    .into_any_element(),
+                    ui::row(
+                        "侧栏不透明度",
+                        Some("数值越低，侧栏玻璃越通透".into()),
+                        sidebar_slider,
+                    )
+                    .into_any_element(),
+                    ui::row(
+                        "主画布不透明度",
+                        Some("只在全窗玻璃范围生效".into()),
+                        canvas_slider,
                     )
                     .into_any_element(),
                     ui::row(
@@ -763,9 +882,183 @@ impl MusicDesk {
             .child(self.appearance_preview())
     }
 
+    fn theme_gallery_preferences(&self, cx: &mut Context<Self>) -> Div {
+        let current = self.settings.theme_preset;
+        let cards = div().w_full().flex().flex_wrap().gap(px(10.)).children(
+            settings::ThemePreset::ALL.into_iter().map(|preset| {
+                let palette = ui::themes::theme_palette(preset, self.dark_mode);
+                let selected = preset == current;
+                ui::components::glass_surface(div())
+                    .id(SharedString::from(format!("theme-gallery-{preset:?}")))
+                    .flex_1()
+                    .min_w(px(260.))
+                    .p(px(12.))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .cursor_pointer()
+                    .when(selected, |card| {
+                        card.border_color(ui::tokens::accent())
+                            .bg(ui::tokens::accent_soft())
+                    })
+                    .hover(|card| card.border_color(ui::tokens::accent()))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.settings.theme_preset = preset;
+                        this.sync_appearance(window, cx);
+                        this.persist_preferences(cx);
+                    }))
+                    .child(
+                        div()
+                            .w(px(100.))
+                            .h(px(72.))
+                            .flex_none()
+                            .relative()
+                            .overflow_hidden()
+                            .rounded(px(9.))
+                            .border_1()
+                            .border_color(ui::tokens::border_soft())
+                            .bg(gpui::rgb(palette.canvas))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .bottom_0()
+                                    .left_0()
+                                    .w(px(24.))
+                                    .bg(gpui::rgb(palette.sidebar_tint)),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(px(32.))
+                                    .right(px(8.))
+                                    .top(px(13.))
+                                    .h(px(7.))
+                                    .rounded_full()
+                                    .bg(gpui::rgb(palette.accent)),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(px(32.))
+                                    .right(px(20.))
+                                    .top(px(29.))
+                                    .h(px(5.))
+                                    .rounded_full()
+                                    .bg(gpui::rgb(palette.surface_elevated)),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(px(32.))
+                                    .right(px(14.))
+                                    .top(px(40.))
+                                    .h(px(5.))
+                                    .rounded_full()
+                                    .bg(gpui::rgb(palette.surface)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(7.))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(6.))
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .text_size(px(13.))
+                                            .line_height(px(18.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(ui::tokens::text())
+                                            .child(preset.label()),
+                                    )
+                                    .when(selected, |row| {
+                                        row.child(ui::components::status_pill(
+                                            "当前",
+                                            ui::template_tokens::Tone::Accent,
+                                            true,
+                                        ))
+                                    }),
+                            )
+                            .child(
+                                div().flex().items_center().gap(px(5.)).children(
+                                    [
+                                        palette.accent,
+                                        palette.positive,
+                                        palette.warning,
+                                        palette.danger,
+                                        palette.ai_accent,
+                                    ]
+                                    .into_iter()
+                                    .map(|color| {
+                                        div()
+                                            .size(px(11.))
+                                            .rounded_full()
+                                            .border_1()
+                                            .border_color(ui::tokens::border_soft())
+                                            .bg(gpui::rgb(color))
+                                    }),
+                                ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.))
+                                    .child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .text_color(ui::tokens::text_secondary())
+                                            .child(if self.dark_mode {
+                                                "深色"
+                                            } else {
+                                                "浅色"
+                                            }),
+                                    )
+                                    .child(
+                                        div().size(px(3.)).rounded_full().bg(ui::tokens::border()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .text_color(ui::tokens::text_secondary())
+                                            .child("即时预览"),
+                                    ),
+                            ),
+                    )
+            }),
+        );
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(ui::group(
+                Some("主题风格库"),
+                vec![
+                    div()
+                        .w_full()
+                        .px(px(12.))
+                        .py(px(12.))
+                        .child(cards)
+                        .into_any_element(),
+                ],
+            ))
+    }
+
     fn appearance_preview(&self) -> Div {
         // A compact live sample uses the active palette and reflects glass vs solid sidebar.
         let glass = self.settings.glass_sidebar;
+        let palette = ui::themes::theme_palette(self.settings.theme_preset, self.dark_mode);
         div()
             .w_full()
             .h(px(210.))
@@ -774,24 +1067,17 @@ impl MusicDesk {
             .border_color(theme_rgba(0x00000010, 0xffffff14))
             .overflow_hidden()
             .flex()
+            .bg(gpui::linear_gradient(
+                135.,
+                gpui::linear_color_stop(gpui::rgb(0x6fb1fc), 0.),
+                gpui::linear_color_stop(gpui::rgb(0xf4a9c8), 1.),
+            ))
             .child(
                 div()
                     .relative()
                     .w(px(148.))
                     .h_full()
-                    .when(glass, |d| {
-                        d.bg(gpui::linear_gradient(
-                            135.,
-                            gpui::linear_color_stop(theme_rgba(0x6fb1fcff, 0x264b8aff), 0.),
-                            gpui::linear_color_stop(theme_rgba(0xf4a9c8ff, 0x5c2f6aff), 1.),
-                        ))
-                        .child(div().absolute().inset_0().bg(gpui::linear_gradient(
-                            180.,
-                            gpui::linear_color_stop(theme_rgba(0xf4f7fb94, 0x20232a94), 0.),
-                            gpui::linear_color_stop(theme_rgba(0xe8edf586, 0x16181e86), 1.),
-                        )))
-                    })
-                    .when(!glass, |d| d.bg(theme_color(0xe9ebef, 0x292c34)))
+                    .bg(ui::template_tokens::sidebar_glass_bg())
                     .border_r_1()
                     .border_color(theme_rgba(0x00000016, 0xffffff18))
                     .child(
@@ -864,7 +1150,7 @@ impl MusicDesk {
                     .flex()
                     .flex_col()
                     .gap(px(12.))
-                    .bg(theme_color(0xffffff, 0x1c1c1e))
+                    .bg(ui::template_tokens::canvas_glass_bg())
                     .child(
                         div()
                             .text_size(px(16.))
@@ -892,7 +1178,7 @@ impl MusicDesk {
                                 .py(px(4.))
                                 .rounded(px(6.))
                                 .text_size(px(10.))
-                                .bg(theme_color(0xf3f4f5, 0x2b2c30))
+                                .bg(gpui::rgb(palette.surface))
                                 .child(label)
                         }),
                     )),

@@ -1,21 +1,24 @@
+use gpui_base::LogicalStyledExt as _;
 use std::rc::Rc;
 
 use gpui::{
-    div, prelude::FluentBuilder as _, px, rems, App, ClickEvent, ElementId, Empty, Hsla,
-    InteractiveElement, IntoElement, ParentElement as _, RenderOnce, SharedString,
-    StatefulInteractiveElement, StyleRefinement, Styled, Window,
+    App, ClickEvent, ElementId, Empty, Hsla, InteractiveElement, IntoElement, ParentElement as _,
+    RenderOnce, Role, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window,
+    div, prelude::FluentBuilder as _, px, rems, transparent_white,
 };
 
 use crate::{
+    ActiveTheme as _, Colorize, Icon, IconName, Sizable, Size, StyledExt,
+    button::{Button, ButtonVariants as _},
     h_flex,
     text::{Text, TextViewStyle},
-    ActiveTheme as _, Icon, IconName, Sizable, Size, StyledExt,
 };
 
+/// The variant of the [`Alert`].
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum AlertVariant {
     #[default]
-    Secondary,
+    Default,
     Info,
     Success,
     Warning,
@@ -25,31 +28,31 @@ pub enum AlertVariant {
 impl AlertVariant {
     fn fg(&self, cx: &App) -> Hsla {
         match self {
-            AlertVariant::Secondary => cx.theme().secondary_foreground,
-            AlertVariant::Info => cx.theme().info,
-            AlertVariant::Success => cx.theme().success,
-            AlertVariant::Warning => cx.theme().warning,
-            AlertVariant::Error => cx.theme().danger,
+            Self::Default => cx.theme().foreground,
+            Self::Info => cx.theme().info,
+            Self::Success => cx.theme().success,
+            Self::Warning => cx.theme().warning,
+            Self::Error => cx.theme().danger,
         }
     }
 
-    fn color(&self, cx: &App) -> Hsla {
+    fn bg(&self, cx: &App) -> Hsla {
         match self {
-            AlertVariant::Secondary => cx.theme().secondary,
-            AlertVariant::Info => cx.theme().info,
-            AlertVariant::Success => cx.theme().success,
-            AlertVariant::Warning => cx.theme().warning,
-            AlertVariant::Error => cx.theme().danger,
+            Self::Default => cx.theme().background,
+            Self::Info => cx.theme().info.mix_oklab(transparent_white(), 0.04),
+            Self::Success => cx.theme().success.mix_oklab(transparent_white(), 0.04),
+            Self::Warning => cx.theme().warning.mix_oklab(transparent_white(), 0.04),
+            Self::Error => cx.theme().danger.mix_oklab(transparent_white(), 0.04),
         }
     }
 
     fn border_color(&self, cx: &App) -> Hsla {
         match self {
-            AlertVariant::Secondary => cx.theme().border,
-            AlertVariant::Info => cx.theme().info,
-            AlertVariant::Success => cx.theme().success,
-            AlertVariant::Warning => cx.theme().warning,
-            AlertVariant::Error => cx.theme().danger,
+            Self::Default => cx.theme().border,
+            Self::Info => cx.theme().info.mix_oklab(transparent_white(), 0.3),
+            Self::Success => cx.theme().success.mix_oklab(transparent_white(), 0.3),
+            Self::Warning => cx.theme().warning.mix_oklab(transparent_white(), 0.3),
+            Self::Error => cx.theme().danger.mix_oklab(transparent_white(), 0.3),
         }
     }
 }
@@ -141,18 +144,18 @@ impl Alert {
         self
     }
 
+    /// Set the visibility of the alert.
+    pub fn visible(mut self, visible: bool) -> Self {
+        self.visible = visible;
+        self
+    }
+
     /// Set alert as closable, true will show Close icon.
     pub fn on_close(
         mut self,
         on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_close = Some(Rc::new(on_close));
-        self
-    }
-
-    /// Set the visibility of the alert.
-    pub fn visible(mut self, visible: bool) -> Self {
-        self.visible = visible;
         self
     }
 }
@@ -183,15 +186,17 @@ impl RenderOnce for Alert {
             _ => (cx.theme().radius, px(16.), px(10.), px(12.)),
         };
 
-        let color = self.variant.color(cx);
+        let bg = self.variant.bg(cx);
         let fg = self.variant.fg(cx);
         let border_color = self.variant.border_color(cx);
 
         h_flex()
+            .flex_row_dir(cx)
             .id(self.id)
+            .role(Role::Alert)
             .w_full()
             .text_color(fg)
-            .bg(color.opacity(0.08))
+            .bg(bg)
             .px(padding_x)
             .py(padding_y)
             .gap(gap)
@@ -203,7 +208,7 @@ impl RenderOnce for Alert {
             .refine_style(&self.style)
             .child(
                 div()
-                    .flex()
+                    .flex_row_dir(cx)
                     .flex_1()
                     .when(self.banner, |this| this.items_center())
                     .overflow_hidden()
@@ -221,34 +226,125 @@ impl RenderOnce for Alert {
                             .when(!self.banner, |this| {
                                 this.when_some(self.title, |this, title| {
                                     this.child(
-                                        div().w_full().truncate().font_semibold().child(title),
+                                        div()
+                                            .id("title")
+                                            .w_full()
+                                            .truncate()
+                                            .font_semibold()
+                                            // Drawn as a bare string, which GPUI keeps
+                                            // out of the accessibility tree.
+                                            .when(!title.is_empty(), |this| {
+                                                this.role(Role::Label).aria_value(title.clone())
+                                            })
+                                            .child(title),
                                     )
                                 })
                             })
-                            .child(
-                                self.message
-                                    .style(TextViewStyle::default().paragraph_gap(rems(0.2))),
-                            ),
+                            .child(match self.message {
+                                // Drawn as a bare string, which GPUI keeps out of the
+                                // accessibility tree; a rich text view carries its own.
+                                Text::String(text) if !text.is_empty() => div()
+                                    .id("message")
+                                    .role(Role::Label)
+                                    .aria_value(text.clone())
+                                    .child(text)
+                                    .into_any_element(),
+                                message => message
+                                    .style(TextViewStyle::default().paragraph_gap(rems(0.2)))
+                                    .into_any_element(),
+                            }),
                     ),
             )
             .when_some(self.on_close, |this, on_close| {
                 this.child(
-                    div()
-                        .id("close")
-                        .p_0p5()
-                        .rounded(cx.theme().radius)
-                        .hover(|this| this.bg(color.opacity(0.1)))
-                        .active(|this| this.bg(color.opacity(0.2)))
+                    Button::new("close")
+                        .icon(IconName::Close)
+                        .accessibility_label("Close")
+                        .ghost()
+                        .xsmall()
+                        .flex_shrink_0()
                         .on_click(move |ev, window, cx| {
                             on_close(ev, window, cx);
-                        })
-                        .child(
-                            Icon::new(IconName::Close)
-                                .with_size(self.size.max(Size::Medium))
-                                .flex_shrink_0(),
-                        ),
+                        }),
                 )
             })
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::Cell, rc::Rc};
+
+    use gpui::{Context, Render, TestAppContext, div, px, size};
+
+    use super::*;
+
+    struct Harness {
+        closed: Rc<Cell<usize>>,
+    }
+
+    impl Render for Harness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let closed = self.closed.clone();
+            div().tab_group().size_full().child(
+                Alert::info("alert", "Maintenance starts Friday at 22:00 UTC.")
+                    .title("Scheduled maintenance")
+                    .on_close(move |_, _, _| closed.set(closed.get() + 1)),
+            )
+        }
+    }
+
+    fn open(cx: &mut TestAppContext) -> (&mut gpui::VisualTestContext, Rc<Cell<usize>>) {
+        cx.update(crate::init);
+        let closed = Rc::new(Cell::new(0));
+        let (_, cx) = cx.add_window_view({
+            let closed = closed.clone();
+            move |_, _| Harness { closed }
+        });
+        cx.simulate_resize(size(px(400.), px(200.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        (cx, closed)
+    }
+
+    /// The close control is an icon-only dismiss: it must be a named button a
+    /// keyboard user can reach and activate, not a bare clickable glyph.
+    #[gpui::test]
+    fn the_close_control_is_a_named_keyboard_button(cx: &mut TestAppContext) {
+        let (cx, closed) = open(cx);
+
+        cx.simulate_accessibility_activation();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let json = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .expect("accessibility tree");
+        let tree: serde_json::Value = serde_json::from_str(&json).expect("valid tree json");
+        let close = tree["nodes"]
+            .as_object()
+            .expect("nodes")
+            .values()
+            .map(|node| &node["aria"])
+            .find(|aria| aria["label"] == "Close")
+            .expect("a close control named for assistive technology");
+        assert_eq!(close["role"], "Button");
+
+        cx.update(|window, cx| {
+            window.focus_next(cx);
+            assert!(
+                window.focused(cx).is_some(),
+                "the close control must be a keyboard focus stop"
+            );
+            window.draw(cx).clear(cx);
+        });
+        for key in ["enter", "space"] {
+            let keystroke = gpui::Keystroke::parse(key).unwrap();
+            cx.simulate_event(gpui::KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            cx.simulate_event(gpui::KeyUpEvent { keystroke });
+        }
+        assert_eq!(closed.get(), 2, "Enter and Space must close the alert");
     }
 }

@@ -241,23 +241,14 @@ impl crate::MusicDesk {
                 .as_ref()
                 .map(value_to_input_text)
                 .unwrap_or_default();
-            let field = if matches!(input.kind, InputKind::Number | InputKind::Boolean) {
-                cx.new(|cx| {
-                    InputState::new(window, cx)
-                        .default_value(value)
-                        .placeholder(input.placeholder.clone().unwrap_or_default())
-                })
-            } else {
-                let entity = crate::ui::wrapped_input(
-                    window,
-                    cx,
-                    1,
-                    4,
-                    input.placeholder.clone().unwrap_or_default(),
-                );
-                entity.update(cx, |state, cx| state.set_value(value, window, cx));
-                entity
-            };
+            let field = crate::ui::wrapped_input(
+                window,
+                cx,
+                1,
+                4,
+                input.placeholder.clone().unwrap_or_default(),
+            );
+            field.update(cx, |state, cx| state.set_value(value, window, cx));
             cx.observe(&field, |_, _, cx| cx.notify()).detach();
             fields.insert(input.id.clone(), field);
         }

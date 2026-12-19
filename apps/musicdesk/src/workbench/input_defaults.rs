@@ -75,7 +75,7 @@ impl crate::MusicDesk {
                     .w_full()
                     .min_w_0()
                     .popup_menu(move |mut menu, _, _| {
-                        menu = menu.max_h(px(320.)).scrollable();
+                        menu = menu.max_h(px(320.)).scrollable(true);
                         for (value, title) in &choices {
                             menu = menu.menu_with_check(
                                 title.clone(),

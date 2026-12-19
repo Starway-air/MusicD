@@ -363,7 +363,7 @@ impl crate::MusicDesk {
             .unwrap_or_default()
         })
         .size_full()
-        .track_scroll(self.scrollers.workbench.clone());
+        .track_scroll(&self.scrollers.workbench);
         ui::list_viewport(
             &self.scrollers.workbench_motion,
             &self.scrollers.workbench_bar,

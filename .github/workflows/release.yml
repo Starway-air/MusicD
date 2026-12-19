@@ -32,11 +32,11 @@ jobs:
           if (-not (Test-Path -LiteralPath '.cargo/config.toml')) {
             throw '.cargo/config.toml is missing; the gpui-component path override would be lost.'
           }
-          if (-not (Test-Path -LiteralPath 'vendor/gpui-component/Cargo.toml')) {
-            throw 'vendor/gpui-component is missing; CI would build against the unpatched crate.'
+          foreach ($path in @('vendor/gpui/Cargo.toml', 'vendor/gpui_platform_windows/Cargo.toml', 'vendor/gpui_renderer_d3d11/Cargo.toml', 'vendor/gpui-component/Cargo.toml')) {
+            if (-not (Test-Path -LiteralPath $path)) { throw "$path is missing; CI would build against an unpatched GPUI dependency." }
           }
-          if ((Get-Content -LiteralPath '.cargo/config.toml' -Raw) -notmatch 'vendor/gpui-component') {
-            throw '.cargo/config.toml does not point at vendor/gpui-component.'
+          foreach ($path in @('vendor/gpui', 'vendor/gpui_platform_windows', 'vendor/gpui_renderer_d3d11', 'vendor/gpui-component')) {
+            if ((Get-Content -LiteralPath 'Cargo.toml' -Raw) -notmatch [regex]::Escape($path)) { throw "Cargo.toml does not patch $path." }
           }
 
       - name: Validate release tag matches SemVer 2.0.0 and Cargo.toml
@@ -131,8 +131,12 @@ jobs:
       - name: Verify vendored UI patch is tracked
         run: |
           test -f .cargo/config.toml
+          test -f vendor/gpui/Cargo.toml
+          test -f vendor/gpui_platform_windows/Cargo.toml
+          test -f vendor/gpui_renderer_d3d11/Cargo.toml
           test -f vendor/gpui-component/Cargo.toml
-          grep -q 'vendor/gpui-component' .cargo/config.toml
+          grep -q 'vendor/gpui' Cargo.toml
+          grep -q 'vendor/gpui-component' Cargo.toml
 
       - uses: dtolnay/rust-toolchain@stable
         with:

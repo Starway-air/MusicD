@@ -1,8 +1,7 @@
 //! Global Ctrl+K / Cmd+K command palette for instant navigation, workflow launch, and track search.
+use gpui_component::scroll::ScrollableElement;
 
-use crate::{
-    MusicDesk, Page, overlays::Overlay, preferences::SettingsPage, ui, workspace::surface,
-};
+use crate::{MusicDesk, Page, overlays::Overlay, preferences::SettingsPage, ui};
 use gpui::{prelude::*, *};
 use gpui_component::input::TextInput;
 use std::path::PathBuf;
@@ -44,7 +43,7 @@ impl MusicDesk {
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.open_overlay(Overlay::CommandPalette, cx);
         let focus = self.command_palette_input.read(cx).focus_handle(cx);
-        window.focus(&focus);
+        window.focus(&focus, cx);
         cx.notify();
     }
 
@@ -241,16 +240,11 @@ impl MusicDesk {
                 }),
             )
             .child(
-                div()
+                ui::dialog_panel()
                     .id("command-palette-card")
                     .w(px(560.))
                     .max_w_full()
                     .max_h(px(460.))
-                    .rounded(px(ui::metrics::RADIUS_DIALOG))
-                    .bg(surface())
-                    .border_1()
-                    .border_color(ui::tokens::border())
-                    .shadow_lg()
                     .flex()
                     .flex_col()
                     .overflow_hidden()
@@ -293,7 +287,7 @@ impl MusicDesk {
                             .flex_1()
                             .min_h_0()
                             .max_h(px(390.))
-                            .overflow_y_scroll()
+                            .overflow_y_scrollbar()
                             .p_2()
                             .flex()
                             .flex_col()

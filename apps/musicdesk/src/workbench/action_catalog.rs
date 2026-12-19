@@ -6,9 +6,8 @@ use super::{
 };
 use crate::{MusicDesk, ui, workspace::label};
 use gpui::{ClipboardItem, prelude::*, *};
-use gpui_component::{
-    StyledExt, input::TextInput, popup_menu::PopupMenuExt, scroll::ScrollbarAxis,
-};
+use gpui_component::scroll::ScrollableElement;
+use gpui_component::{input::TextInput, popup_menu::PopupMenuExt};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum DesignTab {
@@ -542,7 +541,7 @@ impl MusicDesk {
                         .id("catalog-filter-floating")
                         .w(px(360.))
                         .max_h(px(310.))
-                        .overflow_y_scroll()
+                        .overflow_y_scrollbar()
                         .p_3()
                         .rounded(px(ui::metrics::RADIUS_CARD))
                         .bg(ui::tokens::raised())
@@ -591,7 +590,7 @@ impl MusicDesk {
                                 .child(div().flex().flex_wrap().gap(px(6.)).children(group_chips)),
                         );
                     d.child(ui::filter_popover(
-                        Corner::TopRight,
+                        Anchor::TopRight,
                         ui::fade_panel("catalog-filter-anim", self.anim.popover_seq, panel),
                     ))
                 })
@@ -713,12 +712,11 @@ impl MusicDesk {
                 ))
                 .child(toolbar)
                 .child(
-                    div().flex_1().min_h_0().overflow_hidden().child(
-                        div()
-                            .size_full()
-                            .scrollable(ScrollbarAxis::Vertical)
-                            .child(rows),
-                    ),
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .child(div().size_full().overflow_y_scrollbar().child(rows)),
                 )
                 .child(ui::status_bar(
                     format!(
@@ -940,7 +938,7 @@ impl MusicDesk {
             root = root.child(
                 deferred(
                     anchored()
-                        .anchor(Corner::TopLeft)
+                        .anchor(Anchor::TopLeft)
                         .position(pos)
                         .snap_to_window_with_margin(px(12.))
                         .child(ui::fade_panel(
@@ -1151,7 +1149,7 @@ impl MusicDesk {
                 .child(
                     div()
                         .size_full()
-                        .scrollable(ScrollbarAxis::Vertical)
+                        .overflow_y_scrollbar()
                         .child(ui::fade_panel(
                             "wb-action-tab-content",
                             self.anim.action_tab_seq,
@@ -1847,7 +1845,7 @@ impl MusicDesk {
                                 .flex_1()
                                 .min_h_0()
                                 .pr(px(ui::metrics::SCROLLBAR_GUTTER))
-                                .overflow_y_scroll()
+                                .overflow_y_scrollbar()
                                 .font_family(if cfg!(target_os = "macos") {
                                     "Menlo"
                                 } else {

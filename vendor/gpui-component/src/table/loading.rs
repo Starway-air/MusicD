@@ -1,17 +1,17 @@
-use crate::{h_flex, skeleton::Skeleton, v_flex, ActiveTheme, Size};
-use gpui::{prelude::FluentBuilder as _, IntoElement, ParentElement as _, RenderOnce, Styled};
+use crate::{ActiveTheme, Size, h_flex, skeleton::Skeleton, v_flex};
+use gpui::{IntoElement, ParentElement as _, RenderOnce, Styled, prelude::FluentBuilder as _};
 
 #[derive(IntoElement)]
-pub struct Loading {
+pub(super) struct Loading {
     size: Size,
 }
 
 impl Loading {
-    pub fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self { size: Size::Medium }
     }
 
-    pub fn size(mut self, size: Size) -> Self {
+    pub(super) fn size(mut self, size: Size) -> Self {
         self.size = size;
         self
     }
@@ -24,21 +24,21 @@ struct LoadingRow {
 }
 
 impl LoadingRow {
-    pub fn header() -> Self {
+    fn header() -> Self {
         Self {
             header: true,
             size: Size::Medium,
         }
     }
 
-    pub fn row() -> Self {
+    fn row() -> Self {
         Self {
             header: false,
             size: Size::Medium,
         }
     }
 
-    pub fn size(mut self, size: Size) -> Self {
+    fn size(mut self, size: Size) -> Self {
         self.size = size;
         self
     }
@@ -60,7 +60,7 @@ impl RenderOnce for LoadingRow {
             .items_center()
             .justify_between()
             .overflow_hidden()
-            .when(self.header, |this| this.bg(cx.theme().table_head))
+            .when(self.header, |this| this.bg(cx.theme().tokens.table_head))
             .when(!self.header, |this| {
                 this.border_t_1().border_color(cx.theme().table_row_border)
             })
@@ -68,11 +68,31 @@ impl RenderOnce for LoadingRow {
                 h_flex()
                     .gap_3()
                     .flex_1()
-                    .child(Skeleton::new().secondary(self.header).h(height).w_24())
-                    .child(Skeleton::new().secondary(self.header).h(height).w_48())
-                    .child(Skeleton::new().secondary(self.header).h(height).w_16()),
+                    .child(
+                        Skeleton::new()
+                            .when(self.header, |this| this.secondary())
+                            .h(height)
+                            .w_24(),
+                    )
+                    .child(
+                        Skeleton::new()
+                            .when(self.header, |this| this.secondary())
+                            .h(height)
+                            .w_48(),
+                    )
+                    .child(
+                        Skeleton::new()
+                            .when(self.header, |this| this.secondary())
+                            .h(height)
+                            .w_16(),
+                    ),
             )
-            .child(Skeleton::new().secondary(self.header).h(height).w_24())
+            .child(
+                Skeleton::new()
+                    .when(self.header, |this| this.secondary())
+                    .h(height)
+                    .w_24(),
+            )
     }
 }
 

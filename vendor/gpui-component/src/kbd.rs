@@ -1,40 +1,73 @@
 use gpui::{
-    div, relative, Action, AsKeystroke, FocusHandle, IntoElement, KeyContext, Keystroke,
-    ParentElement as _, RenderOnce, StyleRefinement, Styled, Window,
+    Action, FocusHandle, Half, InteractiveElement as _, IntoElement, KeyBinding, KeyContext,
+    KeybindingKeystroke, Keystroke, ParentElement as _, RenderOnce, SharedString, StyleRefinement,
+    Styled, Window, div, prelude::FluentBuilder as _, relative,
 };
+
+use gpui_base::TestTextExt as _;
 
 use crate::{ActiveTheme, StyledExt};
 
-/// A key binding tag
+/// A tag for displaying keyboard keybindings.
 #[derive(IntoElement, Clone, Debug)]
 pub struct Kbd {
     style: StyleRefinement,
     stroke: Keystroke,
+    label: Option<SharedString>,
     appearance: bool,
+    outline: bool,
 }
 
 impl From<Keystroke> for Kbd {
     fn from(stroke: Keystroke) -> Self {
-        Self {
-            style: StyleRefinement::default(),
-            stroke,
-            appearance: true,
-        }
+        Self::new(stroke)
     }
 }
 
 impl Kbd {
+    /// Create a new Kbd element with the given [`Keystroke`].
     pub fn new(stroke: Keystroke) -> Self {
         Self {
             style: StyleRefinement::default(),
             stroke,
+            label: None,
             appearance: true,
+            outline: false,
         }
     }
 
-    /// Set the appearance of the keybinding.
+    /// Create a new Kbd element that shows `label` as it is, for a hint that
+    /// is not one keystroke: `Esc`, `⌘1–9`, `↑↓`, `Enter / Tab`.
+    pub fn label(label: impl Into<SharedString>) -> Self {
+        Self {
+            label: Some(label.into()),
+            ..Self::new(Keystroke::default())
+        }
+    }
+
+    /// The keystroke this tag shows; empty for a [`Kbd::label`].
+    pub(crate) fn keystroke(&self) -> &Keystroke {
+        &self.stroke
+    }
+
+    /// The text this tag shows: its label, or its keystroke formatted for the
+    /// platform.
+    fn text(&self) -> SharedString {
+        match &self.label {
+            Some(label) => label.clone(),
+            None => Self::format(&self.stroke).into(),
+        }
+    }
+
+    /// Set the appearance of the keybinding, default is `true`.
     pub fn appearance(mut self, appearance: bool) -> Self {
         self.appearance = appearance;
+        self
+    }
+
+    /// Use outline style for the keybinding, default is `false`.
+    pub fn outline(mut self) -> Self {
+        self.outline = true;
         self
     }
 
@@ -52,25 +85,46 @@ impl Kbd {
             None => window.highest_precedence_binding_for_action(action),
         }?;
 
-        if let Some(key) = binding.keystrokes().first() {
-            Some(Self::new(key.as_keystroke().clone()))
-        } else {
-            None
-        }
+        Self::from_binding(&binding)
     }
 
     /// Return the first keybinding for the given action and focus handle.
+    ///
+    /// GPUI resolves the handle in the previously rendered frame, so this
+    /// finds nothing for a handle whose element is drawn for the first time
+    /// in the current frame.
     pub fn binding_for_action_in(
         action: &dyn Action,
         focus_handle: &FocusHandle,
         window: &Window,
     ) -> Option<Self> {
         let binding = window.highest_precedence_binding_for_action_in(action, focus_handle)?;
-        if let Some(key) = binding.keystrokes().first() {
-            Some(Self::new(key.as_keystroke().clone()))
-        } else {
-            None
-        }
+        Self::from_binding(&binding)
+    }
+
+    /// Return the first keybinding for the given action that was registered
+    /// without a key context, so it applies wherever focus is.
+    pub fn global_binding_for_action(action: &dyn Action, window: &Window) -> Option<Self> {
+        let binding = window
+            .highest_precedence_binding_for_action_in_context(action, KeyContext::default())?;
+        Self::from_binding(&binding)
+    }
+
+    fn from_binding(binding: &KeyBinding) -> Option<Self> {
+        binding
+            .keystrokes()
+            .first()
+            .map(Self::from_keybinding_keystroke)
+    }
+
+    /// Show a keystroke as it was bound. On Windows its inner keystroke is
+    /// what the keyboard reports instead: `alt-+` for `alt-shift-=`.
+    fn from_keybinding_keystroke(key: &KeybindingKeystroke) -> Self {
+        Self::new(Keystroke {
+            modifiers: *key.modifiers(),
+            key: key.key().into(),
+            key_char: None,
+        })
     }
 
     /// Return the Platform specific keybinding string by KeyStroke
@@ -79,11 +133,22 @@ impl Kbd {
     /// Windows: https://support.microsoft.com/en-us/windows/keyboard-shortcuts-in-windows-dcc61a57-8ff0-cffe-9796-cb9706c75eec
     pub fn format(key: &Keystroke) -> String {
         #[cfg(target_os = "macos")]
-        const DIVIDER: &str = "";
+        const SEPARATOR: &str = "";
         #[cfg(not(target_os = "macos"))]
-        const DIVIDER: &str = "+";
+        const SEPARATOR: &str = "+";
 
         let mut parts = vec![];
+
+        // `fn` is a modifier like the others. macOS writes it as the word
+        // printed on the key rather than a glyph, and GPUI spells it first in
+        // `Keystroke::unparse`, so it leads here too.
+        if key.modifiers.function {
+            #[cfg(target_os = "macos")]
+            parts.push("fn");
+
+            #[cfg(not(target_os = "macos"))]
+            parts.push("Fn");
+        }
 
         // The key map order in macOS is: ⌃⌥⇧⌘
         // And in Windows is: Ctrl+Alt+Shift+Win
@@ -194,7 +259,7 @@ impl Kbd {
         }
 
         parts.push(&keys);
-        parts.join(DIVIDER)
+        parts.join(SEPARATOR)
     }
 }
 
@@ -206,26 +271,37 @@ impl Styled for Kbd {
 
 impl RenderOnce for Kbd {
     fn render(self, _: &mut gpui::Window, cx: &mut gpui::App) -> impl gpui::IntoElement {
+        let text = self.text();
         if !self.appearance {
-            return Self::format(&self.stroke).into_any_element();
+            return text.into_any_element();
         }
 
         div()
-            .border_1()
-            .border_color(cx.theme().border)
+            // Lets a test ask whether a given shortcut hint was painted this
+            // frame; a no-op outside test-support builds.
+            .debug_selector(|| match &self.label {
+                Some(label) => format!("kbd:{label}"),
+                None => format!("kbd:{}", self.stroke.unparse(cx.platform_info().os)),
+            })
             .text_color(cx.theme().muted_foreground)
-            .bg(cx.theme().background)
+            .bg(cx.theme().tokens.muted)
+            .when(self.outline, |this| {
+                this.border_1()
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().tokens.background)
+            })
             .py_0p5()
             .px_1()
             .min_w_5()
             .text_center()
-            .rounded_sm()
+            .rounded(cx.theme().radius.half())
             .line_height(relative(1.))
             .text_xs()
             .whitespace_normal()
             .flex_shrink_0()
             .refine_style(&self.style)
-            .child(Self::format(&self.stroke))
+            .child(text.clone())
+            .test_text(text)
             .into_any_element()
     }
 }
@@ -242,10 +318,7 @@ mod tests {
             assert_eq!(Kbd::format(&Keystroke::parse("cmd--").unwrap()), "⌘-");
             assert_eq!(Kbd::format(&Keystroke::parse("cmd-+").unwrap()), "⌘+");
             assert_eq!(Kbd::format(&Keystroke::parse("cmd-enter").unwrap()), "⌘⏎");
-            assert_eq!(
-                Kbd::format(&Keystroke::parse("secondary-f12").unwrap()),
-                "⌘F12"
-            );
+            assert_eq!(Kbd::format(&Keystroke::parse("cmd-f12").unwrap()), "⌘F12");
             assert_eq!(
                 Kbd::format(&Keystroke::parse("shift-pagedown").unwrap()),
                 "⇧Page Down"
@@ -275,6 +348,8 @@ mod tests {
                 Kbd::format(&Keystroke::parse("cmd-ctrl-shift-alt-a").unwrap()),
                 "⌃⌥⇧⌘A"
             );
+            assert_eq!(Kbd::format(&Keystroke::parse("fn-a").unwrap()), "fnA");
+            assert_eq!(Kbd::format(&Keystroke::parse("fn-ctrl-a").unwrap()), "fn⌃A");
         } else {
             assert_eq!(Kbd::format(&Keystroke::parse("a").unwrap()), "A");
             assert_eq!(Kbd::format(&Keystroke::parse("ctrl-a").unwrap()), "Ctrl+A");
@@ -306,6 +381,47 @@ mod tests {
                 Kbd::format(&Keystroke::parse("alt-tab").unwrap()),
                 "Alt+Tab"
             );
+            assert_eq!(Kbd::format(&Keystroke::parse("fn-a").unwrap()), "Fn+A");
+            assert_eq!(
+                Kbd::format(&Keystroke::parse("fn-ctrl-a").unwrap()),
+                "Fn+Ctrl+A"
+            );
         }
+    }
+
+    #[test]
+    fn label_shows_its_text_as_given() {
+        use super::Kbd;
+        use gpui::Keystroke;
+
+        for label in ["Esc", "⌘1–9", "↑↓", "Enter / Tab", "cmd-a"] {
+            assert_eq!(Kbd::label(label).text().as_ref(), label);
+        }
+        assert_eq!(
+            Kbd::new(Keystroke::parse("cmd-a").unwrap()).text().as_ref(),
+            Kbd::format(&Keystroke::parse("cmd-a").unwrap())
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn test_from_keybinding_keystroke() {
+        use super::Kbd;
+        use gpui::{KeybindingKeystroke, Keystroke, Modifiers};
+
+        // What the Windows keyboard mapper makes of `alt-shift-=`.
+        let key = KeybindingKeystroke::new(
+            Keystroke::parse("alt-+").unwrap(),
+            Modifiers {
+                alt: true,
+                shift: true,
+                ..Default::default()
+            },
+            "=".into(),
+        );
+        assert_eq!(
+            Kbd::format(Kbd::from_keybinding_keystroke(&key).keystroke()),
+            "Alt+Shift+="
+        );
     }
 }

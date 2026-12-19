@@ -4,11 +4,11 @@
 
 ## 技术边界
 
-MusicD 是 Rust 2024 单一 Cargo workspace，应用位于 `apps/musicdesk`，使用 GPUI 构建 Windows x64 桌面程序。当前交付形式为便携 EXE。
+MusicD 是 Rust 2024 单一 Cargo workspace，应用位于 `apps/musicdesk`，使用 GPUI 0.3.0 与 gpui-component 1.0.0 构建 Windows x64 桌面程序。GPUI、平台后端、D3D11 renderer 和组件库通过 `vendor/` 本地补丁固定，`gpui_platform::application()` 负责平台启动。当前交付形式为便携 EXE。
 
 | 领域 | 实现 |
 | --- | --- |
-| UI 与任务 | GPUI 页面和共享组件；Tokio 负责异步任务，文件扫描、标签处理和媒体解码放入 blocking worker。 |
+| UI 与任务 | GPUI 0.3 页面和共享组件；Tokio 负责异步任务，文件扫描、标签处理和媒体解码放入 blocking worker。Windows 窗口通过 `backdrop.rs` 同步 DWM Acrylic/Mica 材质、深浅色和圆角。 |
 | 音频下载 | Reqwest 流式/分段多连接下载（支持 1–16 自定义连接、2 MB 阈值、ETag 可选与自动回退）及 `data:audio/*`（上限 192 MiB）协议落盘、共享队列、命名模板与目录归档、进度、取消、重试与并发限制。 |
 | 音频试听 | `audition.rs` 在独立 `musicdesk-audio` 线程按 `AppSettings::audio_output_device`（默认或指定输出设备）串行开关 `lyrics::Playback` 与鼓点校准采样流。本地曲库和歌词工作台共用同一音频流，在线试听使用自动回收的临时缓存。 |
 | 软件更新 | `update.rs` 参考 `quiet.md` 实现自动/手动检查 GitHub Releases 与平台清单（`update-windows-x64.json` / `update-macos-{arm64,x86_64}.json`）、SHA-256 校验下载，支持 Windows 便携 EXE 自替换、Windows 安装版静默升级重启，以及 macOS `.app` 原子替换重启。 |
@@ -27,7 +27,7 @@ MusicD 是 Rust 2024 单一 Cargo workspace，应用位于 `apps/musicdesk`，�
 
 | 模块 | 职责 |
 | --- | --- |
-| `main.rs`, `layout.rs`, `ui.rs`, `ordering.rs` | 应用状态、窗口和页面路由；`ui.rs` 提供设计 token（`tokens`/`metrics`）、纯图标与表单控件、页首/状态栏/空状态/排序栏组件及 debug 布局探针；`ordering.rs` 提供可复用单选/Ctrl/Shift 多选、拖拽排序与批量置顶纯逻辑。 |
+| `main.rs`, `layout.rs`, `ui.rs`, `backdrop.rs`, `ordering.rs` | 应用状态、窗口和页面路由；`ui.rs` 提供设计 token（`tokens`/`metrics`）、纯图标与表单控件、页首/状态栏/空状态/排序栏组件及 debug 布局探针；`backdrop.rs` 对接模板的 Win11 DWM 材质；`ordering.rs` 提供可复用单选/Ctrl/Shift 多选、拖拽排序与批量置顶纯逻辑。 |
 | `workspace.rs`, `library_workspace.rs`, `tag_workspace.rs`, `preferences.rs` | 搜索/队列、曲库、标签编辑、设置页面。 |
 | `overlays.rs` | 模态浮层栈（曲库文件夹/工作台工作文件夹/候选/封面/校准/MatchReport）：唯一顺序来源，Escape 与遮罩点击都关栈顶，页面无关的浮层由根节点 `render_overlays` 统一绘制。 |
 | `task.rs` | 可取消任务作用域：代次票根 + 取消令牌，搜索与候选查询用它丢弃过期回传。 |
@@ -109,12 +109,13 @@ GPUI 可滚动容器需先受外层 `flex_1 + min_h_0 + overflow_hidden` 约束�
 - **3 源 vs 11 源身份映射与去内置搜索源**：音乐下载搜索完全由插件提供，详情面板按所属插件状态与 `bridge::supported_qualities` 判定（严禁沿用旧内置 3 源开关）；标签/歌词/封面内置 11 源统一使用 `plugins::song_source_key` 与 `plugins::builtin_cover_enabled`，不可混用。
 - **单音频流与后台加载**：同一个音频线程串行打开、重播和释放 `lyrics::Playback`，GPUI 等待异步结果，并在请求切换后丢弃迟到结果。本地试听进入歌词工作台时复用控制句柄，保持播放位置、音量和暂停状态。
 - **插件凭据写入读回校验**：插件 `configFields` 由原生表单承载，保存统一走 `plugins::save_plugin_config`（写入+读回校验+脱敏报错），`config_for` 先将非对象旧配置归一为 `{}` 再合并凭据库数据。
-- **代码高亮零外部语法依赖**：锁定的 `gpui-component 0.3.1` 未启用 `tree-sitter-languages`，JS/JSDoc/JSON 及代码块高亮统一复用纯 Rust `code_editor::CodeEditorState`，保持 `--locked` 离线可构建与 Release 零警告（测试/夹具辅助项加 `#[cfg(debug_assertions)]`）。
+- **代码高亮零外部语法依赖**：锁定的 `gpui-component 1.0.0` 未启用 `tree-sitter-languages`，JS/JSDoc/JSON 及代码块高亮统一复用纯 Rust `code_editor::CodeEditorState`，保持 `--locked` 离线可构建与 Release 零警告（测试/夹具辅助项加 `#[cfg(debug_assertions)]`）。
 
 ## 关键架构决策
 
 | 日期 | 问题 | 选择 | 原因 | 代价与限制 | 状态 |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-18 | 项目模板升级至 GPUI 0.3.0 / gpui-component 1.0.0 后，旧版输入、滚动、弹出菜单和启动 API 不再兼容 | 按 `gpui-desktop-starter` 同步本地 GPUI vendor 补丁、改用 `gpui_platform::application()`，在 MusicD 内保留必要兼容入口并迁移窗口/滚动/输入调用 | 与模板保持同一运行时和 CI 依赖，获得新版 Root、Scrollbar、Popover、输入控件和 Windows DWM 材质能力 | 模板组件库仍有旧调用方，兼容入口需要维护；多行输入的新版 `Textarea` 尚未完全替换所有旧字段 | 已实施 |
 | 2026-11-27 | 正式面向新用户发布时，内置第三方搜索源存在合规与失效风险 | 移除全部内置音乐搜索源，原 ChKSz 转为外置 `plugins/chksz-music-source.js`，无搜索插件时隐藏搜索/空队列/下载设置 | 软件聚焦曲库、标签、歌词与插件宿主，降低打包维护负担与空壳界面困惑 | 新用户需主动导入兼容 LX/ChKSz 插件才能使用搜索与下载 | 已实施 |
 | 2026-12-01 | 界面线程同步打开音频文件与系统设备，关闭音频流还会等待 WASAPI 线程 | 独立音频线程串行管理 `lyrics::Playback`，试听栏和歌词工作台共享控制句柄 | 设备初始化、解码初始化和释放音频流时界面仍可响应 | 音频打开超过 15 秒时提示超时。驱动调用只能等待系统自身返回 | 已实施 |
 | 2026-12-02 | 便携版 Release 未启用 LTO 且保留符号表，分发体积偏大 | `[profile.release]` 使用 thin LTO、`codegen-units = 1`、`strip = "symbols"` | 跨 crate 优化与去符号降低体积，不改变 panic 展开语义与运行时行为 | 全量 Release 构建约 18–19 分钟；调整 profile 需重新记录体积与构建耗时 | 已实施 |

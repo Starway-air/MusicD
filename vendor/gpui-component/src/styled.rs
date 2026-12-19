@@ -1,743 +1,454 @@
-use std::fmt::{self, Display, Formatter};
-
-use crate::{
-    scroll::{Scrollable, ScrollbarAxis},
-    ActiveTheme,
-};
+pub use crate::component_traits::{Collapsible, Disableable, Selectable};
+pub use crate::sizing::{Sizable, Size, StyleSized};
 use gpui::{
-    div, point, px, App, Axis, BoxShadow, Corners, DefiniteLength, Div, Edges, Element,
-    FocusHandle, Hsla, ParentElement, Pixels, Refineable, StyleRefinement, Styled, Window,
+    App, Bounds, BoxShadow, Corners, Edges, FocusHandle, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement, Pixels, StyleRefinement, Styled, Window, canvas, div, hsla,
+    prelude::FluentBuilder as _, px,
 };
-use serde::{Deserialize, Serialize};
+pub use gpui_base::{FocusableExt, RoleOverride, StyledExt, box_shadow, h_flex, v_flex};
+use std::{cell::RefCell, rc::Rc};
 
-/// Returns a `Div` as horizontal flex layout.
-#[inline]
-pub fn h_flex() -> Div {
-    div().h_flex()
-}
+use crate::ActiveTheme as _;
 
-/// Returns a `Div` as vertical flex layout.
-#[inline]
-pub fn v_flex() -> Div {
-    div().v_flex()
-}
+pub(crate) const FOCUS_RING_WIDTH: Pixels = px(3.);
+pub(crate) const FOCUS_RING_OPACITY: f32 = 0.5;
+/// Gap between a borderless element's edge and a focus line drawn off it, in rem.
+const FOCUS_LINE_GAP: f32 = 0.125;
 
-/// Create a [`BoxShadow`] like CSS.
+/// Ink every layer of a surface's shadow carries — the `rgb(0 0 0 / 0.1)`
+/// shadcn/ui spends at each elevation.
+const SURFACE_SHADOW_INK: f32 = 0.1;
+
+/// Ink of the hairline ring standing in for a popover's border.
 ///
-/// e.g:
+/// shadcn/ui draws no border on a popup surface at all: its edge is a 1px
+/// `rgb(0 0 0 / 0.1)` ring spent as a shadow layer. Because the ring is
+/// translucent the shadow shows *through* it, which is what makes the edge read
+/// as part of one grounded surface rather than as an outline with a separate
+/// shadow below it. An opaque border cannot reproduce that — a border composites
+/// over the element's own background, not over the shadow.
+const POPOVER_RING_INK: f32 = 0.1;
+
+/// The colour of a popup surface's hairline ring in this theme.
 ///
-/// If CSS is `box-shadow: 0 0 10px 0 rgba(0, 0, 0, 0.1);`
+/// shadcn spends black on it in light mode and white in dark
+/// (`oklch(1 0 0 / 10%)`), so it follows the foreground rather than the border
+/// token: a fixed black ring would all but vanish on a dark surface.
 ///
-/// Then the equivalent in Rust is `box_shadow(0., 0., 10., 0., hsla(0., 0., 0., 0.1))`
-#[inline]
-pub fn box_shadow(
-    x: impl Into<Pixels>,
-    y: impl Into<Pixels>,
-    blur: impl Into<Pixels>,
-    spread: impl Into<Pixels>,
-    color: Hsla,
-) -> BoxShadow {
-    BoxShadow {
-        offset: point(x.into(), y.into()),
-        blur_radius: blur.into(),
-        spread_radius: spread.into(),
-        color,
-    }
+pub(crate) fn popover_ring(cx: &App) -> Hsla {
+    cx.theme().foreground.alpha(POPOVER_RING_INK)
 }
 
-macro_rules! font_weight {
-    ($fn:ident, $const:ident) => {
-        /// [docs](https://tailwindcss.com/docs/font-weight)
-        #[inline]
-        fn $fn(self) -> Self {
-            self.font_weight(gpui::FontWeight::$const)
-        }
-    };
+/// shadcn/ui's popup surface shadow — a hairline `ring` plus `shadow-md` — at
+/// `strength` of its full ink.
+///
+/// Callers animating a surface in pass a rising `strength`; a resting surface
+/// passes `1.0`.
+///
+/// The two blurred layers use Tailwind's radii **halved**, which is the
+/// conversion CSS requires and not a taste adjustment. CSS defines a box
+/// shadow's blur radius as twice the gaussian's standard deviation, while GPUI's
+/// shader takes the field as the deviation itself (`gaussian(y, sigma)`).
+/// Copying Tailwind's `6px` and `4px` across therefore spreads the shadow over
+/// twice the distance, which is why [`Styled::shadow_md`] reads as a wide grey
+/// haze next to a browser's compact one.
+///
+/// Measured against shadcn's own render, this lands within a luminance step of
+/// it the whole way down the falloff.
+///
+/// The ring is taken as a colour rather than read from the theme here so that an
+/// animation can hold it across frames, where no `App` is in hand.
+pub(crate) fn popover_shadow(ring: Hsla, strength: f32) -> Vec<BoxShadow> {
+    let strength = strength.clamp(0., 1.);
+    let ink = hsla(0., 0., 0., SURFACE_SHADOW_INK * strength);
+    vec![
+        // The ring, sitting in the 1px band outside the surface. No blur, so it
+        // takes the shader's crisp path rather than the gaussian one.
+        BoxShadow::new(px(0.), px(0.), ring.alpha(ring.a * strength))
+            .blur_radius(px(0.))
+            .spread_radius(px(1.)),
+        BoxShadow::new(px(0.), px(4.), ink)
+            .blur_radius(px(3.))
+            .spread_radius(px(-1.)),
+        BoxShadow::new(px(0.), px(2.), ink)
+            .blur_radius(px(2.))
+            .spread_radius(px(-2.)),
+    ]
 }
 
-/// Extends [`gpui::Styled`] with specific styling methods.
-#[cfg_attr(
-    any(feature = "inspector", debug_assertions),
-    gpui_macros::derive_inspector_reflection
-)]
-pub trait StyledExt: Styled + Sized {
-    /// Refine the style of this element, applying the given style refinement.
-    fn refine_style(mut self, style: &StyleRefinement) -> Self {
-        self.style().refine(style);
-        self
-    }
+/// shadcn/ui's `shadow-lg`, the elevation it lifts a toast to, at `strength` of
+/// its full ink.
+///
+/// A toast sits higher than a popover and is built differently: shadcn gives it
+/// a real 1px border rather than the translucent ring it puts on a popup, so
+/// there is no ring layer here. Its corner radius is left to the caller.
+///
+/// The radii are Tailwind's halved, for the reason [`popover_shadow`] explains.
+pub(crate) fn toast_shadow(strength: f32) -> Vec<BoxShadow> {
+    let ink = hsla(0., 0., 0., SURFACE_SHADOW_INK * strength.clamp(0., 1.));
+    vec![
+        BoxShadow::new(px(0.), px(10.), ink)
+            .blur_radius(px(7.5))
+            .spread_radius(px(-3.)),
+        BoxShadow::new(px(0.), px(4.), ink)
+            .blur_radius(px(3.))
+            .spread_radius(px(-4.)),
+    ]
+}
 
-    /// Apply self into a horizontal flex layout.
-    #[inline]
-    fn h_flex(self) -> Self {
-        self.flex().flex_row().items_center()
-    }
+/// shadcn/ui's `shadow-sm`, the elevation it spends on a control raised out of
+/// the container it sits in — the active pill of a segmented tab bar — at full
+/// ink.
+///
+/// Unlike a popover or a toast this surface is not floating over the page: it
+/// sits *inside* a trough only a few pixels wider than itself, and that trough
+/// clips. Both are reasons to keep the falloff tight — there is no room for a
+/// wide one, and a wide one would read as grime against the trough wall rather
+/// than as lift.
+///
+/// The radii are Tailwind's halved, for the reason [`popover_shadow`] explains:
+/// CSS defines a box shadow's blur radius as twice the gaussian's standard
+/// deviation, while GPUI's shader takes the field as the deviation itself
+/// (`gaussian(y, sigma)`). Copying Tailwind's `3px` and `2px` across therefore
+/// spreads the shadow over twice the distance, which is why
+/// [`Styled::shadow_sm`] leaves a haze around a 24px pill where shadcn draws a
+/// compact line.
+pub(crate) fn raised_shadow() -> Vec<BoxShadow> {
+    let ink = hsla(0., 0., 0., SURFACE_SHADOW_INK);
+    vec![
+        BoxShadow::new(px(0.), px(1.), ink).blur_radius(px(1.5)),
+        BoxShadow::new(px(0.), px(1.), ink)
+            .blur_radius(px(1.))
+            .spread_radius(px(-1.)),
+    ]
+}
 
-    /// Apply self into a vertical flex layout.
-    #[inline]
-    fn v_flex(self) -> Self {
-        self.flex().flex_col()
-    }
-
-    /// Apply paddings to the element.
-    fn paddings<L>(self, paddings: impl Into<Edges<L>>) -> Self
-    where
-        L: Into<DefiniteLength> + Clone + Default + std::fmt::Debug + PartialEq,
-    {
-        let paddings = paddings.into();
-        self.pt(paddings.top.into())
-            .pb(paddings.bottom.into())
-            .pl(paddings.left.into())
-            .pr(paddings.right.into())
-    }
-
-    /// Apply margins to the element.
-    fn margins<L>(self, margins: impl Into<Edges<L>>) -> Self
-    where
-        L: Into<DefiniteLength> + Clone + Default + std::fmt::Debug + PartialEq,
-    {
-        let margins = margins.into();
-        self.mt(margins.top.into())
-            .mb(margins.bottom.into())
-            .ml(margins.left.into())
-            .mr(margins.right.into())
-    }
-
-    /// Render a border with a width of 1px, color red
-    fn debug_red(self) -> Self {
-        if cfg!(debug_assertions) {
-            self.border_1().border_color(crate::red_500())
-        } else {
-            self
-        }
-    }
-
-    /// Render a border with a width of 1px, color blue
-    fn debug_blue(self) -> Self {
-        if cfg!(debug_assertions) {
-            self.border_1().border_color(crate::blue_500())
-        } else {
-            self
-        }
-    }
-
-    /// Render a border with a width of 1px, color yellow
-    fn debug_yellow(self) -> Self {
-        if cfg!(debug_assertions) {
-            self.border_1().border_color(crate::yellow_500())
-        } else {
-            self
-        }
-    }
-
-    /// Render a border with a width of 1px, color green
-    fn debug_green(self) -> Self {
-        if cfg!(debug_assertions) {
-            self.border_1().border_color(crate::green_500())
-        } else {
-            self
-        }
-    }
-
-    /// Render a border with a width of 1px, color pink
-    fn debug_pink(self) -> Self {
-        if cfg!(debug_assertions) {
-            self.border_1().border_color(crate::pink_500())
-        } else {
-            self
-        }
-    }
-
-    /// Render a 1px blue border, when if the element is focused
-    fn debug_focused(self, focus_handle: &FocusHandle, window: &Window, cx: &App) -> Self {
-        if cfg!(debug_assertions) {
-            if focus_handle.contains_focused(window, cx) {
-                self.debug_blue()
-            } else {
-                self
-            }
-        } else {
-            self
-        }
-    }
-
-    /// Render a border with a width of 1px, color ring color
-    #[inline]
-    fn focused_border(self, cx: &App) -> Self {
-        self.border_1().border_color(cx.theme().ring)
-    }
-
-    /// Wraps the element in a ScrollView.
+/// Finished styles that read the theme.
+///
+/// Separate from [`StyledExt`], which holds neutral helpers that make no
+/// visual decisions. Everything here does: it reaches into the theme and
+/// produces a specific look, which is why it belongs above the base layer.
+pub trait ThemeStyled: Styled + Sized {
+    /// Give this element the focus appearance the framework's own controls
+    /// use: its border tinted with the focus colour, and the ring outside it.
     ///
-    /// Current this is only have a vertical scrollbar.
-    #[inline]
-    fn scrollable(self, axis: impl Into<ScrollbarAxis>) -> Scrollable<Self>
+    /// The ring is dropped when [`crate::Theme::focus_ring`] is off, leaving
+    /// the tinted border — an application whose layout clips its containers can
+    /// turn it off rather than finding room for the ring in each of them. An
+    /// element without a border draws a 1px line on its edge instead, so
+    /// borderless controls still show focus.
+    ///
+    /// Calling this turns the ring on; gate it with `when` for the conditions
+    /// that decide whether the control shows one at all — its focus state,
+    /// [`FocusableExt::focus_ring`], appearance, and so on.
+    ///
+    /// The ring sits outside the element's border, so an ancestor that clips
+    /// its content will cut it off — leave it a few pixels of room, or don't
+    /// clip.
+    fn focus_ring_style(self, window: &Window, cx: &App) -> Self
     where
-        Self: Element,
+        Self: ParentElement;
+
+    /// Give this element the surface, edge, shadow and radius of a popover.
+    ///
+    /// This is the one surface every popup shares — Popover, PopupMenu, Select,
+    /// Combobox, DatePicker and the editor's hover popovers — so they cannot
+    /// drift apart. See [`popover_shadow`] for what the shadow is modelled on.
+    fn popover_style(self, cx: &App) -> Self;
+
+    /// Round this element as far as its size allows — a circle if it is square,
+    /// a pill if it is not — unless the theme squares its corners.
+    ///
+    /// Use this instead of [`gpui::Styled::rounded_full`] on anything the theme
+    /// owns. A hardcoded `rounded_full` survives [`crate::Theme::radius`] being
+    /// set to zero, which leaves avatars, badge dots and slider thumbs round in
+    /// a UI that is square everywhere else. See [`crate::Theme::radius_full`].
+    fn rounded_full_style(self, cx: &App) -> Self {
+        self.rounded(cx.theme().radius_full())
+    }
+}
+
+impl<T: Styled + Sized> ThemeStyled for T {
+    /// Draw the focus ring the framework's own controls use.
+    ///
+    /// Calling this turns the ring on; gate it with `when` for the conditions
+    /// that decide whether the control shows one at all — its focus state,
+    /// [`crate::FocusableExt::focus_ring`], appearance, and so on.
+    ///
+    /// The ring sits outside the element's border, so an ancestor that clips
+    /// its content will cut it off — leave it a few pixels of room, or don't
+    /// clip.
+    fn focus_ring_style(self, window: &Window, cx: &App) -> Self
+    where
+        Self: ParentElement,
     {
-        Scrollable::new(axis, self)
+        focus_style(self, FocusLine::Edge, window, cx)
     }
 
-    font_weight!(font_thin, THIN);
-    font_weight!(font_extralight, EXTRA_LIGHT);
-    font_weight!(font_light, LIGHT);
-    font_weight!(font_normal, NORMAL);
-    font_weight!(font_medium, MEDIUM);
-    font_weight!(font_semibold, SEMIBOLD);
-    font_weight!(font_bold, BOLD);
-    font_weight!(font_extrabold, EXTRA_BOLD);
-    font_weight!(font_black, BLACK);
-
-    /// Set as Popover style
-    #[inline]
     fn popover_style(self, cx: &App) -> Self {
-        self.bg(cx.theme().popover)
-            .text_color(cx.theme().popover_foreground)
+        let theme = cx.theme();
+        // No border: the edge is the ring inside `popover_shadow`, which is how
+        // shadcn draws it and the only way the shadow can show through it.
+        self.bg(theme.popover)
+            .text_color(theme.popover_foreground)
+            .shadow(popover_shadow(popover_ring(cx), 1.))
+            .rounded(theme.radius)
+    }
+}
+
+fn border_widths(style: &StyleRefinement, rem_size: Pixels) -> Edges<Pixels> {
+    let width = |value: Option<gpui::AbsoluteLength>| {
+        value.map(|v| v.to_pixels(rem_size)).unwrap_or_default()
+    };
+    let widths = &style.border_widths;
+    Edges {
+        top: width(widths.top),
+        bottom: width(widths.bottom),
+        left: width(widths.left),
+        right: width(widths.right),
+    }
+}
+
+fn corner_radii(style: &StyleRefinement, rem_size: Pixels) -> Corners<Pixels> {
+    let radius = |value: Option<gpui::AbsoluteLength>| {
+        value.map(|v| v.to_pixels(rem_size)).unwrap_or_default()
+    };
+    let radii = &style.corner_radii;
+    Corners {
+        top_left: radius(radii.top_left),
+        top_right: radius(radii.top_right),
+        bottom_left: radius(radii.bottom_left),
+        bottom_right: radius(radii.bottom_right),
+    }
+}
+
+fn corner_radii_refinement(radius: Corners<Pixels>) -> StyleRefinement {
+    let mut style = StyleRefinement::default();
+    style.corner_radii.top_left = Some(radius.top_left.into());
+    style.corner_radii.top_right = Some(radius.top_right.into());
+    style.corner_radii.bottom_left = Some(radius.bottom_left.into());
+    style.corner_radii.bottom_right = Some(radius.bottom_right.into());
+    style
+}
+
+/// Where a borderless element draws its 1px focus line when
+/// [`crate::Theme::focus_ring`] is off.
+#[derive(Clone, Copy)]
+pub(crate) enum FocusLine {
+    /// On the element's edge, in the `ring` colour. For elements whose
+    /// content sits clear of the edge and that have no fill of their own.
+    Edge,
+    /// Inset from the edge, in the given colour. For filled elements, where
+    /// the `ring` colour can land close to the fill; pass a colour that
+    /// contrasts with it, such as the element's foreground.
+    Inside(Hsla),
+    /// Just outside the edge, in the `ring` colour. For elements with no
+    /// padding, where a line on the edge would touch their text.
+    Outside,
+}
+
+/// Whether a control that acts on a click should show that `focus_handle`
+/// holds focus: only when the last input was the keyboard, as CSS
+/// `:focus-visible` decides for buttons and checkboxes. A click, or the focus
+/// a dialog hands its first control when it opens, draws no ring.
+///
+/// Text fields don't use this. Their ring marks where typing goes, so they
+/// show it however they got focus.
+pub(crate) fn is_focus_visible(focus_handle: &FocusHandle, window: &Window) -> bool {
+    focus_handle.is_focused(window) && window.last_input_was_keyboard()
+}
+
+/// Style a focused element as [`ThemeStyled::focus_ring_style`] does, with
+/// `line` choosing where a borderless element draws its focus line.
+pub(crate) fn focus_style<T: Styled + ParentElement>(
+    element: T,
+    line: FocusLine,
+    window: &Window,
+    cx: &App,
+) -> T {
+    focus_style_in(element, line, None, window, cx)
+}
+
+/// As [`focus_style`], with the outside ring painted by `layer` when given.
+pub(crate) fn focus_style_in<T: Styled + ParentElement>(
+    mut element: T,
+    line: FocusLine,
+    layer: Option<&FocusRingLayer>,
+    window: &Window,
+    cx: &App,
+) -> T {
+    let theme = cx.theme();
+    if theme.focus_ring {
+        return focus_ring_in(
+            element.border_color(theme.ring),
+            window,
+            theme.ring.alpha(FOCUS_RING_OPACITY),
+            layer,
+        );
+    }
+
+    // The ring is painted outside the border, so a clipping ancestor cuts it
+    // off. An application whose layout clips heavily turns it off in the theme
+    // and keeps the tinted border, which takes no space.
+    let rem_size = window.rem_size();
+    if border_widths(element.style(), rem_size).any(|width| *width > Pixels::ZERO) {
+        return element.border_color(theme.ring);
+    }
+
+    let gap = rem_size * FOCUS_LINE_GAP;
+    let (color, inset) = match line {
+        FocusLine::Edge => (theme.ring, Pixels::ZERO),
+        FocusLine::Inside(color) => (color, gap),
+        FocusLine::Outside => (theme.ring, -gap),
+    };
+    // Shrinking or growing the box by `inset` keeps the line concentric with
+    // the element's own corners.
+    let radius =
+        corner_radii(element.style(), rem_size).map(|value| (*value - inset).max(Pixels::ZERO));
+    element.child(
+        div()
+            .when(cfg!(test), |this| {
+                this.debug_selector(|| "focus-ring".into())
+            })
+            .flex_none()
+            .absolute()
+            .top(inset)
+            .left(inset)
+            .right(inset)
+            .bottom(inset)
             .border_1()
-            .border_color(cx.theme().border)
-            .shadow_lg()
-            .rounded(cx.theme().radius)
-    }
-
-    /// Set corner radii for the element.
-    fn corner_radii(self, radius: Corners<Pixels>) -> Self {
-        self.rounded_tl(radius.top_left)
-            .rounded_tr(radius.top_right)
-            .rounded_bl(radius.bottom_left)
-            .rounded_br(radius.bottom_right)
-    }
+            .border_color(color)
+            .refine_style(&corner_radii_refinement(radius)),
+    )
 }
 
-impl<E: Styled> StyledExt for E {}
-
-/// A size for elements.
-#[derive(Clone, Default, Copy, PartialEq, Eq, Debug, Deserialize, Serialize)]
-pub enum Size {
-    Size(Pixels),
-    XSmall,
-    Small,
-    #[default]
-    Medium,
-    Large,
+/// Paint only the outside band, preserving translucent control backgrounds.
+pub(crate) fn focus_ring<T: Styled + ParentElement>(element: T, window: &Window, color: Hsla) -> T {
+    focus_ring_in(element, window, color, None)
 }
 
-impl Size {
-    fn as_f32(&self) -> f32 {
-        match self {
-            Size::Size(val) => val.as_f32(),
-            Size::XSmall => 0.,
-            Size::Small => 1.,
-            Size::Medium => 2.,
-            Size::Large => 3.,
-        }
+/// As [`focus_ring`], but when `layer` is given the band is painted by that
+/// layer's [`FocusRingLayer::overlay`] instead of in place.
+pub(crate) fn focus_ring_in<T: Styled + ParentElement>(
+    mut element: T,
+    window: &Window,
+    color: Hsla,
+    layer: Option<&FocusRingLayer>,
+) -> T {
+    let rem_size = window.rem_size();
+    let border_widths = border_widths(element.style(), rem_size);
+    let radius = corner_radii(element.style(), rem_size).map(|value| *value + FOCUS_RING_WIDTH);
+    let inset = FOCUS_RING_WIDTH;
+    let top = -(inset + border_widths.top);
+    let left = -(inset + border_widths.left);
+    let right = -(inset + border_widths.right);
+    let bottom = -(inset + border_widths.bottom);
+
+    if let Some(layer) = layer {
+        // Only mark where the band goes; the layer paints it later.
+        layer.0.borrow_mut().ring = Some((radius, color));
+        let slot = layer.0.clone();
+        return element.child(
+            canvas(
+                move |bounds, _, _| slot.borrow_mut().bounds = Some(bounds),
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .top(top)
+            .left(left)
+            .right(right)
+            .bottom(bottom),
+        );
     }
 
-    /// Returns the height for table row.
-    #[inline]
-    pub fn table_row_height(&self) -> Pixels {
-        match self {
-            Size::XSmall => px(26.),
-            Size::Small => px(30.),
-            Size::Large => px(40.),
-            _ => px(32.),
-        }
-    }
+    element.child(
+        focus_ring_band(radius, color)
+            .top(top)
+            .left(left)
+            .right(right)
+            .bottom(bottom),
+    )
+}
 
-    /// Returns the padding for a table cell.
-    #[inline]
-    pub fn table_cell_padding(&self) -> Edges<Pixels> {
-        match self {
-            Size::XSmall => Edges {
-                top: px(2.),
-                bottom: px(2.),
-                left: px(4.),
-                right: px(4.),
+/// Draw the focus ring just inside the element's edge instead of outside it.
+///
+/// [`ThemeStyled::focus_ring_style`] paints the ring outside the element, so
+/// a clipping ancestor cuts it off. A control that lives in a container with
+/// no room to spare -- an accordion header inside its card -- draws the ring
+/// inward instead. Its width follows [`crate::Theme::focus_ring`]: the full
+/// band when it is on, the 1px edge line when it is off.
+pub(crate) fn focus_ring_inside<T: Styled + ParentElement>(
+    mut element: T,
+    window: &Window,
+    cx: &App,
+) -> T {
+    let theme = cx.theme();
+    let radius = corner_radii(element.style(), window.rem_size());
+    let (width, color) = if theme.focus_ring {
+        (FOCUS_RING_WIDTH, theme.ring.alpha(FOCUS_RING_OPACITY))
+    } else {
+        (px(1.), theme.ring)
+    };
+    element.child(
+        focus_ring_band(radius, color)
+            .border(width)
+            .top(px(0.))
+            .left(px(0.))
+            .right(px(0.))
+            .bottom(px(0.)),
+    )
+}
+
+fn focus_ring_band(radius: Corners<Pixels>, color: Hsla) -> gpui::Div {
+    div()
+        .when(cfg!(test), |this| {
+            this.debug_selector(|| "focus-ring".into())
+        })
+        .flex_none()
+        .absolute()
+        .border(FOCUS_RING_WIDTH)
+        .border_color(color)
+        .refine_style(&corner_radii_refinement(radius))
+}
+
+#[derive(Default)]
+struct FocusRingSlot {
+    ring: Option<(Corners<Pixels>, Hsla)>,
+    bounds: Option<Bounds<Pixels>>,
+}
+
+/// Paints a child's outside focus ring above that child's later siblings.
+///
+/// Elements paint in tree order, so where siblings touch -- the items of a
+/// segmented group -- the next item's fill covers the part of the ring that
+/// lies over it. A group hands one layer to its items and places
+/// [`overlay`](Self::overlay) after them; the focused item marks where its
+/// ring goes, and the overlay paints it there once every item is painted.
+#[derive(Clone, Default)]
+pub(crate) struct FocusRingLayer(Rc<RefCell<FocusRingSlot>>);
+
+impl FocusRingLayer {
+    /// The element that paints the ring; place it after the group's items.
+    pub(crate) fn overlay(&self) -> impl IntoElement {
+        let slot = self.0.clone();
+        canvas(
+            move |_, window, cx| {
+                let slot = slot.borrow();
+                let ((radius, color), bounds) = (slot.ring?, slot.bounds?);
+                let mut band = focus_ring_band(radius, color)
+                    .w(bounds.size.width)
+                    .h(bounds.size.height)
+                    .into_any_element();
+                band.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
+                Some(band)
             },
-            Size::Small => Edges {
-                top: px(3.),
-                bottom: px(3.),
-                left: px(6.),
-                right: px(6.),
+            |_, band, window, cx| {
+                if let Some(mut band) = band {
+                    band.paint(window, cx);
+                }
             },
-            Size::Large => Edges {
-                top: px(8.),
-                bottom: px(8.),
-                left: px(12.),
-                right: px(12.),
-            },
-            _ => Edges {
-                top: px(4.),
-                bottom: px(4.),
-                left: px(8.),
-                right: px(8.),
-            },
-        }
-    }
-
-    /// Returns a smaller size.
-    pub fn smaller(&self) -> Self {
-        match self {
-            Size::XSmall => Size::XSmall,
-            Size::Small => Size::XSmall,
-            Size::Medium => Size::Small,
-            Size::Large => Size::Medium,
-            Size::Size(val) => Size::Size(*val * 0.2),
-        }
-    }
-
-    /// Returns a larger size.
-    pub fn larger(&self) -> Self {
-        match self {
-            Size::XSmall => Size::Small,
-            Size::Small => Size::Medium,
-            Size::Medium => Size::Large,
-            Size::Large => Size::Large,
-            Size::Size(val) => Size::Size(*val * 1.2),
-        }
-    }
-
-    /// Return the max size between two sizes.
-    ///
-    /// e.g. `Size::XSmall.max(Size::Small)` will return `Size::XSmall`.
-    pub fn max(&self, other: Self) -> Self {
-        match (self, other) {
-            (Size::Size(a), Size::Size(b)) => Size::Size(px(a.as_f32().min(b.as_f32()))),
-            (Size::Size(a), _) => Size::Size(*a),
-            (_, Size::Size(b)) => Size::Size(b),
-            (a, b) if a.as_f32() < b.as_f32() => *a,
-            _ => other,
-        }
-    }
-
-    /// Return the min size between two sizes.
-    ///
-    /// e.g. `Size::XSmall.min(Size::Small)` will return `Size::Small`.
-    pub fn min(&self, other: Self) -> Self {
-        match (self, other) {
-            (Size::Size(a), Size::Size(b)) => Size::Size(px(a.as_f32().max(b.as_f32()))),
-            (Size::Size(a), _) => Size::Size(*a),
-            (_, Size::Size(b)) => Size::Size(b),
-            (a, b) if a.as_f32() > b.as_f32() => *a,
-            _ => other,
-        }
-    }
-
-    pub fn input_px(&self) -> Pixels {
-        match self {
-            Self::Large => px(20.),
-            Self::Medium => px(12.),
-            Self::Small => px(8.),
-            Self::XSmall => px(4.),
-            _ => px(8.),
-        }
-    }
-
-    pub fn input_py(&self) -> Pixels {
-        match self {
-            Size::Large => px(10.),
-            Size::Medium => px(5.),
-            Size::Small => px(2.),
-            Size::XSmall => px(0.),
-            _ => px(2.),
-        }
-    }
-}
-
-impl From<Pixels> for Size {
-    fn from(size: Pixels) -> Self {
-        Size::Size(size)
-    }
-}
-
-/// A trait for defining element that can be selected.
-pub trait Selectable: Sized {
-    /// Set the selected state of the element.
-    fn selected(self, selected: bool) -> Self;
-
-    /// Returns true if the element is selected.
-    fn is_selected(&self) -> bool;
-
-    /// Set is the element mouse right clicked, default do nothing.
-    fn secondary_selected(self, _: bool) -> Self {
-        self
-    }
-}
-
-/// A trait for defining element that can be disabled.
-pub trait Disableable {
-    /// Set the disabled state of the element.
-    fn disabled(self, disabled: bool) -> Self;
-}
-
-/// A trait for setting the size of an element.
-/// Size::Medium is use by default.
-pub trait Sizable: Sized {
-    /// Set the ui::Size of this element.
-    ///
-    /// Also can receive a `ButtonSize` to convert to `IconSize`,
-    /// Or a `Pixels` to set a custom size: `px(30.)`
-    fn with_size(self, size: impl Into<Size>) -> Self;
-
-    /// Set to Size::XSmall
-    fn xsmall(self) -> Self {
-        self.with_size(Size::XSmall)
-    }
-
-    /// Set to Size::Small
-    fn small(self) -> Self {
-        self.with_size(Size::Small)
-    }
-
-    /// Set to Size::Large
-    fn large(self) -> Self {
-        self.with_size(Size::Large)
-    }
-}
-
-#[allow(unused)]
-pub trait StyleSized<T: Styled> {
-    fn input_text_size(self, size: Size) -> Self;
-    fn input_size(self, size: Size) -> Self;
-    fn input_pl(self, size: Size) -> Self;
-    fn input_pr(self, size: Size) -> Self;
-    fn input_px(self, size: Size) -> Self;
-    fn input_py(self, size: Size) -> Self;
-    fn input_h(self, size: Size) -> Self;
-    fn list_size(self, size: Size) -> Self;
-    fn list_px(self, size: Size) -> Self;
-    fn list_py(self, size: Size) -> Self;
-    /// Apply size with the given `Size`.
-    fn size_with(self, size: Size) -> Self;
-    /// Apply the table cell size (Font size, padding) with the given `Size`.
-    fn table_cell_size(self, size: Size) -> Self;
-    fn button_text_size(self, size: Size) -> Self;
-}
-
-impl<T: Styled> StyleSized<T> for T {
-    #[inline]
-    fn input_text_size(self, size: Size) -> Self {
-        match size {
-            Size::XSmall => self.text_xs(),
-            Size::Small => self.text_sm(),
-            Size::Medium => self.text_base(),
-            Size::Large => self.text_lg(),
-            Size::Size(size) => self.text_size(size),
-        }
-    }
-
-    #[inline]
-    fn input_size(self, size: Size) -> Self {
-        self.input_px(size).input_py(size).input_h(size)
-    }
-
-    #[inline]
-    fn input_pl(self, size: Size) -> Self {
-        self.pl(size.input_px())
-    }
-
-    #[inline]
-    fn input_pr(self, size: Size) -> Self {
-        self.pr(size.input_px())
-    }
-
-    #[inline]
-    fn input_px(self, size: Size) -> Self {
-        self.px(size.input_px())
-    }
-
-    #[inline]
-    fn input_py(self, size: Size) -> Self {
-        self.py(size.input_py())
-    }
-
-    #[inline]
-    fn input_h(self, size: Size) -> Self {
-        match size {
-            Size::Large => self.h_11(),
-            Size::Medium => self.h_8(),
-            Size::Small => self.h(px(26.)),
-            Size::XSmall => self.h(px(20.)),
-            _ => self.h(px(26.)),
-        }
-        .input_text_size(size)
-    }
-
-    #[inline]
-    fn list_size(self, size: Size) -> Self {
-        self.list_px(size).list_py(size).input_text_size(size)
-    }
-
-    #[inline]
-    fn list_px(self, size: Size) -> Self {
-        match size {
-            Size::Small => self.px_2(),
-            _ => self.px_3(),
-        }
-    }
-
-    #[inline]
-    fn list_py(self, size: Size) -> Self {
-        match size {
-            Size::Large => self.py_2(),
-            Size::Medium => self.py_1(),
-            Size::Small => self.py_0p5(),
-            _ => self.py_1(),
-        }
-    }
-
-    #[inline]
-    fn size_with(self, size: Size) -> Self {
-        match size {
-            Size::Large => self.size_11(),
-            Size::Medium => self.size_8(),
-            Size::Small => self.size_5(),
-            Size::XSmall => self.size_4(),
-            Size::Size(size) => self.size(size),
-        }
-    }
-
-    #[inline]
-    fn table_cell_size(self, size: Size) -> Self {
-        let padding = size.table_cell_padding();
-        match size {
-            Size::XSmall => self.text_sm(),
-            Size::Small => self.text_sm(),
-            _ => self,
-        }
-        .pl(padding.left)
-        .pr(padding.right)
-        .pt(padding.top)
-        .pb(padding.bottom)
-    }
-
-    fn button_text_size(self, size: Size) -> Self {
-        match size {
-            Size::XSmall => self.text_xs(),
-            Size::Small => self.text_sm(),
-            _ => self.text_base(),
-        }
-    }
-}
-
-pub(crate) trait FocusableExt<T: ParentElement + Styled + Sized> {
-    /// Add focus ring to the element.
-    fn focus_ring(self, is_focused: bool, margins: Pixels, window: &Window, cx: &App) -> Self;
-}
-
-impl<T: ParentElement + Styled + Sized> FocusableExt<T> for T {
-    fn focus_ring(mut self, is_focused: bool, margins: Pixels, window: &Window, cx: &App) -> Self {
-        if !is_focused {
-            return self;
-        }
-
-        const RING_BORDER_WIDTH: Pixels = px(1.5);
-        let rem_size = window.rem_size();
-        let style = self.style();
-
-        let border_widths = Edges::<Pixels> {
-            top: style
-                .border_widths
-                .top
-                .map(|v| v.to_pixels(rem_size))
-                .unwrap_or_default(),
-            bottom: style
-                .border_widths
-                .bottom
-                .map(|v| v.to_pixels(rem_size))
-                .unwrap_or_default(),
-            left: style
-                .border_widths
-                .left
-                .map(|v| v.to_pixels(rem_size))
-                .unwrap_or_default(),
-            right: style
-                .border_widths
-                .right
-                .map(|v| v.to_pixels(rem_size))
-                .unwrap_or_default(),
-        };
-
-        // Update the radius based on element's corner radii and the ring border width.
-        let radius = Corners::<Pixels> {
-            top_left: style
-                .corner_radii
-                .top_left
-                .map(|v| v.to_pixels(rem_size))
-                .unwrap_or_default(),
-            top_right: style
-                .corner_radii
-                .top_right
-                .map(|v| v.to_pixels(rem_size))
-                .unwrap_or_default(),
-            bottom_left: style
-                .corner_radii
-                .bottom_left
-                .map(|v| v.to_pixels(rem_size))
-                .unwrap_or_default(),
-            bottom_right: style
-                .corner_radii
-                .bottom_right
-                .map(|v| v.to_pixels(rem_size))
-                .unwrap_or_default(),
-        }
-        .map(|v| *v + RING_BORDER_WIDTH);
-
-        let mut inner_style = StyleRefinement::default();
-        inner_style.corner_radii.top_left = Some(radius.top_left.into());
-        inner_style.corner_radii.top_right = Some(radius.top_right.into());
-        inner_style.corner_radii.bottom_left = Some(radius.bottom_left.into());
-        inner_style.corner_radii.bottom_right = Some(radius.bottom_right.into());
-
-        let inset = RING_BORDER_WIDTH + margins;
-
-        self.child(
-            div()
-                .flex_none()
-                .absolute()
-                .top(-(inset + border_widths.top))
-                .left(-(inset + border_widths.left))
-                .right(-(inset + border_widths.right))
-                .bottom(-(inset + border_widths.bottom))
-                .border(RING_BORDER_WIDTH)
-                .border_color(cx.theme().ring.alpha(0.2))
-                .refine_style(&inner_style),
         )
-    }
-}
-
-pub trait AxisExt {
-    fn is_horizontal(self) -> bool;
-    fn is_vertical(self) -> bool;
-}
-
-impl AxisExt for Axis {
-    #[inline]
-    fn is_horizontal(self) -> bool {
-        self == Axis::Horizontal
-    }
-
-    #[inline]
-    fn is_vertical(self) -> bool {
-        self == Axis::Vertical
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Placement {
-    Top,
-    Bottom,
-    Left,
-    Right,
-}
-
-impl Display for Placement {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        match self {
-            Placement::Top => write!(f, "Top"),
-            Placement::Bottom => write!(f, "Bottom"),
-            Placement::Left => write!(f, "Left"),
-            Placement::Right => write!(f, "Right"),
-        }
-    }
-}
-
-impl Placement {
-    #[inline]
-    pub fn is_horizontal(&self) -> bool {
-        match self {
-            Placement::Left | Placement::Right => true,
-            _ => false,
-        }
-    }
-
-    #[inline]
-    pub fn is_vertical(&self) -> bool {
-        match self {
-            Placement::Top | Placement::Bottom => true,
-            _ => false,
-        }
-    }
-
-    #[inline]
-    pub fn axis(&self) -> Axis {
-        match self {
-            Placement::Top | Placement::Bottom => Axis::Vertical,
-            Placement::Left | Placement::Right => Axis::Horizontal,
-        }
-    }
-}
-
-/// A enum for defining the side of the element.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Side {
-    Left,
-    Right,
-}
-
-impl Side {
-    /// Returns true if the side is left.
-    #[inline]
-    pub fn is_left(&self) -> bool {
-        matches!(self, Self::Left)
-    }
-
-    /// Returns true if the side is right.
-    #[inline]
-    pub fn is_right(&self) -> bool {
-        matches!(self, Self::Right)
-    }
-}
-
-/// A trait for defining element that can be collapsed.
-pub trait Collapsible {
-    fn collapsed(self, collapsed: bool) -> Self;
-    fn is_collapsed(&self) -> bool;
-}
-
-/// A trait for converting `Pixels` to `f32` and `f64`.
-pub trait PixelsExt {
-    fn as_f32(&self) -> f32;
-    fn as_f64(self) -> f64;
-}
-impl PixelsExt for Pixels {
-    fn as_f32(&self) -> f32 {
-        f32::from(self)
-    }
-
-    fn as_f64(self) -> f64 {
-        f64::from(self)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use gpui::px;
-
-    use crate::Size;
-
-    #[test]
-    fn test_size_max_min() {
-        assert_eq!(Size::Small.min(Size::XSmall), Size::Small);
-        assert_eq!(Size::XSmall.min(Size::Small), Size::Small);
-        assert_eq!(Size::Small.min(Size::Medium), Size::Medium);
-        assert_eq!(Size::Medium.min(Size::Large), Size::Large);
-        assert_eq!(Size::Large.min(Size::Small), Size::Large);
-
-        assert_eq!(
-            Size::Size(px(10.)).min(Size::Size(px(20.))),
-            Size::Size(px(20.))
-        );
-
-        // Min
-        assert_eq!(Size::Small.max(Size::XSmall), Size::XSmall);
-        assert_eq!(Size::XSmall.max(Size::Small), Size::XSmall);
-        assert_eq!(Size::Small.max(Size::Medium), Size::Small);
-        assert_eq!(Size::Medium.max(Size::Large), Size::Medium);
-        assert_eq!(Size::Large.max(Size::Small), Size::Small);
-
-        assert_eq!(
-            Size::Size(px(10.)).max(Size::Size(px(20.))),
-            Size::Size(px(10.))
-        );
+        .absolute()
+        .size_0()
     }
 }

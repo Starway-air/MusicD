@@ -7,6 +7,7 @@ mod actions;
 mod atomic_file;
 mod audio_analysis;
 mod audition;
+mod backdrop;
 mod calibration;
 mod code_editor;
 mod command_palette;
@@ -66,8 +67,8 @@ mod workspace;
 
 use domain::Song;
 use gpui::{
-    App, Application, Bounds, Context, Entity, Subscription, Window, WindowAppearance,
-    WindowBackgroundAppearance, WindowBounds, WindowOptions, prelude::*, px, rgb, rgba, size,
+    AnyElement, App, Bounds, Context, Entity, Subscription, Window, WindowAppearance,
+    WindowBackgroundAppearance, WindowBounds, WindowOptions, prelude::*, px, size,
 };
 use gpui_component::input::InputState;
 use provider::ChkszProvider;
@@ -80,22 +81,54 @@ use std::{
 };
 use tokio::runtime::Runtime;
 
+pub(crate) type WrappedInputState = gpui_component::input::TextareaState;
+
+pub(crate) enum PluginConfigInput {
+    Single(Entity<InputState>),
+    Textarea(Entity<WrappedInputState>),
+}
+
+impl PluginConfigInput {
+    pub(crate) fn value(&self, cx: &App) -> String {
+        match self {
+            Self::Single(input) => input.read(cx).value().to_string(),
+            Self::Textarea(input) => input.read(cx).value().to_string(),
+        }
+    }
+
+    pub(crate) fn set_value(&self, value: String, window: &mut Window, cx: &mut App) {
+        match self {
+            Self::Single(input) => input.update(cx, |state, cx| state.set_value(value, window, cx)),
+            Self::Textarea(input) => {
+                input.update(cx, |state, cx| state.set_value(value, window, cx))
+            }
+        }
+    }
+
+    pub(crate) fn set_masked(&self, masked: bool, window: &mut Window, cx: &mut App) {
+        if let Self::Single(input) = self {
+            input.update(cx, |state, cx| state.set_masked(masked, window, cx));
+        }
+    }
+
+    pub(crate) fn render(&self) -> AnyElement {
+        match self {
+            Self::Single(input) => gpui_component::input::TextInput::new(input).into_any_element(),
+            Self::Textarea(input) => {
+                gpui_component::input::TextInput::new(input).into_any_element()
+            }
+        }
+    }
+}
+
 static DARK_MODE: AtomicBool = AtomicBool::new(false);
 
 fn theme_color(light: u32, dark: u32) -> gpui::Rgba {
-    rgb(if DARK_MODE.load(Ordering::Relaxed) {
-        dark
-    } else {
-        light
-    })
+    ui::tokens::theme_color(light, dark).into()
 }
 
 fn theme_rgba(light: u32, dark: u32) -> gpui::Rgba {
-    rgba(if DARK_MODE.load(Ordering::Relaxed) {
-        dark
-    } else {
-        light
-    })
+    ui::tokens::theme_rgba(light, dark).into()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -181,19 +214,19 @@ struct MusicDesk {
     tray: Option<tray::Tray>,
     focus_handle: gpui::FocusHandle,
     search_input: Entity<InputState>,
-    plugin_rename: Entity<InputState>,
-    plugin_package_rename_input: Entity<InputState>,
+    plugin_rename: Entity<crate::WrappedInputState>,
+    plugin_package_rename_input: Entity<crate::WrappedInputState>,
     plugin_editing_package: Option<String>,
-    plugin_config: Entity<InputState>,
+    plugin_config: Entity<crate::WrappedInputState>,
     plugin_config_baseline: serde_json::Value,
-    plugin_field_inputs: HashMap<String, Entity<InputState>>,
+    plugin_field_inputs: HashMap<String, PluginConfigInput>,
     plugin_secret_visible: std::collections::HashSet<String>,
     plugin_show_raw_json: bool,
     plugin_interval: Entity<InputState>,
-    plugin_subscription: Entity<InputState>,
+    plugin_subscription: Entity<crate::WrappedInputState>,
     pref_download_concurrency_input: Entity<InputState>,
     pref_download_connections_input: Entity<InputState>,
-    pref_filename_template_input: Entity<InputState>,
+    pref_filename_template_input: Entity<crate::WrappedInputState>,
     pref_match_concurrency_input: Entity<InputState>,
     pref_workbench_threads_input: Entity<InputState>,
     pref_download_show_advanced: bool,
@@ -207,10 +240,10 @@ struct MusicDesk {
     source_context_menu: Option<plugins::ui::SourceContextMenu>,
     ai_key_visible: bool,
     lrcshare_input: Entity<InputState>,
-    title_input: Entity<InputState>,
-    artist_input: Entity<InputState>,
-    album_input: Entity<InputState>,
-    lyrics_input: Entity<InputState>,
+    title_input: Entity<crate::WrappedInputState>,
+    artist_input: Entity<crate::WrappedInputState>,
+    album_input: Entity<crate::WrappedInputState>,
+    lyrics_input: Entity<crate::WrappedInputState>,
     runtime: Arc<Runtime>,
     api_key: Option<String>,
     page: Page,
@@ -260,15 +293,15 @@ struct MusicDesk {
     workbench_action_target: workbench::ActionTarget,
     workbench_action_kind: workbench::ImplementationKind,
     workbench_action_capabilities: Vec<String>,
-    workbench_action_name_input: Entity<InputState>,
-    workbench_action_template_input: Entity<InputState>,
+    workbench_action_name_input: Entity<crate::WrappedInputState>,
+    workbench_action_template_input: Entity<crate::WrappedInputState>,
     workbench_action_script_input: Entity<InputState>,
     workbench_action_input_rows: Vec<workbench::ActionInputEditor>,
     workbench_flow_input_rows: Vec<workbench::ActionInputEditor>,
-    workbench_name_input: Entity<InputState>,
+    workbench_name_input: Entity<crate::WrappedInputState>,
     workbench_parallelism_input: Entity<InputState>,
     workbench_parameter_input: Entity<InputState>,
-    workbench_parameter_inputs: HashMap<String, Entity<InputState>>,
+    workbench_parameter_inputs: HashMap<String, Entity<crate::WrappedInputState>>,
     workbench_action_manifest_input: Entity<InputState>,
     workbench_action_test_result: String,
     workbench_busy: bool,
@@ -276,7 +309,7 @@ struct MusicDesk {
     pub(crate) workbench_ui: workbench::WorkbenchUiState,
     selected_library_path: Option<std::path::PathBuf>,
     library_fields: [bool; 22],
-    extra_tag_inputs: [Entity<InputState>; 17],
+    extra_tag_inputs: [Entity<crate::WrappedInputState>; 17],
     downloads: Vec<download::QueueItem>,
     download_manager: Arc<download::DownloadManager>,
     selected_search: Option<usize>,
@@ -340,7 +373,7 @@ struct MusicDesk {
     sidebar_actual_width: f32,
     show_candidates: bool,
     lyric_mode: lyrics::Mode,
-    lyric_structure_inputs: [Entity<InputState>; 9],
+    lyric_structure_inputs: [Entity<crate::WrappedInputState>; 9],
     lyric_structure_node: usize,
     lyric_calibration: calibration::Session,
     calibration_cancel: Arc<AtomicBool>,
@@ -351,16 +384,16 @@ struct MusicDesk {
     lyric_line_id: Option<lyrics::LineId>,
     lyric_word_line: Option<lyrics::LineId>,
     lyric_line: usize,
-    lyric_text: Entity<InputState>,
-    lyric_time: Entity<InputState>,
-    lyric_end: Entity<InputState>,
-    lyric_translation: Entity<InputState>,
-    lyric_romanization: Entity<InputState>,
-    lyric_voice: Entity<InputState>,
-    lyric_word_start: Entity<InputState>,
-    lyric_word_end: Entity<InputState>,
-    lyric_word_text: Entity<InputState>,
-    lyric_offset: Entity<InputState>,
+    lyric_text: Entity<crate::WrappedInputState>,
+    lyric_time: Entity<crate::WrappedInputState>,
+    lyric_end: Entity<crate::WrappedInputState>,
+    lyric_translation: Entity<crate::WrappedInputState>,
+    lyric_romanization: Entity<crate::WrappedInputState>,
+    lyric_voice: Entity<crate::WrappedInputState>,
+    lyric_word_start: Entity<crate::WrappedInputState>,
+    lyric_word_end: Entity<crate::WrappedInputState>,
+    lyric_word_text: Entity<crate::WrappedInputState>,
+    lyric_offset: Entity<crate::WrappedInputState>,
     lyric_word: usize,
     lyric_selection: std::collections::BTreeSet<usize>,
     lyric_output: lyrics::Output,
@@ -891,7 +924,7 @@ impl MusicDesk {
         self.selected_paths.clear();
         self.selected_paths.insert(path.clone());
         self.selection_anchor = Some(path);
-        self.focus_handle.focus(window);
+        self.focus_handle.focus(window, cx);
         self.page = Page::Library;
         self.editor_open = true;
         self.lyric_editor_open = true;
@@ -1666,7 +1699,7 @@ impl MusicDesk {
         Some(((bottom - mouse_y) / height).clamp(0., 1.))
     }
 
-    fn nudge_audition_volume(&mut self, event: &gpui::ScrollWheelEvent, cx: &mut Context<Self>) {
+    fn nudge_audition_volume(&mut self, event: &gpui::ScrollEvent, cx: &mut Context<Self>) {
         let dy = f32::from(event.delta.pixel_delta(px(28.)).y);
         if dy.abs() < f32::EPSILON {
             return;
@@ -2327,8 +2360,8 @@ impl MusicDesk {
                                                     cx.notify();
                                                 }),
                                             )
-                                            .on_scroll_wheel(cx.listener(
-                                                |this, event: &gpui::ScrollWheelEvent, _, cx| {
+                                            .on_scroll(cx.listener(
+                                                |this, event: &gpui::ScrollEvent, _, cx| {
                                                     cx.stop_propagation();
                                                     this.nudge_audition_volume(event, cx);
                                                 },
@@ -2351,7 +2384,7 @@ impl MusicDesk {
                                                     .child(
                                                         gpui::deferred(
                                                             gpui::anchored()
-                                                                .anchor(gpui::Corner::BottomLeft)
+                                                                .anchor(gpui::Anchor::BottomLeft)
                                                                 .offset(gpui::point(
                                                                     px(0.),
                                                                     px(-2.),
@@ -2376,9 +2409,9 @@ impl MusicDesk {
                                                                                 }
                                                                             },
                                                                         ))
-                                                                        .on_scroll_wheel(cx.listener(
+                                                                        .on_scroll(cx.listener(
                                                                             |this,
-                                                                             event: &gpui::ScrollWheelEvent,
+                                                                             event: &gpui::ScrollEvent,
                                                                              _,
                                                                              cx| {
                                                                                 cx.stop_propagation();
@@ -2887,7 +2920,7 @@ fn main() {
             );
         }
     }));
-    Application::new()
+    gpui_platform::application()
         .with_assets(ui::Assets)
         .run(|cx: &mut App| {
             gpui_component::init(cx);
@@ -2924,10 +2957,12 @@ fn main() {
                 let _span = profile::span("startup", "load_settings");
                 settings::load_settings()
             };
+            #[cfg_attr(not(debug_assertions), allow(unused_mut))]
             let mut initial_size = size(
                 px(initial_settings.window_width.unwrap_or(1180.)),
                 px(initial_settings.window_height.unwrap_or(760.)),
             );
+            #[cfg_attr(not(debug_assertions), allow(unused_mut))]
             let mut start_maximized = initial_settings.window_maximized;
             #[cfg(debug_assertions)]
             if let Some((w, h)) = std::env::var("MUSICDESK_TEST_WINDOW_SIZE")
@@ -2947,7 +2982,7 @@ fn main() {
             } else {
                 WindowBounds::Windowed(bounds)
             };
-            cx.open_window(
+            let opening = cx.open_window(
                 WindowOptions {
                     window_bounds: Some(window_bounds),
                     window_background: WindowBackgroundAppearance::Blurred,
@@ -2965,8 +3000,6 @@ fn main() {
                     let title_input = ui::wrapped_input(window, cx, 1, 3, "标题");
                     let artist_input = ui::wrapped_input(window, cx, 1, 3, "歌手");
                     let album_input = ui::wrapped_input(window, cx, 1, 3, "专辑");
-                    let lyrics_input =
-                        cx.new(|cx| InputState::new(window, cx).multi_line().placeholder("歌词"));
                     let library_index: Option<index::SharedIndex> = {
                         let _span = profile::span("startup", "open_library_index");
                         index::LibraryIndex::open_default()
@@ -3006,9 +3039,7 @@ fn main() {
                                 "输入新的插件/包显示名称",
                             ),
                             plugin_editing_package: None,
-                            plugin_config: cx.new(|cx| {
-                                InputState::new(window, cx).multi_line().placeholder("{}")
-                            }),
+                            plugin_config: ui::wrapped_input(window, cx, 4, 20, "{}"),
                             plugin_config_baseline: serde_json::Value::Null,
                             plugin_field_inputs: HashMap::new(),
                             plugin_secret_visible: Default::default(),
@@ -3063,7 +3094,7 @@ fn main() {
                             title_input,
                             artist_input,
                             album_input,
-                            lyrics_input,
+                            lyrics_input: ui::wrapped_input(window, cx, 4, 20, "歌词"),
                             runtime,
                             api_key: settings::load_api_key(),
                             page: if plugins::has_music_search_plugin() {
@@ -3133,7 +3164,6 @@ fn main() {
                             ),
                             workbench_action_script_input: cx.new(|cx| {
                                 InputState::new(window, cx)
-                                    .multi_line()
                                     .placeholder("function run(ctx, item, input) { ... }")
                             }),
                             workbench_action_input_rows: Vec::new(),
@@ -3141,17 +3171,11 @@ fn main() {
                             workbench_name_input: ui::wrapped_input(window, cx, 1, 2, "流程名称"),
                             workbench_parallelism_input: cx
                                 .new(|cx| InputState::new(window, cx).placeholder("并行度")),
-                            workbench_parameter_input: cx.new(|cx| {
-                                InputState::new(window, cx)
-                                    .multi_line()
-                                    .placeholder("步骤参数 JSON")
-                            }),
+                            workbench_parameter_input: cx
+                                .new(|cx| InputState::new(window, cx).placeholder("步骤参数 JSON")),
                             workbench_parameter_inputs: HashMap::new(),
-                            workbench_action_manifest_input: cx.new(|cx| {
-                                InputState::new(window, cx)
-                                    .multi_line()
-                                    .placeholder("动作定义 JSON")
-                            }),
+                            workbench_action_manifest_input: cx
+                                .new(|cx| InputState::new(window, cx).placeholder("动作定义 JSON")),
                             workbench_action_test_result: String::new(),
                             workbench_busy: false,
                             workbench_running_actions: Default::default(),
@@ -3271,10 +3295,8 @@ fn main() {
                             lyric_word_line: None,
                             lyric_line: 0,
                             lyric_text: ui::wrapped_input(window, cx, 1, 3, "当前句歌词"),
-                            lyric_time: cx
-                                .new(|cx| InputState::new(window, cx).placeholder("00:00.000")),
-                            lyric_end: cx
-                                .new(|cx| InputState::new(window, cx).placeholder("句末时间")),
+                            lyric_time: ui::wrapped_input(window, cx, 1, 2, "00:00.000"),
+                            lyric_end: ui::wrapped_input(window, cx, 1, 2, "句末时间"),
                             lyric_translation: ui::wrapped_input(window, cx, 1, 3, "翻译"),
                             lyric_romanization: ui::wrapped_input(
                                 window,
@@ -3283,20 +3305,15 @@ fn main() {
                                 3,
                                 "音译 / 罗马音",
                             ),
-                            lyric_voice: cx.new(|cx| {
-                                InputState::new(window, cx).placeholder("声部，例如 v1 / v2")
-                            }),
-                            lyric_word_start: cx
-                                .new(|cx| InputState::new(window, cx).placeholder("词首时间")),
-                            lyric_word_end: cx
-                                .new(|cx| InputState::new(window, cx).placeholder("词末时间")),
-                            lyric_word_text: cx
-                                .new(|cx| InputState::new(window, cx).placeholder("当前词")),
-                            lyric_offset: cx.new(|cx| {
-                                let mut state = InputState::new(window, cx).placeholder("毫秒");
-                                state.set_value("100", window, cx);
+                            lyric_voice: ui::wrapped_input(window, cx, 1, 2, "声部，例如 v1 / v2"),
+                            lyric_word_start: ui::wrapped_input(window, cx, 1, 2, "词首时间"),
+                            lyric_word_end: ui::wrapped_input(window, cx, 1, 2, "词末时间"),
+                            lyric_word_text: ui::wrapped_input(window, cx, 1, 2, "当前词"),
+                            lyric_offset: {
+                                let state = ui::wrapped_input(window, cx, 1, 2, "毫秒");
+                                state.update(cx, |state, cx| state.set_value("100", window, cx));
                                 state
-                            }),
+                            },
                             lyric_word: 0,
                             lyric_selection: Default::default(),
                             lyric_output: lyrics::Output::Ttml,
@@ -3423,6 +3440,16 @@ fn main() {
                                 _ => {}
                             },
                         ));
+                        let input = this.workbench_parallelism_input.clone();
+                        this._input_subscriptions.push(cx.subscribe_in(
+                            &input,
+                            window,
+                            |_, _entity, event: &gpui_component::input::InputEvent, _window, cx| {
+                                if matches!(event, gpui_component::input::InputEvent::Change) {
+                                    cx.notify();
+                                }
+                            },
+                        ));
                         for input in [
                             this.title_input.clone(),
                             this.artist_input.clone(),
@@ -3437,7 +3464,6 @@ fn main() {
                             this.lyric_romanization.clone(),
                             this.lyric_voice.clone(),
                             this.workbench_name_input.clone(),
-                            this.workbench_parallelism_input.clone(),
                             this.plugin_package_rename_input.clone(),
                             this.plugin_rename.clone(),
                             this.plugin_subscription.clone(),
@@ -3448,15 +3474,10 @@ fn main() {
                             this._input_subscriptions.push(cx.subscribe_in(
                                 &input,
                                 window,
-                                |_,
-                                 entity,
-                                 event: &gpui_component::input::InputEvent,
-                                 window,
-                                 cx| {
+                                |_, _, event: &gpui_component::input::InputEvent, _, cx| {
                                     if matches!(event, gpui_component::input::InputEvent::Change) {
-                                        ui::normalize_wrapped_single_line(entity, window, cx);
+                                        cx.notify();
                                     }
-                                    cx.notify();
                                 },
                             ));
                         }
@@ -3493,7 +3514,7 @@ fn main() {
                                 }
                             },
                         ));
-                        this.focus_handle.focus(window);
+                        this.focus_handle.focus(window, cx);
                         #[cfg(debug_assertions)]
                         this.seed_ui_fixture(window, cx);
                     });
@@ -3615,9 +3636,16 @@ fn main() {
                         this.start_update_scheduler(cx);
                         this.start_package_sync_scheduler(cx);
                     });
-                    cx.new(|cx| gpui_component::Root::new(view.into(), window, cx))
+                    cx.new(|cx| gpui_component::Root::new(view, window, cx))
                 },
-            )
-            .expect("MusicDesk window should open");
+            );
+            cx.spawn(async move |cx| {
+                if let Err(error) = opening.await {
+                    eprintln!("打开 MusicDesk 窗口失败 · {error:#}");
+                    cx.update(|cx| cx.quit());
+                    std::process::exit(1);
+                }
+            })
+            .detach();
         });
 }

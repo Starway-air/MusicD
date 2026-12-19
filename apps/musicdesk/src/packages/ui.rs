@@ -7,6 +7,7 @@ use crate::{
     MusicDesk, Page, overlays::Overlay, plugins, preferences::SettingsPage, theme_rgba, ui,
 };
 use gpui::{prelude::*, *};
+use gpui_component::scroll::ScrollableElement;
 use gpui_component::{
     StyledExt,
     input::{InputState, TextInput},
@@ -36,7 +37,6 @@ impl PackageUiState {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<MusicDesk>) -> Self {
         let import_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .multi_line()
                 .placeholder("粘贴订阅链接、.mdpkg / JSON 内容、LX 音源脚本或 .mdaction.js")
         });
         Self {
@@ -160,7 +160,7 @@ pub(crate) fn package_dialog_panel(
                 .overflow_hidden()
                 .children(ui::layout_probe(format!("{id}-body")))
                 .child(
-                    div().size_full().scrollable(ScrollbarAxis::Vertical).child(
+                    div().size_full().overflow_y_scrollbar().child(
                         div()
                             .relative()
                             .w_full()
@@ -244,7 +244,7 @@ impl MusicDesk {
             .map(backup::Item::key)
             .collect();
         self.open_overlay(Overlay::BulkExport, cx);
-        self.focus_handle.focus(window);
+        self.focus_handle.focus(window, cx);
     }
 
     fn set_export_selection(

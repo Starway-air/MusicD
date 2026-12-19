@@ -95,17 +95,7 @@ impl Render for MusicDesk {
             })
             .text_color(ink)
             .text_size(px(13.))
-            // Paint the glass tint once. The sidebar itself has no extra background so DWM
-            // acrylic blur shines cleanly through a single composited gradient layer.
-            .bg(if self.settings.glass_sidebar {
-                gpui::linear_gradient(
-                    180.,
-                    gpui::linear_color_stop(theme_rgba(0xf4f7fb94, 0x20232a94), 0.),
-                    gpui::linear_color_stop(theme_rgba(0xe8edf586, 0x16181e86), 1.),
-                )
-            } else {
-                gpui::solid_background(theme_rgba(0xedeef0ff, 0x252629ff))
-            })
+            .bg(ui::tokens::canvas_glass_bg())
             .on_key_up(cx.listener(|this, event: &KeyUpEvent, window, cx| {
                 if this.lyric_editor_open
                     && this.overlay_open(crate::overlays::Overlay::Calibration)
@@ -384,7 +374,7 @@ impl Render for MusicDesk {
                     .h_full()
                     .flex()
                     .flex_col()
-                    .bg(ui::tokens::canvas())
+                    .bg(ui::tokens::canvas_glass_bg())
                     .when(
                         self.settings.glass_sidebar && self.settings.sidebar_open,
                         |d| {
@@ -644,7 +634,7 @@ impl MusicDesk {
             div()
                 .id("update-pill")
                 .no_drag()
-                .flex_shrink()
+                .flex_shrink(1.)
                 .min_w_0()
                 .h(px(24.))
                 .px(px(10.))
@@ -917,7 +907,8 @@ impl MusicDesk {
     fn workspace_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let leading = Self::macos_leading_inset(window);
         let settings = self.page == Page::Settings;
-        let glass = self.settings.glass_sidebar;
+        let glass = self.settings.glass_scope != crate::backdrop::GlassScope::Off
+            && self.settings.glass_sidebar;
         let section_fg = if glass {
             theme_color(0x4b4e57, 0xaab0ba)
         } else {
@@ -930,6 +921,7 @@ impl MusicDesk {
             .h_full()
             .flex()
             .flex_col()
+            .bg(ui::tokens::sidebar_glass_bg())
             .when(glass, |d| {
                 d.child(
                     div()
@@ -1035,7 +1027,7 @@ impl MusicDesk {
                                     },
                                 )
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.focus_handle.focus(window);
+                                    this.focus_handle.focus(window, cx);
                                     this.switch_page(page, cx);
                                     if page == Page::Workbench {
                                         this.workbench_asset_metadata.clear();

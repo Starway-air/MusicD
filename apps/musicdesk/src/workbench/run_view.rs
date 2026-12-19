@@ -1,5 +1,6 @@
 use super::*;
 use crate::MusicDesk;
+use gpui_component::scroll::ScrollableElement;
 use gpui_component::{Selectable, input::TextInput};
 use serde_json::Value;
 
@@ -48,7 +49,7 @@ fn row_error_details(row: &PreviewRow) -> Option<String> {
 
 pub(super) struct OutputReviewEditor {
     request: Arc<run_plan::OutputReview>,
-    input: Option<Entity<InputState>>,
+    input: Option<Entity<crate::WrappedInputState>>,
     excluded: HashSet<usize>,
     error: Option<String>,
     submitted: bool,
@@ -423,7 +424,7 @@ impl MusicDesk {
                                 },
                             ))
                             .size_full()
-                            .scrollable(ScrollbarAxis::Vertical)
+                            .overflow_y_scrollbar()
                             .child(
                                 div()
                                     .w_full()
@@ -788,7 +789,7 @@ impl MusicDesk {
         dialog: &RunDialog,
         param: &ActionInput,
         index: usize,
-        field: &Entity<InputState>,
+        field: &Entity<crate::WrappedInputState>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let current = field.read(cx).value().to_string();
@@ -991,7 +992,7 @@ impl MusicDesk {
                         div()
                             .id("run-permissions-list")
                             .max_h(px(220.))
-                            .overflow_y_scroll()
+                            .overflow_y_scrollbar()
                             .flex()
                             .flex_col()
                             .gap_2()
@@ -1864,7 +1865,7 @@ impl MusicDesk {
                             .id("run-log-scroll")
                             .max_h(px(240.))
                             .pr(px(ui::metrics::SCROLLBAR_GUTTER))
-                            .overflow_y_scroll()
+                            .overflow_y_scrollbar()
                             .flex()
                             .flex_col()
                             .gap_2()

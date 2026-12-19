@@ -2,11 +2,8 @@
 use crate::workspace::{MatchScope, label, line, muted, surface};
 use crate::*;
 use gpui::{prelude::*, *};
-use gpui_component::{
-    StyledExt,
-    input::TextInput,
-    scroll::{ScrollHandleOffsetable, ScrollbarAxis},
-};
+use gpui_component::scroll::ScrollableElement;
+use gpui_component::{input::TextInput, scroll::ScrollHandleOffsetable};
 use std::path::PathBuf;
 
 const LIBRARY_GROUP_ROW_HEIGHT: f32 = 80.;
@@ -834,7 +831,7 @@ impl MusicDesk {
         .on_mouse_down(
             MouseButton::Right,
             cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                this.focus_handle.focus(window);
+                this.focus_handle.focus(window, cx);
                 if !this.matching_busy && !this.selected_paths.contains(&right_path) {
                     this.selected_paths.clear();
                     this.selected_paths.insert(right_path.clone());
@@ -852,7 +849,7 @@ impl MusicDesk {
                 this.library_drag_active = false;
                 return;
             }
-            this.focus_handle.focus(window);
+            this.focus_handle.focus(window, cx);
             if this.matching_busy {
                 return;
             }
@@ -1002,17 +999,12 @@ impl MusicDesk {
         let state = self.library_menu.clone()?;
         let path = state.path;
         let items = self.library_menu_items();
-        let menu = div()
+        let menu = ui::components::elevated_surface(div())
             .id("library-context-menu")
             .relative()
             .children(ui::layout_probe("library-context-menu"))
             .w(px(228.))
             .py(px(6.))
-            .rounded(px(ui::metrics::RADIUS_CARD))
-            .border_1()
-            .border_color(ui::tokens::border())
-            .bg(ui::tokens::raised())
-            .shadow_lg()
             .occlude()
             .flex()
             .flex_col()
@@ -1068,7 +1060,7 @@ impl MusicDesk {
         Some(
             deferred(
                 anchored()
-                    .anchor(Corner::TopLeft)
+                    .anchor(Anchor::TopLeft)
                     .position(state.position)
                     .snap_to_window_with_margin(px(8.))
                     .child(ui::fade_panel(
@@ -1274,7 +1266,7 @@ impl MusicDesk {
         })
         .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::FitList)
         .size_full()
-        .track_scroll(self.scrollers.library.clone());
+        .track_scroll(&self.scrollers.library);
         let sticky_overlay: Option<AnyElement> = sticky_folder.map(|sticky| {
             let collapsed = self.library_collapsed_folders.contains(&sticky.path);
             let toggle_folder = sticky.path.clone();
@@ -1465,7 +1457,7 @@ impl MusicDesk {
                                             .on_click(
                                                 cx.listener(|this, _, window, cx| {
                                                     this.library_batch = !this.library_batch;
-                                                    this.focus_handle.focus(window);
+                                                    this.focus_handle.focus(window, cx);
                                                     cx.notify();
                                                 }),
                                             ),
@@ -1515,7 +1507,7 @@ impl MusicDesk {
                                         .id("library-match-report")
                                         .pr(px(ui::metrics::SCROLLBAR_GUTTER))
                                         .child(label(self.watch_report.clone()))
-                                        .scrollable(ScrollbarAxis::Vertical),
+                                        .overflow_y_scrollbar(),
                                 ),
                             )
                         }),
@@ -1635,7 +1627,7 @@ impl MusicDesk {
                                 .pl(px(16.))
                                 .pr(px(22.))
                                 .py(px(8.))
-                                .scrollable(ScrollbarAxis::Vertical)
+                                .overflow_y_scrollbar()
                                 .child(div().w_full().min_w_0().flex().flex_col().children(rows)),
                         ),
                     )
@@ -1689,7 +1681,7 @@ impl MusicDesk {
                                 .pl(px(20.))
                                 .pr(px(26.))
                                 .py(px(16.))
-                                .scrollable(ScrollbarAxis::Vertical)
+                                .overflow_y_scrollbar()
                                 .child(self.library_folder_preferences(cx)),
                         ),
                     )

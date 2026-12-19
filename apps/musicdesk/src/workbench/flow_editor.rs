@@ -10,12 +10,8 @@ use super::{
     workbench_add_action_controls, workflow_action_inputs,
 };
 use gpui::{prelude::*, *};
-use gpui_component::{
-    Selectable, StyledExt,
-    input::TextInput,
-    popup_menu::PopupMenuExt,
-    scroll::{Scrollbar, ScrollbarAxis},
-};
+use gpui_component::scroll::ScrollableElement;
+use gpui_component::{Selectable, input::TextInput, popup_menu::PopupMenuExt, scroll::Scrollbar};
 use std::collections::{HashMap, HashSet};
 
 struct FlowIssue {
@@ -438,7 +434,7 @@ impl crate::MusicDesk {
                         .id("flow-validation-issues")
                         .w_full()
                         .max_h(px(126.))
-                        .overflow_y_scroll()
+                        .overflow_y_scrollbar()
                         .flex()
                         .flex_col()
                         .gap_1()
@@ -587,7 +583,7 @@ impl crate::MusicDesk {
                             div()
                                 .id("flow-step-viewport")
                                 .track_scroll(&self.scrollers.workbench_steps)
-                                .overflow_y_scroll()
+                                .overflow_y_scrollbar()
                                 .size_full()
                                 .child(
                                     div()
@@ -650,10 +646,7 @@ impl crate::MusicDesk {
                                         }),
                                 ),
                         )
-                        .child(Scrollbar::vertical(
-                            &self.scrollers.workbench_steps_bar,
-                            &self.scrollers.workbench_steps,
-                        )),
+                        .child(Scrollbar::vertical(&self.scrollers.workbench_steps)),
                 )
                 .child(div().flex_none().flex().flex_wrap().gap_1().children(
                     workbench_add_action_controls("flow-insert-action", selected, compact, cx),
@@ -1941,10 +1934,7 @@ impl crate::MusicDesk {
                                     .into_any_element()
                             }),
                     )
-                    .child(Scrollbar::both(
-                        &self.scrollers.workbench_graph_bar,
-                        &self.scrollers.workbench_graph,
-                    )),
+                    .child(Scrollbar::new(&self.scrollers.workbench_graph)),
             )
             .child(
                 div()
@@ -2140,7 +2130,7 @@ impl crate::MusicDesk {
             .flex()
             .flex_col()
             .gap_3()
-            .scrollable(ScrollbarAxis::Vertical)
+            .overflow_y_scrollbar()
             .child(
                 div()
                     .flex_none()
@@ -2334,7 +2324,7 @@ impl crate::MusicDesk {
                         .id("workbench-flow-inputs-scroll")
                         .flex_1()
                         .pr(px(ui::metrics::SCROLLBAR_GUTTER))
-                        .scrollable(ScrollbarAxis::Vertical)
+                        .overflow_y_scrollbar()
                         .flex()
                         .flex_col()
                         .gap_2()
@@ -3256,8 +3246,8 @@ impl crate::MusicDesk {
                         let dx = f32::from(event.position.x) - pan.start_x;
                         let dy = f32::from(event.position.y) - pan.start_y;
                         let max_off = this.scrollers.workbench_graph.max_offset();
-                        let max_x = f32::from(max_off.width).max(0.0);
-                        let max_y = f32::from(max_off.height).max(0.0);
+                        let max_x = f32::from(max_off.x).max(0.0);
+                        let max_y = f32::from(max_off.y).max(0.0);
                         let next_x = (pan.origin_x + dx).clamp(-max_x, 0.0);
                         let next_y = (pan.origin_y + dy).clamp(-max_y, 0.0);
                         this.scrollers
@@ -3489,7 +3479,7 @@ impl crate::MusicDesk {
                                         .min_w_0()
                                         .max_h(px(76.))
                                         .overflow_x_hidden()
-                                        .overflow_y_scroll()
+                                        .overflow_y_scrollbar()
                                         .flex()
                                         .flex_wrap()
                                         .items_center()
@@ -3562,7 +3552,7 @@ impl crate::MusicDesk {
                             } else {
                                 div()
                                     .size_full()
-                                    .scrollable(ScrollbarAxis::Vertical)
+                                    .overflow_y_scrollbar()
                                     .relative()
                                     .w_full()
                                     .min_w_0()

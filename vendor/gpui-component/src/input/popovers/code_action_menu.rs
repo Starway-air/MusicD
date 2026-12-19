@@ -1,29 +1,26 @@
 use std::rc::Rc;
 
 use gpui::{
-    canvas, deferred, div, prelude::FluentBuilder, px, relative, Action, AnyElement, App,
-    AppContext, Bounds, Context, DismissEvent, Empty, Entity, EventEmitter,
-    InteractiveElement as _, IntoElement, ParentElement, Pixels, Point, Render, RenderOnce,
-    SharedString, Styled, StyledText, Subscription, Window,
+    Action, AnyElement, App, AppContext, Context, DismissEvent, Empty, Entity, EventEmitter,
+    Half as _, InteractiveElement as _, IntoElement, ParentElement, Pixels, Render, RenderOnce,
+    Styled, StyledText, Subscription, WeakEntity, Window, deferred, div, prelude::FluentBuilder,
+    px, relative,
 };
-use lsp_types::CodeAction;
+use gpui_base::TestSupportExt as _;
+pub(crate) use gpui_base::input::CodeActionItem;
 
 const MAX_MENU_WIDTH: Pixels = px(320.);
 const MAX_MENU_HEIGHT: Pixels = px(480.);
 
+use crate::beyond_window::{ExtendBeyondWindow as _, beyond_window_area};
 use crate::{
-    actions, h_flex,
-    input::{self, popovers::editor_popover, InputState},
-    list::{List, ListDelegate, ListEvent},
-    ActiveTheme, IndexPath, Selectable,
+    ActiveTheme, IndexPath, Selectable, actions, h_flex,
+    input::{
+        self, EditorState,
+        popovers::{CaretAnchoredPopup, editor_popover},
+    },
+    list::{List, ListDelegate, ListEvent, ListState},
 };
-
-#[derive(Debug, Clone)]
-pub(crate) struct CodeActionItem {
-    /// The `id` of the `CodeActionProvider` that provided this item.
-    pub(crate) provider_id: SharedString,
-    pub(crate) action: CodeAction,
-}
 
 struct MenuDelegate {
     menu: Entity<CodeActionMenu>,
@@ -88,10 +85,10 @@ impl RenderOnce for MenuItem {
             .p_1()
             .text_xs()
             .line_height(relative(1.))
-            .rounded_sm()
+            .rounded(cx.theme().radius.half())
             .hover(|this| this.bg(cx.theme().accent.opacity(0.8)))
             .when(self.selected, |this| {
-                this.bg(cx.theme().accent)
+                this.bg(cx.theme().tokens.accent)
                     .text_color(cx.theme().accent_foreground)
             })
             .child(
@@ -111,10 +108,10 @@ impl ListDelegate for MenuDelegate {
     }
 
     fn render_item(
-        &self,
+        &mut self,
         ix: crate::IndexPath,
         _: &mut Window,
-        _: &mut Context<List<Self>>,
+        _: &mut Context<ListState<Self>>,
     ) -> Option<Self::Item> {
         let item = self.items.get(ix.row)?;
         Some(MenuItem::new(ix.row, item.clone()))
@@ -124,13 +121,13 @@ impl ListDelegate for MenuDelegate {
         &mut self,
         ix: Option<crate::IndexPath>,
         _: &mut Window,
-        cx: &mut Context<List<Self>>,
+        cx: &mut Context<ListState<Self>>,
     ) {
         self.selected_ix = ix.map(|i| i.row).unwrap_or(0);
         cx.notify();
     }
 
-    fn confirm(&mut self, _: bool, window: &mut Window, cx: &mut Context<List<Self>>) {
+    fn confirm(&mut self, _: bool, window: &mut Window, cx: &mut Context<ListState<Self>>) {
         let Some(item) = self.selected_item() else {
             return;
         };
@@ -144,10 +141,9 @@ impl ListDelegate for MenuDelegate {
 /// A context menu for code completions and code actions.
 pub struct CodeActionMenu {
     offset: usize,
-    state: Entity<InputState>,
-    list: Entity<List<MenuDelegate>>,
+    state: WeakEntity<EditorState>,
+    list: Entity<ListState<MenuDelegate>>,
     open: bool,
-    bounds: Bounds<Pixels>,
 
     _subscriptions: Vec<Subscription>,
 }
@@ -155,9 +151,9 @@ pub struct CodeActionMenu {
 impl CodeActionMenu {
     /// Creates a new `CompletionMenu` with the given offset and completion items.
     ///
-    /// NOTE: This element should not call from InputState::new, unless that will stack overflow.
+    /// NOTE: This element should not call from EditorState::new, unless that will stack overflow.
     pub(crate) fn new(
-        state: Entity<InputState>,
+        state: Entity<EditorState>,
         window: &mut Window,
         cx: &mut App,
     ) -> Entity<Self> {
@@ -169,11 +165,7 @@ impl CodeActionMenu {
                 selected_ix: 0,
             };
 
-            let list = cx.new(|cx| {
-                List::new(menu, window, cx)
-                    .no_query()
-                    .max_h(MAX_MENU_HEIGHT)
-            });
+            let list = cx.new(|cx| ListState::new(menu, window, cx));
 
             let _subscriptions =
                 vec![
@@ -190,10 +182,9 @@ impl CodeActionMenu {
 
             Self {
                 offset: 0,
-                state,
+                state: state.downgrade(),
                 list,
                 open: false,
-                bounds: Bounds::default(),
                 _subscriptions,
             }
         })
@@ -225,8 +216,7 @@ impl CodeActionMenu {
             return false;
         }
 
-        cx.propagate();
-        if action.partial_eq(&input::Enter { secondary: false }) {
+        if input::Enter::is_primary(&*action) {
             self.on_action_enter(window, cx);
         } else if action.partial_eq(&input::Escape) {
             self.on_action_escape(window, cx);
@@ -235,6 +225,7 @@ impl CodeActionMenu {
         } else if action.partial_eq(&input::MoveDown) {
             self.on_action_down(window, cx);
         } else {
+            cx.propagate();
             return false;
         }
 
@@ -264,13 +255,14 @@ impl CodeActionMenu {
         });
     }
 
-    pub(crate) fn is_open(&self) -> bool {
-        self.open
-    }
-
     /// Hide the completion menu and reset the trigger start offset.
     pub(crate) fn hide(&mut self, cx: &mut Context<Self>) {
         self.open = false;
+        let state = self.state.clone();
+        cx.spawn(async move |_, cx| {
+            let _ = state.update(cx, |state, cx| state.dismiss_code_action_overlay(cx));
+        })
+        .detach();
         cx.notify();
     }
 
@@ -291,27 +283,10 @@ impl CodeActionMenu {
 
         cx.notify();
     }
-
-    fn origin(&self, cx: &App) -> Option<Point<Pixels>> {
-        let state = self.state.read(cx);
-        let Some(last_layout) = state.last_layout.as_ref() else {
-            return None;
-        };
-        let Some(cursor_origin) = last_layout.cursor_bounds.map(|b| b.origin) else {
-            return None;
-        };
-
-        let scroll_origin = self.state.read(cx).scroll_handle.offset();
-
-        Some(
-            scroll_origin + cursor_origin - state.input_bounds.origin
-                + Point::new(-px(4.), last_layout.line_height + px(4.)),
-        )
-    }
 }
 
 impl Render for CodeActionMenu {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.open {
             return Empty.into_any_element();
         }
@@ -321,34 +296,42 @@ impl Render for CodeActionMenu {
             return Empty.into_any_element();
         }
 
-        let view = cx.entity();
+        // The anchor is resolved in the popup's deferred prepaint from the
+        // input's current-frame geometry; the content below is built there.
+        let list = self.list.clone();
+        let menu = cx.weak_entity();
 
-        let Some(pos) = self.origin(cx) else {
-            return Empty.into_any_element();
-        };
+        deferred(CaretAnchoredPopup::new(
+            self.state.clone(),
+            move |anchor, window, cx| {
+                let right = beyond_window_area(window)
+                    .map_or(window.bounds().size.width, |area| area.right());
+                let max_width = MAX_MENU_WIDTH.min(right - anchor.x);
 
-        let max_width = MAX_MENU_WIDTH.min(window.bounds().size.width - pos.x);
-
-        deferred(
-            editor_popover("code-action-menu", cx)
-                .absolute()
-                .left(pos.x)
-                .top(pos.y)
-                .max_w(max_width)
-                .min_w(px(120.))
-                .child(self.list.clone())
-                .child(
-                    canvas(
-                        move |bounds, _, cx| view.update(cx, |r, _| r.bounds = bounds),
-                        |_, _, _, _| {},
+                // A flex root measures to its contents; a block root would
+                // stretch its outside-click hitbox across the viewport.
+                div()
+                    .flex()
+                    .child(
+                        editor_popover("code-action-menu", cx)
+                            .test_support()
+                            .max_w(max_width)
+                            .min_w(px(120.))
+                            .child(List::new(&list).max_h(MAX_MENU_HEIGHT)),
                     )
-                    .absolute()
-                    .size_full(),
-                )
-                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                    this.hide(cx);
-                })),
-        )
+                    .on_mouse_down_out({
+                        let menu = menu.clone();
+                        move |_, _, cx: &mut App| {
+                            if let Some(menu) = menu.upgrade() {
+                                menu.update(cx, |menu, cx| menu.hide(cx));
+                            }
+                        }
+                    })
+                    .into_any_element()
+            },
+        ))
+        .with_priority(gpui_base::POPUP_PRIORITY)
+        .extend_beyond_window(cx)
         .into_any_element()
     }
 }

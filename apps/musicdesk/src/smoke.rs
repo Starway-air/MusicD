@@ -1,10 +1,11 @@
 //! Offline, debug-only UI fixture. Uses an isolated settings directory and no API key.
 use crate::*;
-use gpui::{Render, ScrollHandle, div};
+use gpui::{Render, ScrollHandle, div, rgb};
 use gpui_component::input::TextInput;
+use gpui_component::scroll::ScrollableElement;
 
 struct InputScrollProbe {
-    fields: [Entity<InputState>; 4],
+    fields: [Entity<crate::WrappedInputState>; 4],
     scrollers: [ScrollHandle; 4],
 }
 
@@ -38,7 +39,7 @@ impl Render for InputScrollProbe {
                             .h(px(152.))
                             .flex_none()
                             .track_scroll(scroller)
-                            .overflow_y_scroll()
+                            .overflow_y_scrollbar()
                             .child(div().h(px(26.)).child(name))
                             .child(
                                 div()
@@ -69,30 +70,24 @@ pub(crate) fn input_scroll_probe(cx: &mut App) {
             ..Default::default()
         },
         |window, cx| {
-            let short = cx.new(|cx| InputState::new(window, cx).default_value("Search"));
+            let short = ui::wrapped_input(window, cx, 1, 2, "Search");
             let fitted = ui::wrapped_input(window, cx, 1, 2, "Short text");
             let fixture = (0..40)
                 .map(|index| format!("Line {index}"))
                 .collect::<Vec<_>>()
                 .join("\n");
-            let fixed = cx.new(|cx| {
-                InputState::new(window, cx)
-                    .multi_line()
-                    .default_value(fixture.clone())
-            });
-            let growing = cx.new(|cx| {
-                InputState::new(window, cx)
-                    .auto_grow(1, 4)
-                    .default_value(fixture)
-            });
+            let fixed = ui::wrapped_input(window, cx, 4, 4, "Fixed overflow");
+            fixed.update(cx, |state, cx| state.set_value(fixture.clone(), window, cx));
+            let growing = ui::wrapped_input(window, cx, 1, 12, "AutoGrow overflow");
+            growing.update(cx, |state, cx| state.set_value(fixture, window, cx));
             let view = cx.new(|_| InputScrollProbe {
                 fields: [short, fitted, fixed, growing],
                 scrollers,
             });
-            cx.new(|cx| gpui_component::Root::new(view.into(), window, cx))
+            cx.new(|cx| gpui_component::Root::new(view, window, cx))
         },
     )
-    .expect("open input scroll probe");
+    .detach();
 }
 
 impl MusicDesk {
@@ -809,7 +804,7 @@ impl MusicDesk {
                         .timer(std::time::Duration::from_secs(1))
                         .await;
                     this.update_in(cx, |this, window, cx| {
-                        this.focus_handle.focus(window);
+                        this.focus_handle.focus(window, cx);
                         window.dispatch_action(
                             Box::new(crate::library_workspace::LibraryCommand {
                                 path: path.clone(),
@@ -830,7 +825,7 @@ impl MusicDesk {
                         );
                         assert_eq!(this.selected_library_path.as_ref(), Some(&path));
                         this.editor_open = false;
-                        this.focus_handle.focus(window);
+                        this.focus_handle.focus(window, cx);
                         window.dispatch_action(Box::new(crate::layout::SelectLibraryAll), cx);
                         cx.notify();
                     })
@@ -859,14 +854,14 @@ impl MusicDesk {
                 self.page = Page::Library;
                 self.library_filter
                     .update(cx, |s, cx| s.set_value("测试曲目 00", window, cx));
-                self.focus_handle.focus(window);
+                self.focus_handle.focus(window, cx);
                 self.select_all_library(window, cx);
                 assert_eq!(
                     self.selected_paths.len(),
                     10,
                     "Select All must respect the visible filter"
                 );
-                self.library_filter.focus_handle(cx).focus(window);
+                self.library_filter.focus_handle(cx).focus(window, cx);
                 self.library_filter
                     .update(cx, |s, cx| s.set_value("", window, cx));
                 self.select_all_library(window, cx);
@@ -875,7 +870,7 @@ impl MusicDesk {
                     10,
                     "Text-input focus must keep library selection intact"
                 );
-                self.focus_handle.focus(window);
+                self.focus_handle.focus(window, cx);
                 self.select_all_library(window, cx);
                 assert_eq!(self.selected_paths.len(), 160);
                 let path = self.library_paths[3].clone();
@@ -1535,13 +1530,13 @@ fn probe_action_picker_wheel(window: &Window, cx: &mut Context<MusicDesk>) {
             serde_json::from_slice(&std::fs::read(&layout).ok()?).ok()
         };
         let before = handle.update(cx, |_, window, cx| {
-            window.draw(cx).clear();
+            window.draw(cx).clear(cx);
             let before = snapshot()?;
             post_picker_wheel(window, &before, -240).then_some(before)
         }).ok().flatten();
         cx.background_executor().timer(std::time::Duration::from_millis(350)).await;
         let result = handle.update(cx, |_, window, cx| -> Option<serde_json::Value> {
-            window.draw(cx).clear();
+            window.draw(cx).clear(cx);
             let after = snapshot()?;
             let before = before?;
             let before_y = before["action-picker-row-0"]["y"].as_f64()?;

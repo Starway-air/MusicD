@@ -1,14 +1,30 @@
 [workspace]
 members = ["apps/musicdesk", "crates/musicdesk-plugin-sdk"]
+exclude = [
+    "vendor/gpui-component",
+    "vendor/gpui",
+    "vendor/gpui_platform_windows",
+    "vendor/gpui_renderer_d3d11",
+    "vendor/gpui-macros",
+    "vendor/gpui-pre-macros",
+]
 resolver = "2"
 
 [workspace.package]
-version = "1.1.5"
+version = "1.2.0"
 edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
-gpui = "0.2.2"
+gpui = "=0.3.0"
+
+[patch.crates-io]
+gpui-pre-macros = { path = "vendor/gpui-pre-macros" }
+gpui-macros = { path = "vendor/gpui-macros" }
+gpui = { path = "vendor/gpui" }
+gpui_platform_windows = { path = "vendor/gpui_platform_windows" }
+gpui_renderer_d3d11 = { path = "vendor/gpui_renderer_d3d11" }
+gpui-component = { path = "vendor/gpui-component" }
 
 # 便携版 Release：跨 crate 优化并去掉符号表，减小分发体积。
 # 保持 panic 策略为默认展开（GPUI 与依赖未做 abort 验证）。

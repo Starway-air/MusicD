@@ -1,78 +1,103 @@
 //! Window chrome and settings primitives adapted from quiet-md (MIT).
 //! See licenses/quiet-md-MIT.txt. Icons are Lucide (ISC), embedded in the exe.
+use gpui_component::scroll::ScrollableElement;
 
 use crate::{theme_color, theme_rgba};
 use gpui::{prelude::*, *};
-use gpui_component::{Selectable, StyledExt, popup_menu::PopupMenuExt, tooltip::Tooltip};
+use gpui_component::{Selectable, StyledExt, tooltip::Tooltip};
 use std::borrow::Cow;
 
 pub const HEADER_H: f32 = 48.;
 
-static ANIMATIONS_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+#[path = "ui/components.rs"]
+pub mod components;
+#[path = "ui/motion.rs"]
+pub mod motion;
+#[path = "ui/overlays.rs"]
+pub mod overlays;
+#[path = "ui/tokens.rs"]
+pub mod template_tokens;
+#[path = "ui/themes.rs"]
+pub mod themes;
+
+/// Compatibility surface for the existing MusicDesk pages. The starter
+/// component modules use `template_tokens` directly and retain Hsla values,
+/// while older pages continue to receive Rgba values from this module.
+pub mod tokens {
+    use super::template_tokens;
+    use gpui::{Background, Hsla, Rgba};
+
+    pub fn canvas() -> Rgba {
+        template_tokens::canvas().into()
+    }
+    pub fn raised() -> Rgba {
+        template_tokens::raised().into()
+    }
+    pub fn subtle() -> Rgba {
+        template_tokens::subtle().into()
+    }
+    pub fn inset() -> Rgba {
+        template_tokens::inset().into()
+    }
+    pub fn text() -> Rgba {
+        template_tokens::text().into()
+    }
+    pub fn text_secondary() -> Rgba {
+        template_tokens::text_secondary().into()
+    }
+    pub fn text_tertiary() -> Rgba {
+        template_tokens::text_tertiary().into()
+    }
+    pub fn border() -> Rgba {
+        template_tokens::border().into()
+    }
+    pub fn border_soft() -> Rgba {
+        template_tokens::border_soft().into()
+    }
+    pub fn accent() -> Rgba {
+        template_tokens::accent().into()
+    }
+    pub fn accent_fg() -> Rgba {
+        template_tokens::accent_fg().into()
+    }
+    pub fn accent_soft() -> Rgba {
+        template_tokens::accent_soft().into()
+    }
+    pub fn accent_line() -> Rgba {
+        template_tokens::accent_line().into()
+    }
+    pub fn danger() -> Rgba {
+        template_tokens::danger().into()
+    }
+    pub fn success() -> Rgba {
+        template_tokens::success().into()
+    }
+    pub fn sidebar_glass_bg() -> Background {
+        template_tokens::sidebar_glass_bg()
+    }
+    pub fn canvas_glass_bg() -> Hsla {
+        template_tokens::canvas_glass_bg()
+    }
+    pub fn set_theme_preset(preset: crate::settings::ThemePreset) {
+        template_tokens::set_theme_preset(preset);
+    }
+    pub fn set_glass_config(scope: crate::backdrop::GlassScope, sidebar: u8, canvas: u8) {
+        template_tokens::set_glass_config(scope, sidebar, canvas);
+    }
+    pub fn theme_color(light: u32, dark: u32) -> Hsla {
+        template_tokens::theme_color(light, dark)
+    }
+    pub fn theme_rgba(light: u32, dark: u32) -> Hsla {
+        template_tokens::theme_rgba(light, dark)
+    }
+}
 
 pub fn animations_enabled() -> bool {
-    ANIMATIONS_ENABLED.load(std::sync::atomic::Ordering::Relaxed)
+    template_tokens::animations_enabled()
 }
 
 pub fn set_animations_enabled(enabled: bool) {
-    ANIMATIONS_ENABLED.store(enabled, std::sync::atomic::Ordering::Relaxed);
-}
-
-/// Semantic palette. Every surface in the app resolves through these so the
-/// light and dark themes stay one design instead of a set of near-duplicate grays.
-pub mod tokens {
-    use super::{theme_color, theme_rgba};
-    use gpui::Rgba;
-
-    /// Page background behind cards.
-    pub fn canvas() -> Rgba {
-        theme_color(0xffffff, 0x1c1c1e)
-    }
-    /// Cards, dialogs and popovers.
-    pub fn raised() -> Rgba {
-        theme_color(0xffffff, 0x222326)
-    }
-    /// Hover fills, inputs and zebra rows.
-    pub fn subtle() -> Rgba {
-        theme_color(0xf5f6f8, 0x27282c)
-    }
-    /// Pressed/selected neutral fill.
-    pub fn inset() -> Rgba {
-        theme_color(0xeef0f2, 0x2e3034)
-    }
-    pub fn text() -> Rgba {
-        theme_color(0x202124, 0xf2f3f4)
-    }
-    pub fn text_secondary() -> Rgba {
-        theme_color(0x6b6e73, 0xa3a6aa)
-    }
-    pub fn text_tertiary() -> Rgba {
-        theme_color(0x8d9096, 0x7f838a)
-    }
-    pub fn border() -> Rgba {
-        theme_rgba(0x00000014, 0xffffff16)
-    }
-    pub fn border_soft() -> Rgba {
-        theme_rgba(0x0000000d, 0xffffff10)
-    }
-    pub fn accent() -> Rgba {
-        theme_color(0x3a85f7, 0x8ab4ff)
-    }
-    pub fn accent_fg() -> Rgba {
-        theme_color(0xffffff, 0x15181e)
-    }
-    pub fn accent_soft() -> Rgba {
-        theme_color(0xeaf1fd, 0x1e2a3c)
-    }
-    pub fn accent_line() -> Rgba {
-        theme_color(0xcbdcf8, 0x2f4460)
-    }
-    pub fn danger() -> Rgba {
-        theme_color(0xd85656, 0xf0736f)
-    }
-    pub fn success() -> Rgba {
-        theme_color(0x2b9c73, 0x49c08c)
-    }
+    template_tokens::set_animations_enabled(enabled)
 }
 
 /// Shared geometry so controls, cards and page chrome line up.
@@ -259,7 +284,7 @@ impl<E: InteractiveElement> TitleBarExt for E {}
 pub fn icon_button(
     id: impl Into<ElementId>,
     name: &'static str,
-    label: impl Into<SharedString>,
+    label: impl Into<SharedString> + 'static,
 ) -> Stateful<Div> {
     icon_button_active(id, name, label, false)
 }
@@ -323,51 +348,10 @@ pub fn app_icon_hover_button(
 pub fn icon_button_active(
     id: impl Into<ElementId>,
     name: &'static str,
-    label: impl Into<SharedString>,
+    label: impl Into<SharedString> + 'static,
     active: bool,
 ) -> Stateful<Div> {
-    let label: SharedString = label.into();
-    let fg = if active {
-        tokens::accent()
-    } else {
-        tokens::text_secondary()
-    };
-    let bg = if active {
-        tokens::accent_soft()
-    } else {
-        gpui::transparent_black().into()
-    };
-    div()
-        .id(id)
-        .no_drag()
-        .size(px(metrics::CONTROL_H_SM))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(metrics::RADIUS_CONTROL))
-        .border_1()
-        .border_color(if active {
-            tokens::accent_line()
-        } else {
-            gpui::transparent_black().into()
-        })
-        .bg(bg)
-        .cursor_pointer()
-        .hover(|style| {
-            style.bg(if active {
-                tokens::accent_soft()
-            } else {
-                tokens::subtle()
-            })
-        })
-        .active(|style| style.bg(tokens::inset()))
-        .child(icon(name, 16., fg))
-        .tooltip(move |_, cx| {
-            let text = label.clone();
-            cx.new(|_| gpui_component::tooltip::Tooltip::new(text))
-                .into()
-        })
+    components::icon_button_active(id, name, label, active).no_drag()
 }
 
 /// Primary accent-filled icon button (`28x28` default, `CONTROL_H_SM`), with clear disabled state.
@@ -378,35 +362,20 @@ pub fn icon_button_primary(
     enabled: bool,
 ) -> Stateful<Div> {
     let label: SharedString = label.into();
-    let fg = if enabled {
-        tokens::accent_fg()
-    } else {
-        tokens::text_tertiary()
-    };
-    div()
-        .id(id)
+    components::primary_button(id, name, label.clone())
         .no_drag()
-        .size(px(metrics::CONTROL_H_SM))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(metrics::RADIUS_CONTROL))
-        .bg(if enabled {
-            tokens::accent()
-        } else {
-            tokens::subtle()
-        })
+        .h(px(metrics::CONTROL_H_SM))
+        .w_auto()
+        .px(px(10.))
+        .gap(px(6.))
+        .when(enabled, |d| d.cursor_pointer())
         .when(!enabled, |d| {
-            d.border_1().border_color(tokens::border_soft())
-        })
-        .when(enabled, |d| d.cursor_pointer().hover(|s| s.opacity(0.9)))
-        .when(!enabled, |d| d.cursor_default())
-        .child(icon(name, 16., fg))
-        .tooltip(move |_, cx| {
-            let text = label.clone();
-            cx.new(|_| gpui_component::tooltip::Tooltip::new(text))
-                .into()
+            d.cursor_default().bg(tokens::subtle()).child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(tokens::text_tertiary())
+                    .child(label),
+            )
         })
 }
 
@@ -414,34 +383,14 @@ pub fn icon_button_primary(
 pub fn icon_button_danger(
     id: impl Into<ElementId>,
     name: &'static str,
-    label: impl Into<SharedString>,
+    label: impl Into<SharedString> + 'static,
 ) -> Stateful<Div> {
-    let label: SharedString = label.into();
-    div()
-        .id(id)
-        .no_drag()
-        .size(px(metrics::CONTROL_H_SM))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(metrics::RADIUS_CONTROL))
-        .border_1()
-        .border_color(tokens::border_soft())
-        .bg(gpui::transparent_black())
-        .cursor_pointer()
-        .hover(|s| s.bg(tokens::subtle()).border_color(tokens::danger()))
-        .active(|s| s.bg(tokens::inset()))
-        .child(icon(name, 16., tokens::danger()))
-        .tooltip(move |_, cx| {
-            let text = label.clone();
-            cx.new(|_| gpui_component::tooltip::Tooltip::new(text))
-                .into()
-        })
+    components::icon_button_danger(id, name, label).no_drag()
 }
 
-pub const WINDOW_CONTROLS_INSET: f32 = 158.;
+pub const WINDOW_CONTROLS_INSET: f32 = 150.;
 pub const MACOS_TRAFFIC_LIGHT_INSET: f32 = 82.;
+const WINDOW_CONTROL_WIDTH: f32 = 46.;
 
 pub fn window_controls(window: &Window) -> Option<Div> {
     if cfg!(target_os = "macos") {
@@ -450,53 +399,59 @@ pub fn window_controls(window: &Window) -> Option<Div> {
     let button = |id: &'static str, area: WindowControlArea, name: &'static str| {
         div()
             .id(id)
-            .size(px(28.))
-            .mx(px(7.))
-            .rounded(px(8.))
+            .w(px(WINDOW_CONTROL_WIDTH))
+            .h(px(HEADER_H))
             .flex_none()
             .flex()
             .items_center()
             .justify_center()
             .cursor_pointer()
             .occlude()
-            .when(cfg!(target_os = "windows"), |d| d.window_control_area(area))
-            .when(cfg!(target_os = "linux"), |d| {
-                d.no_drag().on_click(move |_, window, cx| match area {
+            .when(cfg!(target_os = "windows"), |button| {
+                button.window_control_area(area)
+            })
+            .when(!cfg!(target_os = "windows"), |button| {
+                button.on_click(move |_, window, _| match area {
                     WindowControlArea::Min => window.minimize_window(),
                     WindowControlArea::Max => window.zoom_window(),
                     WindowControlArea::Close => window.remove_window(),
-                    WindowControlArea::Drag => {
-                        let _ = cx;
-                    }
+                    WindowControlArea::Drag => {}
                 })
             })
+            .group("window-close-control")
             .hover(move |style| {
                 if area == WindowControlArea::Close {
-                    style.bg(theme_rgba(0xe5484d18, 0xe5484d40))
+                    style.bg(gpui::rgb(0xe81123))
                 } else {
-                    style.bg(theme_rgba(0x0000000d, 0xffffff14))
+                    style.bg(theme_rgba(0x0000000f, 0xffffff12))
                 }
             })
-            .child(icon(name, 17., theme_color(0x5d6064, 0xb8babc)))
+            .child(
+                icon(
+                    name,
+                    if area == WindowControlArea::Min {
+                        10.
+                    } else {
+                        13.
+                    },
+                    theme_color(0x5d6064, 0xb8babc),
+                )
+                .when(area == WindowControlArea::Close, |glyph| {
+                    glyph.group_hover("window-close-control", |style| {
+                        style.text_color(gpui::rgb(0xffffff))
+                    })
+                }),
+            )
     };
     Some(
         div()
             .absolute()
             .top_0()
-            .right(px(7.))
+            .right_0()
             .h(px(HEADER_H))
             .flex()
             .items_center()
             .title_bar()
-            .child(
-                div()
-                    .relative()
-                    .mx(px(12.))
-                    .w(px(1.))
-                    .h(px(18.))
-                    .bg(theme_rgba(0x00000010, 0xffffff18))
-                    .children(layout_probe("window-controls-divider")),
-            )
             .child(button("window-minimize", WindowControlArea::Min, "minus"))
             .child(button(
                 "window-maximize",
@@ -586,45 +541,12 @@ pub fn toggle_button(
     label: &'static str,
     active: bool,
 ) -> Stateful<Div> {
-    div()
-        .id(id)
-        .no_drag()
-        .size(px(metrics::CONTROL_H_SM))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(metrics::RADIUS_CONTROL))
-        .cursor_pointer()
-        .when(active, |d| d.bg(tokens::accent_soft()))
-        .hover(|style| style.bg(tokens::subtle()))
-        .child(icon(
-            name,
-            17.,
-            if active {
-                tokens::accent()
-            } else {
-                tokens::text_secondary()
-            },
-        ))
-        .tooltip(move |_, cx| {
-            cx.new(|_| gpui_component::tooltip::Tooltip::new(label))
-                .into()
-        })
+    components::icon_button_active(id, name, label, active).no_drag()
 }
 
 /// Neutral inset that groups related toggle buttons into one control.
 pub fn control_track() -> Div {
-    div()
-        .flex_none()
-        .flex()
-        .items_center()
-        .gap(px(2.))
-        .p(px(3.))
-        .rounded(px(9.))
-        .border_1()
-        .border_color(tokens::border_soft())
-        .bg(tokens::subtle())
+    components::control_track()
 }
 
 /// Field shell for a text input that sits inside a form (not a settings card row).
@@ -700,33 +622,7 @@ pub fn track_segment(
     text: impl Into<SharedString>,
     active: bool,
 ) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .h(px(24.))
-        .px(px(10.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(7.))
-        .cursor_pointer()
-        .text_size(px(12.))
-        .line_height(px(16.))
-        .when(active, |d| {
-            d.bg(tokens::raised())
-                .border_1()
-                .border_color(tokens::border())
-                .text_color(tokens::text())
-                .font_weight(FontWeight::MEDIUM)
-                .shadow_sm()
-        })
-        .when(!active, |d| {
-            d.text_color(tokens::text_secondary()).hover(|s| {
-                s.bg(theme_rgba(0x00000008, 0xffffff0d))
-                    .text_color(tokens::text())
-            })
-        })
-        .child(text.into())
+    components::track_segment(id, text, active)
 }
 
 /// Fixed page footer. Left status text, optional trailing controls.
@@ -756,30 +652,17 @@ pub fn status_bar(text: impl Into<SharedString>, right: Vec<AnyElement>) -> Div 
 
 /// Full-window scrim behind a modal. Owns the click blocker and the centering.
 pub fn modal_scrim(id: impl Into<ElementId>) -> Stateful<Div> {
-    div()
-        .id(id)
-        .absolute()
-        .inset_0()
-        .occlude()
-        .flex()
-        .items_center()
-        .justify_center()
-        .p(px(24.))
-        .bg(theme_rgba(0x0000004d, 0x000000aa))
+    overlays::modal_scrim(id)
 }
 
 /// Panel shell for every modal: raised surface, dialog radius and one shadow.
 pub fn dialog_panel() -> Div {
-    div()
+    components::elevated_surface(div())
         .relative()
         .flex()
         .flex_col()
         .min_h_0()
         .rounded(px(metrics::RADIUS_DIALOG))
-        .border_1()
-        .border_color(tokens::border())
-        .bg(tokens::raised())
-        .shadow_lg()
         .overflow_hidden()
 }
 
@@ -1019,7 +902,7 @@ pub fn fade_box(id: impl Into<ElementId>, anim_seq: usize, child: impl IntoEleme
 /// assembly identical instead of copying the same four children per list.
 pub fn list_viewport(
     motion: &crate::smooth_scroll::Smooth,
-    bar: &gpui_component::scroll::ScrollbarState,
+    bar: &(),
     handle: &gpui::UniformListScrollHandle,
     probe: Option<&'static str>,
     overlay: Option<AnyElement>,
@@ -1223,122 +1106,24 @@ impl Selectable for SelectButton {
     }
 }
 
-impl PopupMenuExt for SelectButton {}
-
 impl RenderOnce for SelectButton {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         if self.icon_only {
-            let fg = if self.selected {
-                tokens::accent()
-            } else {
-                tokens::text_secondary()
-            };
-            let mut btn = div()
-                .id(self.id)
+            let glyph = self.leading_icon.unwrap_or("chevron-down");
+            let tip = self.tooltip_text.unwrap_or("展开选项");
+            return components::icon_button_active(self.id, glyph, tip, self.selected)
                 .no_drag()
-                .size(px(metrics::CONTROL_H_SM))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(metrics::RADIUS_CONTROL))
-                .cursor_pointer()
-                .when(self.selected, |d| {
-                    d.bg(tokens::accent_soft())
-                        .border_1()
-                        .border_color(tokens::accent_line())
-                })
-                .hover(|s| {
-                    s.bg(if self.selected {
-                        tokens::accent_soft()
-                    } else {
-                        tokens::subtle()
-                    })
-                })
-                .active(|s| s.bg(tokens::inset()))
-                .children(self.leading_icon.map(|glyph| icon(glyph, 16., fg)));
-            if let Some(tip) = self.tooltip_text {
-                btn = btn.tooltip(move |_, cx| cx.new(|_| Tooltip::new(tip)).into());
-            }
-            return btn.refine_style(&self.style);
+                .refine_style(&self.style);
         }
-
-        let height = if self.compact {
-            metrics::CONTROL_H_SM
-        } else {
-            metrics::CONTROL_H
-        };
-        let fg = if self.selected {
-            tokens::accent()
-        } else {
-            tokens::text()
-        };
-        let icon_fg = if self.selected {
-            tokens::accent()
-        } else {
-            tokens::text_secondary()
-        };
-        let mut btn = div()
-            .id(self.id)
-            .no_drag()
-            .flex_none()
-            .h(px(height))
-            .px(px(if self.compact { 9. } else { 10. }))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(6.))
-            .rounded(px(metrics::RADIUS_CONTROL))
-            .border_1()
-            .border_color(if self.selected {
-                tokens::accent_line()
-            } else {
-                tokens::border()
-            })
-            .bg(if self.selected {
-                tokens::accent_soft()
-            } else {
-                tokens::raised()
-            })
-            .cursor_pointer()
-            .hover(|s| {
-                s.bg(if self.selected {
-                    tokens::accent_soft()
+        let label = self.label.unwrap_or_else(|| SharedString::from("选择"));
+        let mut btn =
+            components::select_trigger_with_icon(self.id, label, self.leading_icon, self.selected)
+                .no_drag()
+                .h(px(if self.compact {
+                    metrics::CONTROL_H_SM
                 } else {
-                    tokens::subtle()
-                })
-                .border_color(tokens::accent_line())
-            })
-            .active(|s| s.bg(tokens::inset()))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .children(self.leading_icon.map(|glyph| icon(glyph, 14., icon_fg)))
-                    .children(self.label.map(|text| {
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(if self.compact { 12. } else { 13. }))
-                            .line_height(px(18.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(fg)
-                            .truncate()
-                            .child(text)
-                    })),
-            )
-            .child(chevron_indicator(
-                self.selected,
-                12.,
-                if self.selected {
-                    tokens::accent()
-                } else {
-                    tokens::text_tertiary()
-                },
-            ));
+                    metrics::CONTROL_H
+                }));
         if let Some(tip) = self.tooltip_text {
             btn = btn.tooltip(move |_, cx| cx.new(|_| Tooltip::new(tip)).into());
         }
@@ -1444,11 +1229,14 @@ impl TransitionState {
     }
 }
 
-pub fn filter_popover(corner: Corner, panel: AnyElement) -> Div {
+pub fn filter_popover(corner: Anchor, panel: AnyElement) -> Div {
     let mut anchor = div().absolute().size_0().top(relative(1.));
     anchor = match corner {
-        Corner::TopRight | Corner::BottomRight => anchor.right_0(),
-        Corner::TopLeft | Corner::BottomLeft => anchor.left_0(),
+        Anchor::TopRight | Anchor::BottomRight => anchor.right_0(),
+        Anchor::TopLeft | Anchor::BottomLeft => anchor.left_0(),
+        Anchor::TopCenter | Anchor::BottomCenter | Anchor::LeftCenter | Anchor::RightCenter => {
+            anchor.left_0()
+        }
     };
     anchor.child(
         deferred(
@@ -1493,7 +1281,7 @@ pub fn popover_down_caret() -> impl IntoElement {
     .flex_none()
 }
 
-pub fn horizontal_wheel_delta(event: &ScrollWheelEvent) -> Option<Pixels> {
+pub fn horizontal_wheel_delta(event: &ScrollEvent) -> Option<Pixels> {
     let delta = event.delta.pixel_delta(px(28.));
     if event.modifiers.shift {
         Some(if delta.x.is_zero() { delta.y } else { delta.x })
@@ -1771,7 +1559,7 @@ pub fn grouped_source_filter_panel(
             div()
                 .id(id)
                 .max_h(px(330.))
-                .overflow_y_scroll()
+                .overflow_y_scrollbar()
                 .p(px(10.))
                 .flex()
                 .flex_col()
@@ -1844,80 +1632,7 @@ pub fn choice_chip(
     title: impl Into<SharedString>,
     selected: bool,
 ) -> Stateful<Div> {
-    let title: SharedString = title.into();
-    div()
-        .id(id)
-        .flex_none()
-        .min_h(px(28.))
-        .px(px(10.))
-        .py(px(4.))
-        .rounded(px(8.))
-        .border_1()
-        .border_color(if selected {
-            tokens::accent_line()
-        } else {
-            tokens::border()
-        })
-        .bg(if selected {
-            tokens::accent_soft()
-        } else {
-            tokens::subtle()
-        })
-        .hover(|s| {
-            s.bg(if selected {
-                tokens::accent_soft()
-            } else {
-                tokens::inset()
-            })
-            .border_color(if selected {
-                tokens::accent_line()
-            } else {
-                theme_rgba(0x00000028, 0xffffff2e)
-            })
-        })
-        .cursor_pointer()
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .child(
-            div()
-                .size(px(14.))
-                .flex_none()
-                .rounded_full()
-                .border_1()
-                .border_color(if selected {
-                    tokens::accent()
-                } else {
-                    theme_rgba(0x00000038, 0xffffff40)
-                })
-                .bg(if selected {
-                    tokens::accent()
-                } else {
-                    tokens::canvas()
-                })
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(selected, |d| {
-                    d.child(div().size(px(5.)).rounded_full().bg(tokens::accent_fg()))
-                }),
-        )
-        .child(
-            div()
-                .text_size(px(12.))
-                .line_height(px(16.))
-                .font_weight(if selected {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(if selected {
-                    tokens::accent()
-                } else {
-                    tokens::text()
-                })
-                .child(title),
-        )
+    components::track_segment(id, title, selected)
 }
 
 /// Compact pill-style checkbox item for multi-choice ("多选多") and grouped source filters.
@@ -1926,80 +1641,7 @@ pub fn filter_chip(
     title: impl Into<SharedString>,
     checked: bool,
 ) -> Stateful<Div> {
-    let title: SharedString = title.into();
-    div()
-        .id(id)
-        .flex_none()
-        .min_h(px(28.))
-        .px(px(10.))
-        .py(px(4.))
-        .rounded(px(8.))
-        .border_1()
-        .border_color(if checked {
-            tokens::accent_line()
-        } else {
-            tokens::border()
-        })
-        .bg(if checked {
-            tokens::accent_soft()
-        } else {
-            tokens::subtle()
-        })
-        .hover(|s| {
-            s.bg(if checked {
-                tokens::accent_soft()
-            } else {
-                tokens::inset()
-            })
-            .border_color(if checked {
-                tokens::accent_line()
-            } else {
-                theme_rgba(0x00000028, 0xffffff2e)
-            })
-        })
-        .cursor_pointer()
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .child(
-            div()
-                .size(px(14.))
-                .flex_none()
-                .rounded(px(4.))
-                .border_1()
-                .border_color(if checked {
-                    tokens::accent()
-                } else {
-                    theme_rgba(0x00000038, 0xffffff40)
-                })
-                .bg(if checked {
-                    tokens::accent()
-                } else {
-                    tokens::canvas()
-                })
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(checked, |d| {
-                    d.child(icon("check", 10.5, tokens::accent_fg()))
-                }),
-        )
-        .child(
-            div()
-                .text_size(px(12.))
-                .line_height(px(16.))
-                .font_weight(if checked {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(if checked {
-                    tokens::accent()
-                } else {
-                    tokens::text()
-                })
-                .child(title),
-        )
+    components::checkbox_row(id, title, checked)
 }
 
 /// Crisp bordered check-toggle button ("勾选开启") unifying boolean toggles across forms and modals.
@@ -2008,237 +1650,24 @@ pub fn check_toggle(
     title: impl Into<SharedString>,
     checked: bool,
 ) -> Stateful<Div> {
-    let title: SharedString = title.into();
-    let checkbox = div()
-        .size(px(15.))
-        .flex_none()
-        .rounded(px(4.))
-        .border_1()
-        .border_color(if checked {
-            tokens::accent()
-        } else {
-            theme_rgba(0x00000038, 0xffffff40)
-        })
-        .bg(if checked {
-            tokens::accent()
-        } else {
-            tokens::canvas()
-        })
-        .flex()
-        .items_center()
-        .justify_center()
-        .when(checked, |d| {
-            d.child(icon("check", 11., tokens::accent_fg()))
-        });
-    if title.is_empty() {
-        return div()
-            .id(id)
-            .flex_none()
-            .size(px(metrics::CONTROL_H_SM))
-            .rounded(px(metrics::RADIUS_CONTROL))
-            .border_1()
-            .border_color(if checked {
-                tokens::accent_line()
-            } else {
-                tokens::border()
-            })
-            .bg(if checked {
-                tokens::accent_soft()
-            } else {
-                tokens::subtle()
-            })
-            .hover(|s| {
-                s.bg(if checked {
-                    tokens::accent_soft()
-                } else {
-                    tokens::inset()
-                })
-                .border_color(if checked {
-                    tokens::accent_line()
-                } else {
-                    theme_rgba(0x00000028, 0xffffff2e)
-                })
-            })
-            .cursor_pointer()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(checkbox);
-    }
-    div()
-        .id(id)
-        .flex_none()
-        .min_h(px(30.))
-        .px(px(10.))
-        .py(px(4.))
-        .rounded(px(metrics::RADIUS_CONTROL))
-        .border_1()
-        .border_color(if checked {
-            tokens::accent_line()
-        } else {
-            tokens::border()
-        })
-        .bg(if checked {
-            tokens::accent_soft()
-        } else {
-            tokens::subtle()
-        })
-        .hover(|s| {
-            s.bg(if checked {
-                tokens::accent_soft()
-            } else {
-                tokens::inset()
-            })
-            .border_color(if checked {
-                tokens::accent_line()
-            } else {
-                theme_rgba(0x00000028, 0xffffff2e)
-            })
-        })
-        .cursor_pointer()
-        .flex()
-        .items_center()
-        .gap(px(7.))
-        .child(checkbox)
-        .child(
-            div()
-                .text_size(px(12.5))
-                .line_height(px(18.))
-                .font_weight(if checked {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(if checked {
-                    tokens::accent()
-                } else {
-                    tokens::text()
-                })
-                .child(title),
-        )
+    components::checkbox_row(id, title, checked)
 }
 /// Empty-state block: restrained glyph in a soft disc, one line, one hint.
 pub fn empty_state(glyph: &'static str, title: &'static str, desc: &'static str) -> Div {
-    div()
-        .size_full()
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap(px(6.))
-        .p(px(24.))
-        .child(
-            div()
-                .size(px(56.))
-                .flex_none()
-                .rounded_full()
-                .bg(tokens::subtle())
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon(glyph, 24., tokens::text_tertiary())),
-        )
-        .child(
-            div()
-                .mt(px(8.))
-                .text_size(px(14.))
-                .line_height(px(20.))
-                .font_weight(FontWeight::MEDIUM)
-                .child(title),
-        )
-        .child(
-            div()
-                .text_size(px(12.))
-                .line_height(px(18.))
-                .text_color(tokens::text_secondary())
-                .text_center()
-                .child(desc),
-        )
+    components::empty_state(glyph, title, desc, None).size_full()
 }
 
 pub fn group(title: Option<&'static str>, rows: Vec<AnyElement>) -> Div {
-    let count = rows.len();
-    div()
-        .w_full()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap(px(8.))
-        .children(title.map(|title| {
-            div()
-                .w_full()
-                .px(px(4.))
-                .text_size(px(13.))
-                .line_height(px(18.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(tokens::text_secondary())
-                .child(title)
-        }))
-        .child(
-            div()
-                .w_full()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .rounded(px(metrics::RADIUS_CARD))
-                .border_1()
-                .border_color(tokens::border_soft())
-                .bg(tokens::raised())
-                .overflow_hidden()
-                .children(rows.into_iter().enumerate().map(move |(i, row)| {
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .when(i + 1 < count, |d| {
-                            d.border_b_1().border_color(tokens::border_soft())
-                        })
-                        .child(row)
-                })),
-        )
+    components::group(title, rows)
 }
 
 pub fn row(title: impl Into<SharedString>, desc: Option<String>, control: impl IntoElement) -> Div {
     let title: SharedString = title.into();
     let probe = format!("settings-control:{title}");
     div()
-        .w_full()
-        .min_w_0()
-        .min_h(px(54.))
-        .px(px(16.))
-        .py(px(12.))
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(20.))
-        .child(
-            div()
-                .flex_1()
-                .flex_basis(px(0.))
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(2.))
-                .child(div().text_size(px(13.)).line_height(px(20.)).child(title))
-                .children(desc.map(|text| {
-                    div()
-                        .text_size(px(12.))
-                        .line_height(px(18.))
-                        .text_color(tokens::text_secondary())
-                        .child(text)
-                })),
-        )
-        .child(
-            div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .relative()
-                .children(layout_probe(probe))
-                .child(control),
-        )
+        .relative()
+        .child(components::row(title, desc, control))
+        .children(layout_probe(probe))
 }
 
 pub fn checkbox(
@@ -2246,112 +1675,14 @@ pub fn checkbox(
     title: impl Into<SharedString>,
     checked: bool,
 ) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .min_h(px(30.))
-        .px(px(6.))
-        .py(px(2.))
-        .rounded(px(6.))
-        .hover(|s| s.bg(tokens::subtle()))
-        .flex()
-        .items_center()
-        .gap(px(7.))
-        .cursor_pointer()
-        .child(
-            div()
-                .size(px(15.))
-                .flex_none()
-                .rounded(px(4.))
-                .border_1()
-                .border_color(if checked {
-                    tokens::accent()
-                } else {
-                    theme_rgba(0x00000038, 0xffffff40)
-                })
-                .bg(if checked {
-                    tokens::accent()
-                } else {
-                    tokens::canvas()
-                })
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(checked, |d| {
-                    d.child(icon("check", 11., tokens::accent_fg()))
-                }),
-        )
-        .child(
-            div()
-                .text_size(px(12.5))
-                .font_weight(if checked {
-                    FontWeight::MEDIUM
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(if checked {
-                    tokens::text()
-                } else {
-                    tokens::text_secondary()
-                })
-                .child(title.into()),
-        )
+    components::checkbox_row(id, title, checked)
 }
 pub fn switch(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .w(px(36.))
-        .h(px(20.))
-        .p(px(2.))
-        .rounded_full()
-        .border_1()
-        .cursor_pointer()
-        .flex()
-        .items_center()
-        .when(on, |d| {
-            d.bg(tokens::accent())
-                .border_color(tokens::accent())
-                .justify_end()
-        })
-        .when(!on, |d| {
-            d.bg(theme_rgba(0x0000001e, 0xffffff24))
-                .border_color(theme_rgba(0x00000026, 0xffffff32))
-                .hover(|s| s.bg(theme_rgba(0x0000002a, 0xffffff32)))
-                .justify_start()
-        })
-        .child(
-            div()
-                .size(px(14.))
-                .rounded_full()
-                .bg(gpui::white())
-                .shadow_sm(),
-        )
+    components::toggle(id, on)
 }
 
 pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
-    div()
-        .id(id)
-        .no_drag()
-        .flex_none()
-        .h(px(metrics::CONTROL_H))
-        .px(px(12.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .gap(px(6.))
-        .rounded(px(metrics::RADIUS_CONTROL))
-        .cursor_pointer()
-        .bg(tokens::raised())
-        .border_1()
-        .border_color(tokens::border())
-        .hover(|style| style.bg(tokens::subtle()))
-        .active(|style| style.bg(tokens::inset()))
-        .text_size(px(13.))
-        .line_height(px(18.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(tokens::text())
-        .child(label.into())
+    components::text_button(id, label)
 }
 
 /// Consistent restrained primary action, with a stable hit target and leading glyph.
@@ -2369,43 +1700,27 @@ pub fn primary_button_state(
     label: impl Into<SharedString>,
     enabled: bool,
 ) -> Stateful<Div> {
-    div()
-        .id(id)
-        .no_drag()
-        .flex_none()
-        .h(px(metrics::PRIMARY_H))
-        .px(px(16.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .gap(px(8.))
-        .rounded(px(metrics::RADIUS_CONTROL))
-        .when(enabled, |d| d.cursor_pointer())
-        .when(!enabled, |d| d.cursor_default())
-        .bg(if enabled {
-            tokens::accent()
-        } else {
-            tokens::subtle()
-        })
-        .text_color(if enabled {
-            theme_color(0xffffff, 0x1a1b1e)
-        } else {
-            tokens::text_tertiary()
-        })
-        .when(enabled, |d| d.hover(|s| s.opacity(0.9)))
-        .text_size(px(13.))
-        .line_height(px(20.))
-        .font_weight(FontWeight::MEDIUM)
-        .child(icon(
-            name,
-            16.,
-            if enabled {
-                theme_color(0xffffff, 0x1a1b1e)
-            } else {
-                tokens::text_tertiary()
-            },
-        ))
-        .child(label.into())
+    let label: SharedString = label.into();
+    if enabled {
+        components::primary_button(id, name, label.clone())
+            .h(px(metrics::PRIMARY_H))
+            .w_auto()
+            .px(px(16.))
+            .gap(px(8.))
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(label),
+            )
+    } else {
+        components::text_button(id, label)
+            .h(px(metrics::PRIMARY_H))
+            .cursor_default()
+            .bg(tokens::subtle())
+            .text_color(tokens::text_tertiary())
+            .child(icon(name, 16., tokens::text_tertiary()))
+    }
 }
 
 /// quiet-md's MIT toast geometry: centered card, status circle and short tail fade.
@@ -2415,71 +1730,7 @@ pub fn toast(
     started: std::time::Instant,
     window: &mut Window,
 ) -> Option<AnyElement> {
-    let elapsed = started.elapsed().as_secs_f32();
-    if elapsed >= 3. {
-        return None;
-    }
-    let animated = animations_enabled();
-    // 120ms fade in, hold, 300ms fade out when animations are enabled.
-    let (opacity, rise) = if animated && elapsed < 0.12 {
-        window.request_animation_frame();
-        let progress = elapsed / 0.12;
-        (progress, (1. - progress) * -4.)
-    } else if animated && elapsed > 2.7 {
-        window.request_animation_frame();
-        ((3. - elapsed) / 0.3, 0.)
-    } else {
-        (1., 0.)
-    };
-    let card = div()
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .max_w(window.viewport_size().width - px(48.))
-        .px(px(14.))
-        .py(px(10.))
-        .mt(px(rise))
-        .rounded(px(metrics::RADIUS_CARD))
-        .bg(tokens::raised())
-        .border_1()
-        .border_color(tokens::border())
-        .shadow_md()
-        .text_size(px(13.))
-        .line_height(px(20.))
-        .text_color(tokens::text())
-        .child(
-            div()
-                .size(px(16.))
-                .flex_none()
-                .rounded_full()
-                .bg(if error {
-                    tokens::danger()
-                } else {
-                    tokens::success()
-                })
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon(if error { "x" } else { "check" }, 10., white())),
-        )
-        .child(div().min_w_0().child(message));
-    Some(
-        deferred(
-            anchored()
-                .position_mode(AnchoredPositionMode::Window)
-                .position(point(px(0.), px(32.)))
-                .child(
-                    div()
-                        .w(window.viewport_size().width)
-                        .flex()
-                        .justify_center()
-                        .opacity(opacity)
-                        .child(card),
-                ),
-        )
-        .with_priority(20)
-        .into_any_element(),
-    )
+    overlays::toast(message, error, started, window).map(IntoElement::into_any_element)
 }
 
 /// Optional debug-only layout evidence. Never enabled for a normal user session.
@@ -2509,23 +1760,7 @@ pub fn icon_text_button(
     name: &'static str,
     text: impl Into<SharedString>,
 ) -> Stateful<Div> {
-    div()
-        .id(id)
-        .h(px(metrics::CONTROL_H_SM))
-        .px(px(10.))
-        .rounded(px(metrics::RADIUS_CONTROL))
-        .flex_none()
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .text_size(px(12.))
-        .line_height(px(16.))
-        .text_color(tokens::text_secondary())
-        .cursor_pointer()
-        .hover(|s| s.bg(tokens::subtle()).text_color(tokens::text()))
-        .active(|s| s.bg(tokens::inset()))
-        .child(icon(name, 14., tokens::text_secondary()))
-        .child(text.into())
+    components::icon_text_button(id, name, text)
 }
 
 /// Navigation rows own their entire hit area; the chevron is decorative.
@@ -2544,7 +1779,7 @@ pub fn navigation_row(
     .hover(|d| d.bg(theme_rgba(0x00000006, 0xffffff08)))
 }
 
-/// Auto-growing wrapped `InputState` (`min_rows..=max_rows`).
+/// Auto-growing `TextareaState` (`min_rows..=max_rows`).
 ///
 /// In `gpui-component 0.3.1`, `SingleLine` inputs keep `scroll_size.width = 0`
 /// and clamp `offset.x` to 0, preventing horizontal scrolling past box width.
@@ -2555,12 +1790,12 @@ pub fn wrapped_input(
     min_rows: usize,
     max_rows: usize,
     placeholder: impl Into<SharedString>,
-) -> Entity<gpui_component::input::InputState> {
+) -> Entity<gpui_component::input::TextareaState> {
     let placeholder: SharedString = placeholder.into();
     let min_rows = min_rows.max(1);
-    let max_rows = max_rows.max(min_rows);
+    let _max_rows = max_rows.max(min_rows);
     cx.new(|cx| {
-        gpui_component::input::InputState::new(window, cx)
+        gpui_component::input::TextareaState::new(window, cx)
             .auto_grow(min_rows, max_rows)
             .placeholder(placeholder)
     })
@@ -2568,7 +1803,7 @@ pub fn wrapped_input(
 
 /// Removes CR/LF line breaks inserted by paste or Enter for logically single-line fields.
 pub fn normalize_wrapped_single_line(
-    entity: &Entity<gpui_component::input::InputState>,
+    entity: &Entity<gpui_component::input::TextareaState>,
     window: &mut Window,
     cx: &mut App,
 ) -> bool {

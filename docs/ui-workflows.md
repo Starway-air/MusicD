@@ -1,10 +1,14 @@
 # UI 工作流
 
+## 模板 UI 验收基线
+
+外观设置使用二级主题库承载 12 套主题预设。主题、玻璃范围、Windows 材质、侧栏透明度和主画布透明度由共享 UI 组件渲染，设置页、主题库和命令面板沿用同一套玻璃表面与弹窗层级。Windows 最大化占用显示器工作区并保留任务栏，恢复操作保留普通窗口尺寸。
+
 本文描述当前界面行为。模块与异步边界见 [architecture.md](architecture.md)，字段和歌词格式见 [lyrics-and-sources.md](lyrics-and-sources.md)，当前验收状态见 [handoff.md](handoff.md)。
 
 ## 视觉与组件规范
 
-所有页面共用 `ui.rs` 的设计 token，不在页面内自建颜色和尺寸：
+所有页面共用 `ui.rs` 的设计 token，不在页面内自建颜色和尺寸。新增页面按业务提供文案与交互，并复用 `ui::{page_header, row, group, icon_button, primary_button, SelectButton}` 及 `ui::components`，集中修改共享组件即可调整全站控件外观：
 
 - 颜色：`ui::tokens` 提供 `canvas`、`raised`、`subtle`、`inset` 四种表面，`text`/`text_secondary`/`text_tertiary` 三级文字，`border`/`border_soft` 两级描边，以及 `accent`、`accent_soft`、`accent_line`、`danger`、`success`。深浅色由 token 一次决定，页面不再各写一份十六进制近似灰。
 - 尺寸：`ui::metrics` 固定控件高 28（图标按钮与紧凑小按钮）、32（主按钮/次按钮/输入/下拉选择/分段轨道），圆角 8（控件）、12（卡片）、14（对话框），页面左右留白 24，状态栏高 40。

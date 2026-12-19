@@ -1,6 +1,7 @@
 //! Frame-driven scrolling shared by virtual lists and forms. No idle timer.
 use gpui::{prelude::*, *};
-use gpui_component::scroll::{ScrollHandleOffsetable, Scrollbar, ScrollbarState};
+use gpui_component::scroll::ScrollableElement;
+use gpui_component::scroll::{ScrollHandleOffsetable, Scrollbar};
 use std::{
     cell::RefCell,
     rc::Rc,
@@ -23,9 +24,9 @@ impl Target {
     }
     fn limit(&self) -> f32 {
         match self {
-            Self::Uniform(h) => f32::from(h.0.borrow().base_handle.max_offset().height),
-            Self::List(h) => f32::from(h.max_offset_for_scrollbar().height),
-            Self::Form(h) => f32::from(h.max_offset().height),
+            Self::Uniform(h) => f32::from(h.0.borrow().base_handle.max_offset().y),
+            Self::List(h) => f32::from(h.max_offset_for_scrollbar().y),
+            Self::Form(h) => f32::from(h.max_offset().y),
         }
         .max(0.)
     }
@@ -176,7 +177,7 @@ impl Smooth {
                 let smooth = smooth.clone();
                 let hitbox = hitbox.clone();
                 let line_height = window.line_height();
-                window.on_mouse_event(move |e: &ScrollWheelEvent, phase, window, cx| {
+                window.on_mouse_event(move |e: &ScrollEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture && hitbox.should_handle_scroll(window) {
                         let delta = f32::from(e.delta.pixel_delta(line_height).y);
                         if delta.abs() > 0.01 && smooth.wheel(target.clone(), delta, window, cx) {
@@ -213,7 +214,7 @@ impl Smooth {
         let viewport_h = f32::from(viewport.size.height).max(0.);
         if let Some(bounds) = list.bounds_for_item(index) {
             let current = f32::from(list.scroll_px_offset_for_scrollbar().y);
-            let limit = f32::from(list.max_offset_for_scrollbar().height).max(0.);
+            let limit = f32::from(list.max_offset_for_scrollbar().y).max(0.);
             let delta = f32::from(bounds.center().y - viewport.center().y);
             let desired = (current - delta).clamp(-limit, 0.);
             if (desired - current).abs() < 1.0 {
@@ -253,7 +254,7 @@ impl Smooth {
             return;
         };
         let current = f32::from(list.scroll_px_offset_for_scrollbar().y);
-        let limit = f32::from(list.max_offset_for_scrollbar().height).max(0.);
+        let limit = f32::from(list.max_offset_for_scrollbar().y).max(0.);
         let delta = f32::from(bounds.center().y - viewport.center().y);
         let desired = (current - delta).clamp(-limit, 0.);
         if (desired - current).abs() >= 1.5 {
@@ -286,8 +287,8 @@ fn step(current: f32, target: f32, dt: f32) -> f32 {
 }
 /// Anchor the component's absolute scrollbar to the viewport, not after its content.
 pub fn vertical_bar(
-    state: &ScrollbarState,
-    handle: &(impl ScrollHandleOffsetable + Clone + 'static),
+    _: &(),
+    handle: &(impl ScrollHandleOffsetable + gpui_component::scroll::ScrollbarHandle + Clone + 'static),
 ) -> Div {
     div()
         .absolute()
@@ -295,12 +296,12 @@ pub fn vertical_bar(
         .right_0()
         .bottom_0()
         .w(px(12.))
-        .child(Scrollbar::vertical(state, handle))
+        .child(Scrollbar::vertical(handle))
 }
 #[derive(Default)]
 pub struct Form {
     pub handle: ScrollHandle,
-    bar: ScrollbarState,
+    bar: (),
     smooth: Smooth,
 }
 impl Form {
@@ -319,8 +320,8 @@ impl Form {
                 div()
                     .id(id)
                     .size_full()
-                    .overflow_y_scroll()
                     .track_scroll(&self.handle)
+                    .overflow_y_scrollbar()
                     .child(content),
             )
             .child(self.smooth.region(Target::Form(self.handle.clone())))

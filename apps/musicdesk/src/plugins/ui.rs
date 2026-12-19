@@ -56,16 +56,16 @@ impl MusicDesk {
                 let title = config_field_title(key, field).to_owned();
                 let val = config_field_text(&config[key]);
                 let input = if secret {
-                    cx.new(|cx| {
+                    crate::PluginConfigInput::Single(cx.new(|cx| {
                         InputState::new(window, cx)
                             .placeholder(title)
                             .masked(true)
                             .default_value(val)
-                    })
+                    }))
                 } else {
                     let entity = ui::wrapped_input(window, cx, 1, 3, title);
                     entity.update(cx, |state, cx| state.set_value(val, window, cx));
-                    entity
+                    crate::PluginConfigInput::Textarea(entity)
                 };
                 (key.to_owned(), input)
             })
@@ -81,9 +81,7 @@ impl MusicDesk {
         cx: &mut Context<Self>,
     ) {
         for (key, input) in &self.plugin_field_inputs {
-            input.update(cx, |input, cx| {
-                input.set_value(config_field_text(&config[key]), window, cx);
-            });
+            input.set_value(config_field_text(&config[key]), window, cx);
         }
         let raw = serde_json::to_string_pretty(&config).unwrap_or_else(|_| "{}".into());
         self.plugin_config
@@ -107,7 +105,7 @@ impl MusicDesk {
             let baseline = &self.plugin_config_baseline[key];
             let title = config_field_title(key, field);
             if let Some(input) = self.plugin_field_inputs.get(key) {
-                let text = input.read(cx).value();
+                let text = input.value(cx);
                 if text.as_str() != config_field_text(baseline) {
                     let field_type = field["type"].as_str().unwrap_or_default();
                     let value = if text.trim().is_empty() {
@@ -177,7 +175,7 @@ impl MusicDesk {
             let is_advanced =
                 field["advanced"].as_bool().unwrap_or(false) && (!required || has_default);
             if is_advanced {
-                let current = input.read(cx).value();
+                let current = input.value(cx);
                 let default_text = config_field_text(&field["defaultValue"]);
                 if current.as_str() != default_text {
                     adv_customized += 1;
@@ -203,7 +201,7 @@ impl MusicDesk {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(div().flex_1().min_w_0().child(TextInput::new(input)))
+                        .child(div().flex_1().min_w_0().child(input.render()))
                         .when(config_field_secret(field), |d| {
                             d.child(
                                 ui::icon_button_active(
@@ -232,9 +230,7 @@ impl MusicDesk {
                                         if let Some(input) =
                                             this.plugin_field_inputs.get(&toggle_key)
                                         {
-                                            input.update(cx, |input, cx| {
-                                                input.set_masked(masked, window, cx)
-                                            });
+                                            input.set_masked(masked, window, cx);
                                         }
                                         cx.notify();
                                     },
@@ -1338,7 +1334,7 @@ impl MusicDesk {
         Some(
             deferred(
                 anchored()
-                    .anchor(Corner::TopLeft)
+                    .anchor(Anchor::TopLeft)
                     .position(state.position)
                     .snap_to_window_with_margin(px(12.))
                     .child(ui::fade_panel(

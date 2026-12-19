@@ -15,7 +15,7 @@ use gpui::{
 use smol::stream::StreamExt;
 
 use crate::highlighter::HighlightTheme;
-use crate::scroll::{Scrollbar, ScrollbarState};
+use crate::scroll::Scrollbar;
 use crate::{
     global_state::GlobalState,
     input::{self},
@@ -217,7 +217,6 @@ pub(crate) struct TextViewState {
     /// Is current in selection.
     is_selecting: bool,
     is_selectable: bool,
-    scrollbar_state: ScrollbarState,
     list_state: ListState,
 }
 
@@ -233,7 +232,6 @@ impl TextViewState {
             selection_positions: (None, None),
             is_selecting: false,
             is_selectable: false,
-            scrollbar_state: ScrollbarState::default(),
             list_state: ListState::new(0, gpui::ListAlignment::Top, px(1000.)),
         }
     }
@@ -626,7 +624,7 @@ impl Element for TextView {
                         .top_0()
                         .right_0()
                         .bottom_0()
-                        .child(Scrollbar::vertical(scrollbar_state, list_state)),
+                        .child(Scrollbar::vertical(list_state)),
                 )
             })
             .into_any_element();

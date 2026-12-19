@@ -1,9 +1,8 @@
 //! Consistent quiet.md-style workspaces built from the shared primitives and GPUI lists.
 use crate::*;
 use gpui::{prelude::*, *};
-use gpui_component::{
-    StyledExt, input::TextInput, popup_menu::PopupMenuExt, scroll::ScrollbarAxis, tooltip::Tooltip,
-};
+use gpui_component::scroll::ScrollableElement;
+use gpui_component::{input::TextInput, popup_menu::PopupMenuExt, tooltip::Tooltip};
 #[derive(Clone, PartialEq, serde::Deserialize, Action)]
 #[action(no_json)]
 pub(crate) struct LibraryOrdering {
@@ -270,8 +269,7 @@ impl MusicDesk {
             &self.scrollers.search,
             None,
             None,
-            list.track_scroll(self.scrollers.search.clone())
-                .into_any_element(),
+            list.track_scroll(&self.scrollers.search).into_any_element(),
         );
         div()
             .size_full()
@@ -709,7 +707,7 @@ impl MusicDesk {
                     .child(
                         content
                             .pr(px(ui::metrics::SCROLLBAR_GUTTER))
-                            .scrollable(ScrollbarAxis::Vertical),
+                            .overflow_y_scrollbar(),
                     ),
             )
             .child(
@@ -1027,7 +1025,7 @@ impl MusicDesk {
                                             ),
                                     )
                             }))
-                            .scrollable(ScrollbarAxis::Vertical),
+                            .overflow_y_scrollbar(),
                     ),
             )
             .child(self.status_bar())
@@ -1294,7 +1292,7 @@ impl MusicDesk {
                         sections,
                     ));
                 d.child(ui::filter_popover(
-                    Corner::TopLeft,
+                    Anchor::TopLeft,
                     ui::fade_panel("search-source-filter-panel", self.anim.popover_seq, panel),
                 ))
             })
@@ -1399,13 +1397,10 @@ pub struct Scrollers {
     pub settings_form: crate::smooth_scroll::Form,
     pub settings_page: std::cell::Cell<Option<crate::preferences::SettingsPage>>,
     pub candidates: UniformListScrollHandle,
-    pub candidates_bar: gpui_component::scroll::ScrollbarState,
     search_bar: gpui_component::scroll::ScrollbarState,
     pub(crate) library_bar: gpui_component::scroll::ScrollbarState,
     pub(crate) workbench_bar: gpui_component::scroll::ScrollbarState,
     pub(crate) workbench_flows_bar: gpui_component::scroll::ScrollbarState,
-    pub(crate) workbench_steps_bar: gpui_component::scroll::ScrollbarState,
-    pub(crate) workbench_graph_bar: gpui_component::scroll::ScrollbarState,
     pub(crate) lyrics_bar: gpui_component::scroll::ScrollbarState,
 }
 
@@ -1434,13 +1429,10 @@ impl Default for Scrollers {
             settings_form: Default::default(),
             settings_page: Default::default(),
             candidates: Default::default(),
-            candidates_bar: Default::default(),
             search_bar: Default::default(),
             library_bar: Default::default(),
             workbench_bar: Default::default(),
             workbench_flows_bar: Default::default(),
-            workbench_steps_bar: Default::default(),
-            workbench_graph_bar: Default::default(),
             lyrics_bar: Default::default(),
         }
     }
