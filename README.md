@@ -100,7 +100,7 @@ cargo build -p musicdesk --release --locked
 
 - Windows 打包脚本：[packaging/windows/package-windows.ps1](packaging/windows/package-windows.ps1)（Inno Setup 6 安装包 + 便携 ZIP + 单文件）
 - macOS 打包脚本：[packaging/macos/package-macos.sh](packaging/macos/package-macos.sh)（`.app` + `.dmg` + `.zip`）
-- 完整多平台 CI 与自动发布流水线见 [.github/workflows/release.yml](.github/workflows/release.yml)
+- [发布工作流](.github/workflows/release.yml) 根据 SemVer 标签打包。可在 `docs/releases/vX.Y.Z.md` 编写该版更新说明，缺省时由 GitHub 生成。三份应用内更新清单都指向对应标签的正式发布页。
 
 ---
 

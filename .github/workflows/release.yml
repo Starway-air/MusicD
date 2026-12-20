@@ -244,6 +244,8 @@ jobs:
           $version = $tag.Substring(1).Split('+')[0]
           $encodedTag = [uri]::EscapeDataString($tag)
           $baseUrl = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$encodedTag"
+          # Draft releases have a temporary untagged-* URL that expires on publication.
+          $releaseUrl = "https://github.com/$env:GITHUB_REPOSITORY/releases/tag/$encodedTag"
 
           $winExe = Get-Item -LiteralPath 'release-assets/musicdesk.exe'
           $winExeSha = (Get-FileHash -LiteralPath $winExe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -262,14 +264,20 @@ jobs:
             }
           ($checksumLines -join "`n") + "`n" | Set-Content -Encoding utf8NoBOM -NoNewline 'release-assets/SHA256SUMS.txt'
 
-          $createArgs = @($tag, '--title', "MusicDesk $tag", '--generate-notes', '--verify-tag', '--draft')
+          $createArgs = @($tag, '--title', "MusicDesk $tag", '--verify-tag', '--draft')
+          $notesPath = "docs/releases/$tag.md"
+          if (Test-Path -LiteralPath $notesPath -PathType Leaf) {
+            $createArgs += @('--notes-file', $notesPath)
+          } else {
+            $createArgs += '--generate-notes'
+          }
           if ($env:MUSICDESK_IS_PRERELEASE -eq 'True') {
             $createArgs += '--prerelease'
           }
           gh release create @createArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          $release = gh release view $tag --json body,url | ConvertFrom-Json
+          $release = gh release view $tag --json body | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $publishedAt = [DateTime]::UtcNow.ToString('o')
@@ -286,7 +294,7 @@ jobs:
               sha256 = $winSetupSha
             }
             notes        = $rawNotes
-            html_url     = $release.url
+            html_url     = $releaseUrl
             published_at = $publishedAt
           } | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8NoBOM 'release-assets/update-windows-x64.json'
 
@@ -300,7 +308,7 @@ jobs:
               size         = $zipFile.Length
               sha256       = $zipSha
               notes        = $rawNotes
-              html_url     = $release.url
+              html_url     = $releaseUrl
               published_at = $publishedAt
             } | ConvertTo-Json | Set-Content -Encoding utf8NoBOM "release-assets/update-macos-$arch.json"
           }
