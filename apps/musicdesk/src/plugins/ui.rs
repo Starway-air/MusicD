@@ -1117,53 +1117,15 @@ impl MusicDesk {
             .iter()
             .any(|key| self.source_key_enabled(cap, &snapshot, key));
 
-        let menu_row = |id: &'static str, icon_name: &'static str, title: String, enabled: bool| {
-            let fg = if enabled {
-                ui::tokens::text()
-            } else {
-                ui::tokens::text_tertiary()
-            };
-            let icon_fg = if enabled {
-                ui::tokens::text_secondary()
-            } else {
-                ui::tokens::text_tertiary()
-            };
-            div()
-                .id(id)
-                .mx(px(5.))
-                .h(px(30.))
-                .px(px(8.))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .rounded(px(ui::metrics::RADIUS_CONTROL))
-                .text_size(px(13.))
-                .text_color(fg)
-                .when(enabled, |d| {
-                    d.cursor_pointer().hover(|s| s.bg(ui::tokens::inset()))
-                })
-                .when(!enabled, |d| d.opacity(0.45).cursor_default())
-                .child(ui::icon(icon_name, 16., icon_fg))
-                .child(title)
+        let menu_row = |id: &'static str, icon: &'static str, title: String, enabled: bool| {
+            ui::components::menu_item(id, icon, title, enabled)
         };
-
-        let mut menu_box = div()
-            .id("source-ctx-menu")
-            .relative()
-            .w(px(220.))
-            .py(px(6.))
-            .rounded(px(ui::metrics::RADIUS_CARD))
-            .border_1()
-            .border_color(ui::tokens::border())
-            .bg(ui::tokens::raised())
-            .shadow_lg()
-            .occlude()
-            .flex()
-            .flex_col()
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+        let mut menu_box = ui::components::context_menu("source-ctx-menu", 220.).on_mouse_down_out(
+            cx.listener(|this, _, _, cx| {
                 this.source_context_menu = None;
                 cx.notify();
-            }));
+            }),
+        );
 
         if multi {
             menu_box = menu_box

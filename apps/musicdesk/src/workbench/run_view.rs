@@ -151,7 +151,7 @@ impl MusicDesk {
                         .w_full()
                         .p_4()
                         .rounded(px(ui::metrics::RADIUS_CARD))
-                        .bg(ui::tokens::raised())
+                        .bg(ui::tokens::card())
                         .border_1()
                         .border_color(ui::tokens::border_soft())
                         .flex()
@@ -986,7 +986,7 @@ impl MusicDesk {
                         ui::tokens::border()
                     })
                     .rounded(px(ui::metrics::RADIUS_CARD))
-                    .bg(ui::tokens::raised())
+                    .bg(ui::tokens::card())
                     .child(section("权限审查"))
                     .child(
                         div()

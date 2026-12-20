@@ -33,8 +33,10 @@ try {
                 $ready=$null -ne $bounds -and $null -ne $bounds.$needed
                 if($scrollPanel){$ready=$ready -and $null -ne $bounds."$scrollPanel-footer"}
                 if($pageName -eq 'package-header-collapsed'){$ready=$ready -and $null -ne $bounds.'open-settings-header'}
-                if($pageName -like 'settings*'){
-                    $ready=$null -ne $bounds -and @($bounds.PSObject.Properties | Where-Object {$_.Name -like 'settings-control:*'}).Count -gt 0
+                if($pageName -eq 'settings-themes'){
+                    $ready=$ready -and $null -ne $bounds.'theme-card-11'
+                }elseif($pageName -like 'settings*'){
+                    $ready=$ready -and @($bounds.PSObject.Properties | Where-Object {$_.Name -like 'settings-control:*'}).Count -gt 0
                 }
             } while(-not $ready -and -not $appProcess.HasExited -and (Get-Date) -lt $deadline)
             Start-Sleep -Milliseconds 1500
@@ -229,15 +231,57 @@ try {
                 $footer=$bounds.'tag-footer';$button=$bounds.'save-tag-button'
                 if($button.y -lt $footer.y -or ($button.y+$button.height) -gt ($footer.y+$footer.height+1)){throw 'Save button must remain in the fixed footer'}
             }
-            if($pageName -like 'settings*'){
+            if($pageName -in @('settings-appearance','settings-glass','settings-themes')){
+                $requested=$Size.Split('x')
+                if([Math]::Abs($bounds.window.width-[int]$requested[0]) -gt 0.75 -or [Math]::Abs($bounds.window.height-[int]$requested[1]) -gt 0.75){
+                    throw "Unexpected restored client size on $pageName (requested $Size): $($bounds.window | ConvertTo-Json -Compress)"
+                }
+            }
+            if($pageName -eq 'settings-themes'){
+                # The gallery is vertically scrollable. Test all cards, including those below the fold.
+                $cards=@(0..11 | ForEach-Object { $bounds."theme-card-$_" })
+                $sidebar=$bounds.'sidebar-resize'
+                $left=if($sidebar){$sidebar.x+$sidebar.width/2}else{0}
+                $available=$bounds.window.width-$left
+                $columns=@($cards | Where-Object { [Math]::Abs($_.y-$cards[0].y) -le 1 }).Count
+                if(($available -le 540 -and $columns -ne 1) -or ($available -ge 880 -and $columns -ne 3)){
+                    throw "Unexpected gallery column count $columns for width $available"
+                }
+                for($i=0;$i -lt 12;$i++){
+                    $card=$cards[$i]
+                    if(!$card -or $card.width -lt 255 -or $card.height -lt 80 -or $card.x -lt $left -or $card.x+$card.width -gt $bounds.window.width+1){
+                        throw "Invalid gallery card $i at $Size"
+                    }
+                    for($j=0;$j -lt $i;$j++){
+                        $other=$cards[$j]
+                        if($card.x -lt $other.x+$other.width -and $other.x -lt $card.x+$card.width -and $card.y -lt $other.y+$other.height -and $other.y -lt $card.y+$card.height){
+                            throw "Gallery cards $i and $j overlap"
+                        }
+                    }
+                }
+            }elseif($pageName -like 'settings*'){
                 $controlProps=@($bounds.PSObject.Properties | Where-Object {$_.Name -like 'settings-control:*'})
                 # Rows built with ui::row emit these probes; pages of cards (plugins) do not.
-                $rowPages=@('settings','settings-general','settings-audio-outputs','settings-sources','settings-lyric-sources','settings-tag-sources','settings-cover-sources','settings-download-sources')
+                $rowPages=@('settings','settings-general','settings-appearance','settings-glass','settings-audio-outputs','settings-sources','settings-lyric-sources','settings-tag-sources','settings-cover-sources','settings-download-sources')
                 if($controlProps.Count -eq 0 -and $pageName -in $rowPages){throw "Settings rows are missing layout probes: $pageName"}
                 $edges=@($controlProps | ForEach-Object {[math]::Round($_.Value.x+$_.Value.width,1)} | Select-Object -Unique)
                 if($edges.Count -gt 1 -and (($edges | Measure-Object -Maximum).Maximum-($edges | Measure-Object -Minimum).Minimum) -gt 1){throw "Settings controls not aligned: $edges"}
                 if($edges.Count -eq 0){Write-Warning "No ui::row controls on $pageName; alignment skipped"}
                 $window=$bounds.window
+                $helpIcons=@($bounds.PSObject.Properties | Where-Object {$_.Name -like 'settings-info:*'})
+                if($pageName -in @('settings-general','settings-appearance','settings-glass') -and !$helpIcons.Count){
+                    throw "Missing inline help icons: $pageName"
+                }
+                foreach($property in $helpIcons){
+                    $name=$property.Name.Substring('settings-info:'.Length)
+                    $title=$bounds."settings-title:$name"
+                    $info=$property.Value
+                    $gap=$info.x-($title.x+$title.width)
+                    $dy=[Math]::Abs(($title.y+$title.height/2)-($info.y+$info.height/2))
+                    if(!$title -or $info.width -le 0 -or $info.height -le 0 -or $gap -lt 0 -or $gap -gt 9 -or $dy -gt 1){
+                        throw "Help icon is not aligned with its title on $pageName/$name (gap $gap, center offset $dy)"
+                    }
+                }
                 foreach($property in $bounds.PSObject.Properties | Where-Object {$_.Name -like 'settings-control:*'}) {
                     $control=$property.Value
                     if($control.x -lt 0 -or ($control.x+$control.width) -gt $window.width){throw "Settings control outside viewport: $pageName/$($property.Name)"}

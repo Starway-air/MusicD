@@ -134,7 +134,7 @@ impl crate::MusicDesk {
                         14.,
                         ui::tokens::text_tertiary(),
                     ))
-                    .child(ui::icon("folder", 15., theme_color(0x6886a8, 0xa5bfdc)))
+                    .child(ui::icon("folder", 15., ui::tokens::accent()))
                     .child(
                         div()
                             .flex_1()
@@ -213,7 +213,7 @@ impl crate::MusicDesk {
                                     14.,
                                     crate::workspace::muted(),
                                 ))
-                                .child(ui::icon("folder", 15., theme_color(0x6886a8, 0xa5bfdc)))
+                                .child(ui::icon("folder", 15., ui::tokens::accent()))
                                 .child(
                                     div()
                                         .flex_1()

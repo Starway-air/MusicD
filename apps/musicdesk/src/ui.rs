@@ -2,12 +2,14 @@
 //! See licenses/quiet-md-MIT.txt. Icons are Lucide (ISC), embedded in the exe.
 use gpui_component::scroll::ScrollableElement;
 
-use crate::{theme_color, theme_rgba};
 use gpui::{prelude::*, *};
 use gpui_component::{Selectable, StyledExt, tooltip::Tooltip};
 use std::borrow::Cow;
 
-pub const HEADER_H: f32 = 48.;
+#[path = "ui/chrome.rs"]
+mod chrome;
+pub use chrome::{MACOS_TRAFFIC_LIGHT_INSET, WINDOW_CONTROLS_INSET, window_controls};
+pub use template_tokens::HEADER_H;
 
 #[path = "ui/components.rs"]
 pub mod components;
@@ -31,7 +33,10 @@ pub mod tokens {
         template_tokens::canvas().into()
     }
     pub fn raised() -> Rgba {
-        template_tokens::raised().into()
+        template_tokens::elevated_glass_bg().into()
+    }
+    pub fn card() -> Rgba {
+        template_tokens::card_bg().into()
     }
     pub fn subtle() -> Rgba {
         template_tokens::subtle().into()
@@ -69,6 +74,15 @@ pub mod tokens {
     pub fn danger() -> Rgba {
         template_tokens::danger().into()
     }
+    pub fn danger_soft() -> Rgba {
+        template_tokens::Tone::Danger.bg().into()
+    }
+    pub fn warning() -> Rgba {
+        template_tokens::warning().into()
+    }
+    pub fn glass_highlight() -> Rgba {
+        template_tokens::theme_rgba(0xffffff78, 0xffffff16).into()
+    }
     pub fn success() -> Rgba {
         template_tokens::success().into()
     }
@@ -83,12 +97,6 @@ pub mod tokens {
     }
     pub fn set_glass_config(scope: crate::backdrop::GlassScope, sidebar: u8, canvas: u8) {
         template_tokens::set_glass_config(scope, sidebar, canvas);
-    }
-    pub fn theme_color(light: u32, dark: u32) -> Hsla {
-        template_tokens::theme_color(light, dark)
-    }
-    pub fn theme_rgba(light: u32, dark: u32) -> Hsla {
-        template_tokens::theme_rgba(light, dark)
     }
 }
 
@@ -153,6 +161,9 @@ embedded_icons!(
     "gauge",
     "minus",
     "maximize",
+    "caption-minimize",
+    "caption-maximize",
+    "caption-restore",
     "copy",
     "x",
     "panel-left-close",
@@ -164,6 +175,8 @@ embedded_icons!(
     "settings",
     "sliders-horizontal",
     "palette",
+    "layers",
+    "octagon",
     "plug",
     "tags",
     "info",
@@ -296,53 +309,7 @@ pub fn app_icon_hover_button(
     hover_glyph: &'static str,
     label: impl Into<SharedString>,
 ) -> Stateful<Div> {
-    let label: SharedString = label.into();
-    div()
-        .id(id)
-        .group("app-icon-hover-btn")
-        .no_drag()
-        .relative()
-        .size(px(metrics::CONTROL_H_SM))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(metrics::RADIUS_CONTROL))
-        .cursor_pointer()
-        .hover(|style| style.bg(tokens::subtle()))
-        .active(|style| style.bg(tokens::inset()))
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .opacity(1.0)
-                .group_hover("app-icon-hover-btn", |s| s.opacity(0.0))
-                .child(
-                    img(app_icon_image())
-                        .size(px(18.))
-                        .rounded(px(4.))
-                        .object_fit(ObjectFit::Contain),
-                ),
-        )
-        .child(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .opacity(0.0)
-                .group_hover("app-icon-hover-btn", |s| s.opacity(1.0))
-                .child(icon(hover_glyph, 16., tokens::text_secondary())),
-        )
-        .tooltip(move |_, cx| {
-            let text = label.clone();
-            cx.new(|_| gpui_component::tooltip::Tooltip::new(text))
-                .into()
-        })
+    components::app_icon_hover_button(id, hover_glyph, label.into()).no_drag()
 }
 
 pub fn icon_button_active(
@@ -361,22 +328,7 @@ pub fn icon_button_primary(
     label: impl Into<SharedString>,
     enabled: bool,
 ) -> Stateful<Div> {
-    let label: SharedString = label.into();
-    components::primary_button(id, name, label.clone())
-        .no_drag()
-        .h(px(metrics::CONTROL_H_SM))
-        .w_auto()
-        .px(px(10.))
-        .gap(px(6.))
-        .when(enabled, |d| d.cursor_pointer())
-        .when(!enabled, |d| {
-            d.cursor_default().bg(tokens::subtle()).child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(tokens::text_tertiary())
-                    .child(label),
-            )
-        })
+    components::primary_action(id, name, label, enabled, false)
 }
 
 /// Restrained danger-tinted icon button (`28x28` default) for stop/disable/destructive triggers.
@@ -388,151 +340,7 @@ pub fn icon_button_danger(
     components::icon_button_danger(id, name, label).no_drag()
 }
 
-pub const WINDOW_CONTROLS_INSET: f32 = 150.;
-pub const MACOS_TRAFFIC_LIGHT_INSET: f32 = 82.;
-const WINDOW_CONTROL_WIDTH: f32 = 46.;
-
-pub fn window_controls(window: &Window) -> Option<Div> {
-    if cfg!(target_os = "macos") {
-        return None;
-    }
-    let button = |id: &'static str, area: WindowControlArea, name: &'static str| {
-        div()
-            .id(id)
-            .w(px(WINDOW_CONTROL_WIDTH))
-            .h(px(HEADER_H))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .occlude()
-            .when(cfg!(target_os = "windows"), |button| {
-                button.window_control_area(area)
-            })
-            .when(!cfg!(target_os = "windows"), |button| {
-                button.on_click(move |_, window, _| match area {
-                    WindowControlArea::Min => window.minimize_window(),
-                    WindowControlArea::Max => window.zoom_window(),
-                    WindowControlArea::Close => window.remove_window(),
-                    WindowControlArea::Drag => {}
-                })
-            })
-            .group("window-close-control")
-            .hover(move |style| {
-                if area == WindowControlArea::Close {
-                    style.bg(gpui::rgb(0xe81123))
-                } else {
-                    style.bg(theme_rgba(0x0000000f, 0xffffff12))
-                }
-            })
-            .child(
-                icon(
-                    name,
-                    if area == WindowControlArea::Min {
-                        10.
-                    } else {
-                        13.
-                    },
-                    theme_color(0x5d6064, 0xb8babc),
-                )
-                .when(area == WindowControlArea::Close, |glyph| {
-                    glyph.group_hover("window-close-control", |style| {
-                        style.text_color(gpui::rgb(0xffffff))
-                    })
-                }),
-            )
-    };
-    Some(
-        div()
-            .absolute()
-            .top_0()
-            .right_0()
-            .h(px(HEADER_H))
-            .flex()
-            .items_center()
-            .title_bar()
-            .child(button("window-minimize", WindowControlArea::Min, "minus"))
-            .child(button(
-                "window-maximize",
-                WindowControlArea::Max,
-                if window.is_maximized() {
-                    "copy"
-                } else {
-                    "maximize"
-                },
-            ))
-            .child(button("window-close", WindowControlArea::Close, "x")),
-    )
-}
-
-pub fn nav_item(
-    id: impl Into<ElementId>,
-    name: &'static str,
-    label: &'static str,
-    active: bool,
-    glass: bool,
-) -> Stateful<Div> {
-    let fg = if active {
-        if glass {
-            theme_color(0x16181c, 0xf6f7f9)
-        } else {
-            tokens::text()
-        }
-    } else if glass {
-        theme_color(0x3a3d45, 0xc7cbd4)
-    } else {
-        tokens::text_secondary()
-    };
-    div()
-        .id(id)
-        .h(px(32.))
-        .pl(px(8.))
-        .pr(px(6.))
-        .flex()
-        .items_center()
-        .rounded(px(metrics::RADIUS_CONTROL))
-        .border_1()
-        .border_color(if glass && active {
-            theme_rgba(0xffffffe0, 0xffffff24)
-        } else {
-            gpui::transparent_black().into()
-        })
-        .text_size(px(13.))
-        .line_height(px(20.))
-        .when(active, |d| d.font_weight(FontWeight::MEDIUM))
-        .cursor_pointer()
-        .text_color(fg)
-        .when(active, |d| {
-            d.bg(if glass {
-                theme_rgba(0xffffffcc, 0xffffff20)
-            } else {
-                tokens::inset()
-            })
-        })
-        .hover(move |style| {
-            style.bg(if glass {
-                if active {
-                    theme_rgba(0xffffffd8, 0xffffff26)
-                } else {
-                    theme_rgba(0xffffff6c, 0xffffff12)
-                }
-            } else {
-                tokens::subtle()
-            })
-        })
-        .child(
-            div()
-                .size(px(20.))
-                .mr(px(10.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon(name, 17., fg)),
-        )
-        .child(label)
-}
+pub use components::nav_item;
 
 /// Toggle-styled icon button for toolbar filters and view switches.
 pub fn toggle_button(
@@ -658,6 +466,7 @@ pub fn modal_scrim(id: impl Into<ElementId>) -> Stateful<Div> {
 /// Panel shell for every modal: raised surface, dialog radius and one shadow.
 pub fn dialog_panel() -> Div {
     components::elevated_surface(div())
+        .bg(template_tokens::dialog_bg())
         .relative()
         .flex()
         .flex_col()
@@ -918,103 +727,13 @@ pub fn list_viewport(
         .child(crate::smooth_scroll::vertical_bar(bar, handle))
 }
 
-/// Compact trigger for the inline source checklists.
+/// Source filters and ordinary selects share the same trigger, including open state.
 pub fn source_filter_trigger(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     open: bool,
 ) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .w(px(164.))
-        .h(px(metrics::CONTROL_H))
-        .px(px(10.))
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .rounded(px(metrics::RADIUS_CONTROL))
-        .border_1()
-        .border_color(if open {
-            tokens::accent_line()
-        } else {
-            tokens::border()
-        })
-        .bg(if open {
-            tokens::accent_soft()
-        } else {
-            tokens::raised()
-        })
-        .hover(|style| {
-            style
-                .bg(if open {
-                    tokens::accent_soft()
-                } else {
-                    tokens::subtle()
-                })
-                .border_color(tokens::accent_line())
-        })
-        .active(|style| style.bg(tokens::inset()))
-        .cursor_pointer()
-        .child(icon(
-            "sliders-horizontal",
-            14.,
-            if open {
-                tokens::accent()
-            } else {
-                tokens::text_secondary()
-            },
-        ))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_size(px(12.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(if open {
-                    tokens::accent()
-                } else {
-                    tokens::text()
-                })
-                .child(label.into()),
-        )
-        .child(chevron_indicator(
-            open,
-            12.,
-            if open {
-                tokens::accent()
-            } else {
-                tokens::text_tertiary()
-            },
-        ))
-}
-
-/// Crisp vector chevron indicator (points downward when closed, upward when open).
-pub fn chevron_indicator(up: bool, size_px: f32, color: Rgba) -> impl IntoElement {
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let cx = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
-            let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
-            let dx = size_px * 0.27;
-            let dy = size_px * 0.14;
-            let (y_edge, y_tip) = if up {
-                (cy + dy, cy - dy)
-            } else {
-                (cy - dy, cy + dy)
-            };
-            let mut builder = gpui::PathBuilder::stroke(px(1.5));
-            builder.move_to(point(px(cx - dx), px(y_edge)));
-            builder.line_to(point(px(cx), px(y_tip)));
-            builder.line_to(point(px(cx + dx), px(y_edge)));
-            if let Ok(path) = builder.build() {
-                window.paint_path(path, color);
-            }
-        },
-    )
-    .size(px(size_px))
-    .flex_none()
+    components::select_trigger_with_icon(id, label, Some("sliders-horizontal"), open).w(px(164.))
 }
 
 /// Unified dropdown / popup-menu trigger matching `ui::tokens` and `ui::metrics`.
@@ -1116,18 +835,19 @@ impl RenderOnce for SelectButton {
                 .refine_style(&self.style);
         }
         let label = self.label.unwrap_or_else(|| SharedString::from("选择"));
-        let mut btn =
-            components::select_trigger_with_icon(self.id, label, self.leading_icon, self.selected)
-                .no_drag()
-                .h(px(if self.compact {
-                    metrics::CONTROL_H_SM
-                } else {
-                    metrics::CONTROL_H
-                }));
-        if let Some(tip) = self.tooltip_text {
-            btn = btn.tooltip(move |_, cx| cx.new(|_| Tooltip::new(tip)).into());
-        }
-        btn.refine_style(&self.style)
+        let tip = self
+            .tooltip_text
+            .map(SharedString::from)
+            .unwrap_or_else(|| label.clone());
+        components::select_trigger_with_icon(self.id, label, self.leading_icon, self.selected)
+            .no_drag()
+            .h(px(if self.compact {
+                metrics::CONTROL_H_SM
+            } else {
+                metrics::CONTROL_H
+            }))
+            .tooltip(components::tooltip_badge(tip))
+            .refine_style(&self.style)
     }
 }
 
@@ -1499,13 +1219,8 @@ pub fn grouped_source_filter_panel(
     sections: Vec<SourceFilterSection>,
 ) -> Div {
     let empty_sections = sections.is_empty();
-    div()
+    components::elevated_surface(div())
         .w_full()
-        .rounded(px(metrics::RADIUS_CARD))
-        .border_1()
-        .border_color(tokens::border())
-        .bg(tokens::raised())
-        .shadow_lg()
         .overflow_hidden()
         .flex()
         .flex_col()
@@ -1661,14 +1376,7 @@ pub fn group(title: Option<&'static str>, rows: Vec<AnyElement>) -> Div {
     components::group(title, rows)
 }
 
-pub fn row(title: impl Into<SharedString>, desc: Option<String>, control: impl IntoElement) -> Div {
-    let title: SharedString = title.into();
-    let probe = format!("settings-control:{title}");
-    div()
-        .relative()
-        .child(components::row(title, desc, control))
-        .children(layout_probe(probe))
-}
+pub use components::row;
 
 pub fn checkbox(
     id: impl Into<ElementId>,
@@ -1700,27 +1408,7 @@ pub fn primary_button_state(
     label: impl Into<SharedString>,
     enabled: bool,
 ) -> Stateful<Div> {
-    let label: SharedString = label.into();
-    if enabled {
-        components::primary_button(id, name, label.clone())
-            .h(px(metrics::PRIMARY_H))
-            .w_auto()
-            .px(px(16.))
-            .gap(px(8.))
-            .child(
-                div()
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(label),
-            )
-    } else {
-        components::text_button(id, label)
-            .h(px(metrics::PRIMARY_H))
-            .cursor_default()
-            .bg(tokens::subtle())
-            .text_color(tokens::text_tertiary())
-            .child(icon(name, 16., tokens::text_tertiary()))
-    }
+    components::primary_action(id, name, label, enabled, true)
 }
 
 /// quiet-md's MIT toast geometry: centered card, status circle and short tail fade.
@@ -1772,18 +1460,14 @@ pub fn navigation_row(
     row(
         title,
         desc,
-        icon("chevron-right", 17., theme_color(0x85878c, 0x929599)),
+        icon("chevron-right", 16., tokens::text_secondary()),
     )
     .id(id)
     .cursor_pointer()
-    .hover(|d| d.bg(theme_rgba(0x00000006, 0xffffff08)))
+    .hover(|d| d.bg(template_tokens::surface_hover()))
 }
 
-/// Auto-growing `TextareaState` (`min_rows..=max_rows`).
-///
-/// In `gpui-component 0.3.1`, `SingleLine` inputs keep `scroll_size.width = 0`
-/// and clamp `offset.x` to 0, preventing horizontal scrolling past box width.
-/// Using `AutoGrow` ensures long text wraps visibly across rows and scrolls cleanly.
+/// Auto-growing text area for wrapped fields and multiline editors.
 pub fn wrapped_input(
     window: &mut Window,
     cx: &mut App,
@@ -1793,7 +1477,7 @@ pub fn wrapped_input(
 ) -> Entity<gpui_component::input::TextareaState> {
     let placeholder: SharedString = placeholder.into();
     let min_rows = min_rows.max(1);
-    let _max_rows = max_rows.max(min_rows);
+    let max_rows = max_rows.max(min_rows);
     cx.new(|cx| {
         gpui_component::input::TextareaState::new(window, cx)
             .auto_grow(min_rows, max_rows)
@@ -1830,18 +1514,13 @@ pub struct OrderDragPreview(pub SharedString);
 
 impl Render for OrderDragPreview {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
+        components::elevated_surface(div())
             .flex()
             .items_center()
             .gap(px(8.))
             .px(px(12.))
             .py(px(8.))
-            .rounded(px(metrics::RADIUS_CONTROL))
-            .bg(tokens::raised())
-            .border_1()
             .border_color(tokens::accent_line())
-            .shadow_md()
-            .opacity(0.96)
             .child(icon("grip", 14., tokens::accent()))
             .child(
                 div()
@@ -2036,7 +1715,7 @@ pub fn advanced_toggle_row(
                             .px(px(6.))
                             .py(px(1.))
                             .rounded(px(99.))
-                            .bg(theme_rgba(0xd856561a, 0xf0736f24))
+                            .bg(tokens::danger_soft())
                             .text_size(px(10.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(tokens::danger())
@@ -2067,12 +1746,8 @@ pub fn advanced_toggle_row(
 
 /// Framed container wrapping an `advanced_toggle_row` and optional expanded body.
 pub fn advanced_section(header: impl IntoElement, expanded: bool, body: Vec<AnyElement>) -> Div {
-    div()
+    components::card_surface()
         .w_full()
-        .rounded(px(metrics::RADIUS_CARD))
-        .border_1()
-        .border_color(tokens::border_soft())
-        .bg(tokens::raised())
         .overflow_hidden()
         .flex()
         .flex_col()

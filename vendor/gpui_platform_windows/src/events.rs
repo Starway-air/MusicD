@@ -345,6 +345,7 @@ impl WindowsWindowInner {
 
         // DefWindowProcW would destroy the HWND before GPUI processes the close.
         // Leave native destruction to WindowsWindow::drop.
+        self.detach_accessibility();
         if let Some(callback) = self.state.callbacks.close.take() {
             callback();
         }
@@ -352,6 +353,7 @@ impl WindowsWindowInner {
     }
 
     fn handle_destroy_msg(&self) -> Option<isize> {
+        self.detach_accessibility();
         self.destroyed.set(true);
         // Windows also destroys owned windows when their owner is destroyed.
         self.unregister();

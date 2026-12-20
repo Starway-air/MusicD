@@ -758,8 +758,8 @@ impl MusicDesk {
                     .gap_3()
                     .border_b_1()
                     .border_color(line())
-                    .when(active, |d| d.bg(theme_rgba(0x0000000c, 0xffffff10)))
-                    .when(playing, |d| d.bg(theme_rgba(0x3b82f61a, 0x65aaff24)))
+                    .when(active, |d| d.bg(ui::tokens::subtle()))
+                    .when(playing, |d| d.bg(ui::tokens::accent_soft()))
                     .child(label(format!("{:02}", i + 1)).w(px(26.)).flex_none())
                     .child(
                         label(
@@ -872,7 +872,7 @@ impl MusicDesk {
                                                     .border_1()
                                                     .border_color(
                                                         if active && wi == this.lyric_word {
-                                                            theme_color(0x3b82f6, 0x88baff)
+                                                            ui::tokens::accent()
                                                         } else {
                                                             line()
                                                         },
@@ -882,9 +882,7 @@ impl MusicDesk {
                                                             .whitespace_nowrap()
                                                             .font_weight(FontWeight::NORMAL)
                                                             .text_size(px(10.))
-                                                            .text_color(theme_color(
-                                                                0x176847, 0x88d9b8,
-                                                            )),
+                                                            .text_color(ui::tokens::success()),
                                                     )
                                             })
                                             .on_mouse_down(
@@ -906,9 +904,9 @@ impl MusicDesk {
                                             .when(
                                                 position.is_some_and(|p| p >= w.start && p < w.end),
                                                 |d| {
-                                                    d.bg(theme_rgba(0x3774aa20, 0x99c9ee28))
+                                                    d.bg(ui::tokens::accent_soft())
                                                         .rounded(px(3.))
-                                                        .text_color(theme_color(0x2368aa, 0xa9dcff))
+                                                        .text_color(ui::tokens::accent())
                                                 },
                                             )
                                             .child(
@@ -925,9 +923,7 @@ impl MusicDesk {
                                                         .whitespace_nowrap()
                                                         .font_weight(FontWeight::NORMAL)
                                                         .text_size(px(10.))
-                                                        .text_color(theme_color(
-                                                            0x992e49, 0xf0a2b3,
-                                                        )),
+                                                        .text_color(ui::tokens::danger()),
                                                 )
                                             })
                                     })),
@@ -1418,24 +1414,20 @@ impl MusicDesk {
                         .rounded(px(6.))
                         .border_1()
                         .border_color(if i == self.lyric_word {
-                            theme_color(0x3b82f6, 0x88baff)
+                            ui::tokens::accent()
                         } else {
                             line()
                         })
-                        .when(playing, |d| d.bg(theme_rgba(0x3b82f620, 0x65aaff30)))
+                        .when(playing, |d| d.bg(ui::tokens::accent_soft()))
                         .flex()
                         .flex_col()
                         .items_center()
                         .cursor_pointer()
                         .child(
-                            label(lyrics::format_time(w.start))
-                                .text_color(theme_color(0x176847, 0x88d9b8)),
+                            label(lyrics::format_time(w.start)).text_color(ui::tokens::success()),
                         )
                         .child(div().max_w_full().truncate().child(w.text.clone()))
-                        .child(
-                            label(lyrics::format_time(w.end))
-                                .text_color(theme_color(0x992e49, 0xf0a2b3)),
-                        )
+                        .child(label(lyrics::format_time(w.end)).text_color(ui::tokens::danger()))
                         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                             if this.flush_lyric_inputs(window, cx) {
                                 this.lyric_word_select(i, window, cx);

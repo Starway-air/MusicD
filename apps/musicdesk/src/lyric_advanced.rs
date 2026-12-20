@@ -649,7 +649,7 @@ impl MusicDesk {
                     .flex_1()
                     .rounded(px(6.))
                     .bg(if playing && i == beat % 4 {
-                        theme_color(0x4b85b2, 0xa0c8eb)
+                        ui::tokens::accent()
                     } else {
                         surface()
                     })

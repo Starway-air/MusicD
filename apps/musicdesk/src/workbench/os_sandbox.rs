@@ -11,8 +11,6 @@
 //!   unrelated user secrets (e.g. shell tokens or API keys) are never exposed to script workers.
 
 use super::host_api::Policy;
-#[cfg(target_os = "macos")]
-use anyhow::Context;
 use anyhow::Result;
 use std::{
     ffi::OsString,
@@ -159,6 +157,9 @@ pub(super) fn spawn_action_worker(exe: &Path, spec: &SandboxSpec) -> Result<Sand
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
+        use anyhow::Context;
+        use std::process::Stdio;
+
         let _ = spec;
         let mut command = Command::new(exe);
         apply_scrubbed_env(&mut command);

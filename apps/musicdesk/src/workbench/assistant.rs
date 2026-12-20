@@ -3296,7 +3296,7 @@ pub(crate) struct AssistantState {
     endpoint: Entity<crate::WrappedInputState>,
     model: Entity<crate::WrappedInputState>,
     key: Entity<InputState>,
-    prompt: Entity<InputState>,
+    prompt: Entity<crate::WrappedInputState>,
     prompt_thread: Option<String>,
     prompts: HashMap<String, String>,
     editing_turn: Option<PendingMessageEdit>,
@@ -3320,10 +3320,13 @@ pub(crate) struct AssistantState {
 
 impl AssistantState {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<MusicDesk>) -> Self {
-        let prompt = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("描述需要创建的动作、接口连线或自动化流程…（Ctrl+Enter 发送）")
-        });
+        let prompt = ui::wrapped_input(
+            window,
+            cx,
+            2,
+            5,
+            "描述需要创建的动作、接口连线或自动化流程…",
+        );
         let prompt_sub = cx.subscribe_in(&prompt, window, |this, _, event, window, cx| {
             if matches!(
                 event,
@@ -3832,7 +3835,7 @@ impl MusicDesk {
                 let row_bg = if editing {
                     ui::tokens::accent_soft()
                 } else {
-                    ui::tokens::raised()
+                    ui::tokens::card()
                 };
                 div()
                     .id(("ai-profile-row", index))
@@ -4050,7 +4053,7 @@ impl MusicDesk {
                     .rounded(px(ui::metrics::RADIUS_CARD))
                     .border_1()
                     .border_color(ui::tokens::border_soft())
-                    .bg(ui::tokens::raised())
+                    .bg(ui::tokens::card())
                     .child(ui::empty_state(
                         "sparkles",
                         "尚未配置 AI 模型",
@@ -4066,7 +4069,7 @@ impl MusicDesk {
                     .rounded(px(ui::metrics::RADIUS_CARD))
                     .border_1()
                     .border_color(ui::tokens::border_soft())
-                    .bg(ui::tokens::raised())
+                    .bg(ui::tokens::card())
                     .flex()
                     .flex_col()
                     .gap(px(14.))
@@ -4730,14 +4733,13 @@ impl MusicDesk {
             .flex_col()
             .gap_2()
             .p_2()
-            .bg(ui::tokens::canvas())
             .child(
                 div()
                     .flex_none()
                     .px_2()
                     .py(px(6.))
                     .rounded(px(10.))
-                    .bg(ui::tokens::raised())
+                    .bg(ui::tokens::card())
                     .border_1()
                     .border_color(ui::tokens::border_soft())
                     .flex()
@@ -5148,7 +5150,7 @@ impl MusicDesk {
                                 .px_3()
                                 .py(px(8.))
                                 .rounded(px(9.))
-                                .bg(ui::tokens::raised())
+                                .bg(ui::tokens::card())
                                 .border_1()
                                 .border_color(ui::tokens::border())
                                 .hover(|s| {
@@ -5392,7 +5394,7 @@ impl MusicDesk {
             .bg(if is_status {
                 ui::tokens::subtle()
             } else {
-                ui::tokens::raised()
+                ui::tokens::card()
             })
             .flex()
             .flex_col()
@@ -5739,55 +5741,39 @@ impl MusicDesk {
                                         let active =
                                             self.workbench_ui.expanded_tool_calls.contains(&key);
                                         let key_click = key.clone();
-                                        div()
-                                            .id(SharedString::from(format!(
+                                        ui::components::inline_action(
+                                            SharedString::from(format!(
                                                 "ai-turn-tool-{thread}-{turn_idx}-{ridx}-{cidx}"
-                                            )))
-                                            .px(px(7.))
-                                            .py(px(3.))
-                                            .rounded(px(6.))
-                                            .cursor_pointer()
-                                            .border_1()
-                                            .border_color(if active {
-                                                ui::tokens::accent_line()
+                                            )),
+                                            active,
+                                        )
+                                        .child(ui::icon(
+                                            if detail.ok { "check" } else { "x" },
+                                            10.,
+                                            if detail.ok {
+                                                ui::tokens::success()
                                             } else {
-                                                ui::tokens::border_soft()
-                                            })
-                                            .bg(if active {
-                                                ui::tokens::accent_soft()
-                                            } else {
-                                                ui::tokens::subtle()
-                                            })
-                                            .hover(|s| s.bg(ui::tokens::inset()))
-                                            .flex()
-                                            .items_center()
-                                            .gap_1()
-                                            .child(ui::icon(
-                                                if detail.ok { "check" } else { "x" },
-                                                10.,
-                                                if detail.ok {
-                                                    ui::tokens::success()
-                                                } else {
-                                                    ui::tokens::danger()
-                                                },
-                                            ))
-                                            .child(
-                                                div()
-                                                    .text_size(px(10.))
-                                                    .text_color(ui::tokens::text())
-                                                    .child(format!(
-                                                        "{} ({})",
-                                                        friendly_tool_label(&detail.name),
-                                                        detail.name
-                                                    )),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(10.))
-                                                    .text_color(ui::tokens::text_tertiary())
-                                                    .child(format!("{}ms", detail.elapsed_ms)),
-                                            )
-                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                ui::tokens::danger()
+                                            },
+                                        ))
+                                        .child(
+                                            div()
+                                                .text_size(px(10.))
+                                                .text_color(ui::tokens::text())
+                                                .child(format!(
+                                                    "{} ({})",
+                                                    friendly_tool_label(&detail.name),
+                                                    detail.name
+                                                )),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(10.))
+                                                .text_color(ui::tokens::text_tertiary())
+                                                .child(format!("{}ms", detail.elapsed_ms)),
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
                                                 if !this
                                                     .workbench_ui
                                                     .expanded_tool_calls
@@ -5798,7 +5784,8 @@ impl MusicDesk {
                                                         .insert(key_click.clone());
                                                 }
                                                 cx.notify();
-                                            }))
+                                            }),
+                                        )
                                     }),
                             ),
                         );
@@ -5851,7 +5838,7 @@ impl MusicDesk {
             .w_full()
             .p_2()
             .rounded(px(12.))
-            .bg(ui::tokens::raised())
+            .bg(ui::tokens::card())
             .border_1()
             .border_color(if loading || editing_this_thread {
                 ui::tokens::accent_line()
@@ -5897,20 +5884,8 @@ impl MusicDesk {
                                 ),
                         )
                         .child(
-                            div()
-                                .id("ai-cancel-edit-banner")
+                            ui::components::inline_action("ai-cancel-edit-banner", false)
                                 .flex_none()
-                                .px_2()
-                                .py(px(2.))
-                                .rounded(px(5.))
-                                .bg(ui::tokens::raised())
-                                .border_1()
-                                .border_color(ui::tokens::border())
-                                .hover(|s| s.bg(ui::tokens::inset()))
-                                .cursor_pointer()
-                                .text_size(px(10.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(ui::tokens::text())
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.cancel_editing_turn(window, cx);
                                 }))
@@ -5943,19 +5918,7 @@ impl MusicDesk {
                             .child(context_label.to_owned()),
                     )
                     .child(
-                        div()
-                            .id("ai-composer-model-pill")
-                            .px(px(7.))
-                            .py(px(2.))
-                            .rounded(px(5.))
-                            .bg(if connected {
-                                ui::tokens::accent_soft()
-                            } else {
-                                ui::tokens::subtle()
-                            })
-                            .cursor_pointer()
-                            .hover(|s| s.bg(ui::tokens::inset()))
-                            .text_size(px(10.))
+                        ui::components::inline_action("ai-composer-model-pill", connected)
                             .text_color(if connected {
                                 ui::tokens::accent()
                             } else {
@@ -5966,16 +5929,19 @@ impl MusicDesk {
                                 this.navigate_settings(SettingsPage::AiModels, cx);
                             }))
                             .child(
-                                self.ai_profile()
-                                    .map(|p| p.model.clone())
-                                    .unwrap_or_else(|| "配置模型".into()),
+                                ui::components::single_line_div().child(
+                                    self.ai_profile()
+                                        .map(|p| p.model.clone())
+                                        .unwrap_or_else(|| "配置模型".into()),
+                                ),
                             ),
                     ),
             )
             .child(
                 TextInput::new(&self.workbench_ai.prompt)
                     .appearance(false)
-                    .h(px(72.)),
+                    .w_full()
+                    .min_w_0(),
             )
             .child(
                 div()
@@ -6601,7 +6567,7 @@ fn render_ai_live_card(snapshot: Option<&AgentProgressSnapshot>) -> AnyElement {
         .min_w_0()
         .p_3()
         .rounded(px(12.))
-        .bg(ui::tokens::raised())
+        .bg(ui::tokens::card())
         .border_1()
         .border_color(ui::tokens::accent_line())
         .flex()

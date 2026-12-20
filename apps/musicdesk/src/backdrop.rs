@@ -14,9 +14,9 @@ impl GlassScope {
     pub const ALL: [Self; 3] = [Self::FullWindow, Self::SidebarOnly, Self::Off];
     pub fn label(self) -> &'static str {
         match self {
-            Self::FullWindow => "全窗通透毛玻璃",
-            Self::SidebarOnly => "仅侧栏毛玻璃",
-            Self::Off => "纯色不透明",
+            Self::FullWindow => "全窗",
+            Self::SidebarOnly => "仅侧栏",
+            Self::Off => "关闭",
         }
     }
 }
@@ -37,10 +37,10 @@ impl BackdropMaterial {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Acrylic => "亚克力毛玻璃",
-            Self::Mica => "云母 Mica",
-            Self::MicaAlt => "云母加深",
-            Self::Solid => "纯色不透明",
+            Self::Acrylic => "亚克力",
+            Self::Mica => "云母",
+            Self::MicaAlt => "深云母",
+            Self::Solid => "纯色",
         }
     }
 
@@ -61,10 +61,6 @@ pub fn apply_window_backdrop(hwnd: isize, material: BackdropMaterial, dark_mode:
     use windows_sys::Win32::{
         Foundation::HWND,
         System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW},
-        UI::WindowsAndMessaging::{
-            GWL_STYLE, GetWindowLongW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-            SWP_NOZORDER, SetWindowLongW, SetWindowPos, WS_CAPTION, WS_SYSMENU,
-        },
     };
     #[repr(C)]
     struct WtaOptions {
@@ -115,22 +111,6 @@ pub fn apply_window_backdrop(hwnd: isize, material: BackdropMaterial, dark_mode:
                 WTA_NONCLIENT,
                 &options,
                 size_of::<WtaOptions>() as u32,
-            );
-        }
-
-        // Preserve the resize frame and both min/max boxes for snapping and hit testing.
-        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
-        let clean = style & !(WS_SYSMENU | WS_CAPTION);
-        if clean != style {
-            SetWindowLongW(hwnd, GWL_STYLE, clean as i32);
-            SetWindowPos(
-                hwnd,
-                std::ptr::null_mut(),
-                0,
-                0,
-                0,
-                0,
-                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
             );
         }
 
@@ -206,7 +186,7 @@ mod tests {
     fn material_choices_and_wire_names() {
         assert_eq!(
             BackdropMaterial::ALL.map(BackdropMaterial::label),
-            ["亚克力毛玻璃", "云母 Mica", "云母加深", "纯色不透明"]
+            ["亚克力", "云母", "深云母", "纯色"]
         );
         for (material, name) in BackdropMaterial::ALL
             .into_iter()

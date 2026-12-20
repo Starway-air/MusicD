@@ -66,7 +66,7 @@ fn section(
                 .min_h_0()
                 .relative()
                 .overflow_hidden()
-                .bg(ui::tokens::raised())
+                .bg(ui::tokens::card())
                 .border_1()
                 .border_color(ui::tokens::border())
                 .rounded(px(ui::metrics::RADIUS_CARD))
@@ -557,7 +557,7 @@ impl crate::MusicDesk {
                                     {
                                         let name = row.name.clone();
                                         move |_, _, _, cx| {
-                                            cx.new(|_| WorkbenchDragPreview(name.clone()))
+                                            cx.new(|_| WorkbenchDragPreview(name.clone().into()))
                                         }
                                     },
                                 )
@@ -1025,7 +1025,7 @@ impl crate::MusicDesk {
                             .min_w_0()
                             .p_3()
                             .rounded(px(ui::metrics::RADIUS_CARD))
-                            .bg(ui::tokens::raised())
+                            .bg(ui::tokens::card())
                             .border_1()
                             .border_color(ui::tokens::border_soft())
                             .flex()

@@ -3,19 +3,13 @@ use super::{
     ImportOptions, ImportPreview, ManagedAssetKind, PackageMeta, PackageOverview,
     PackageSourceKind, UninstallMode, UninstallPlan, backup,
 };
-use crate::{
-    MusicDesk, Page, overlays::Overlay, plugins, preferences::SettingsPage, theme_rgba, ui,
-};
+use crate::{MusicDesk, Page, overlays::Overlay, plugins, preferences::SettingsPage, ui};
 use gpui::{prelude::*, *};
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::{
-    StyledExt,
-    input::{InputState, TextInput},
-    scroll::ScrollbarAxis,
-};
+use gpui_component::{StyledExt, input::TextInput, scroll::ScrollbarAxis};
 
 pub(crate) struct PackageUiState {
-    pub(crate) import_input: Entity<InputState>,
+    pub(crate) import_input: Entity<crate::WrappedInputState>,
     pub(crate) import_error: Option<String>,
     pub(crate) import_previews: Vec<ImportPreview>,
     pub(crate) import_options: Vec<ImportOptions>,
@@ -35,10 +29,13 @@ pub(crate) struct PackageUiState {
 
 impl PackageUiState {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<MusicDesk>) -> Self {
-        let import_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("粘贴订阅链接、.mdpkg / JSON 内容、LX 音源脚本或 .mdaction.js")
-        });
+        let import_input = ui::wrapped_input(
+            window,
+            cx,
+            3,
+            6,
+            "粘贴订阅链接、.mdpkg / JSON 内容、LX 音源脚本或 .mdaction.js",
+        );
         Self {
             import_input,
             import_error: None,
@@ -182,25 +179,14 @@ pub(crate) fn package_dialog_panel(
 }
 
 fn pill_badge(label: impl Into<SharedString>, tone: &'static str) -> Div {
-    let (bg, fg) = match tone {
-        "accent" => (ui::tokens::accent_soft(), ui::tokens::accent()),
-        "danger" => (theme_rgba(0xd8565618, 0xf0736f24), ui::tokens::danger()),
-        "warn" => (
-            theme_rgba(0xd9822b1a, 0xf0a64b26),
-            crate::theme_color(0xb05f0e, 0xf2b46b),
-        ),
-        _ => (ui::tokens::subtle(), ui::tokens::text_secondary()),
+    use ui::template_tokens::Tone;
+    let tone = match tone {
+        "accent" => Tone::Accent,
+        "danger" => Tone::Danger,
+        "warn" => Tone::Warning,
+        _ => Tone::Neutral,
     };
-    div()
-        .flex_none()
-        .px(px(7.))
-        .py(px(2.))
-        .rounded(px(99.))
-        .bg(bg)
-        .text_size(px(11.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(fg)
-        .child(label.into())
+    ui::components::status_pill(label, tone, false)
 }
 
 fn format_timestamp(ts: u64) -> String {
@@ -532,7 +518,7 @@ impl MusicDesk {
                                     .border_color(if checked {
                                         ui::tokens::accent()
                                     } else {
-                                        theme_rgba(0x00000038, 0xffffff40)
+                                        ui::tokens::border()
                                     })
                                     .bg(if checked {
                                         ui::tokens::accent()
@@ -687,14 +673,18 @@ impl MusicDesk {
                 .when(!busy, |button| button.on_click(cx.listener(close)))
                 .when(busy, |button| button.opacity(0.45).cursor_default())
                 .into_any_element(),
-                ui::primary_button("bulk-export-confirm", "file-output", "导出 ZIP")
-                    .when(can_export, |button| {
-                        button.on_click(
-                            cx.listener(|this, _, window, cx| this.write_bulk_export(window, cx)),
-                        )
-                    })
-                    .when(!can_export, |button| button.opacity(0.45).cursor_default())
-                    .into_any_element(),
+                ui::primary_button_state(
+                    "bulk-export-confirm",
+                    "file-output",
+                    "导出 ZIP",
+                    can_export,
+                )
+                .when(can_export, |button| {
+                    button.on_click(
+                        cx.listener(|this, _, window, cx| this.write_bulk_export(window, cx)),
+                    )
+                })
+                .into_any_element(),
             ],
         );
         let panel = package_dialog_panel(
@@ -1396,17 +1386,17 @@ impl MusicDesk {
                                 .gap(px(8.))
                                 .pt(px(4.))
                                 .child(
-                                    ui::primary_button(
+                                    ui::primary_button_state(
                                         "unified-import-pick-file",
                                         "file-input",
                                         "选择本地文件",
+                                        !busy,
                                     )
                                     .when(!busy, |d| {
                                         d.on_click(cx.listener(|this, _, window, cx| {
                                             this.unified_import_pick_files(window, cx);
                                         }))
-                                    })
-                                    .when(busy, |d| d.opacity(0.45).cursor_default()),
+                                    }),
                                 )
                                 .child(
                                     ui::button("unified-import-clipboard", "从剪贴板识别")
@@ -1441,16 +1431,7 @@ impl MusicDesk {
                                 .child("订阅链接或脚本 / JSON 内容"),
                         )
                         .child(
-                            div()
-                                .w_full()
-                                .min_w_0()
-                                .rounded(px(ui::metrics::RADIUS_CONTROL))
-                                .border_1()
-                                .border_color(ui::tokens::border_soft())
-                                .bg(ui::tokens::subtle())
-                                .px(px(10.))
-                                .py(px(8.))
-                                .child(TextInput::new(&self.package_ui.import_input).w_full().max_w_full().h(px(76.))),
+                            TextInput::new(&self.package_ui.import_input).w_full().min_w_0(),
                         ),
                 )
                 .when(busy, |d| {
@@ -1473,7 +1454,7 @@ impl MusicDesk {
                             .rounded(px(ui::metrics::RADIUS_CONTROL))
                             .border_1()
                             .border_color(ui::tokens::danger())
-                            .bg(theme_rgba(0xd8565614, 0xf0736f1c))
+                            .bg(ui::tokens::danger_soft())
                             .text_size(px(12.))
                             .text_color(ui::tokens::danger())
                             .child(err),
@@ -1726,7 +1707,7 @@ impl MusicDesk {
                         .rounded(px(ui::metrics::RADIUS_CARD))
                         .border_1()
                         .border_color(ui::tokens::danger())
-                        .bg(theme_rgba(0xd8565610, 0xf0736f18))
+                        .bg(ui::tokens::danger_soft())
                         .flex()
                         .flex_col()
                         .gap(px(8.))
@@ -1876,15 +1857,19 @@ impl MusicDesk {
                             }))
                         })
                         .into_any_element(),
-                    ui::primary_button("unified-import-parse", "download", "解析并预览")
-                        .when(!busy, |d| {
-                            d.on_click(cx.listener(|this, _, _, cx| {
-                                let raw = this.package_ui.import_input.read(cx).value().to_string();
-                                this.unified_import_parse_text(raw, cx);
-                            }))
-                        })
-                        .when(busy, |d| d.opacity(0.45).cursor_default())
-                        .into_any_element(),
+                    ui::primary_button_state(
+                        "unified-import-parse",
+                        "download",
+                        "解析并预览",
+                        !busy,
+                    )
+                    .when(!busy, |d| {
+                        d.on_click(cx.listener(|this, _, _, cx| {
+                            let raw = this.package_ui.import_input.read(cx).value().to_string();
+                            this.unified_import_parse_text(raw, cx);
+                        }))
+                    })
+                    .into_any_element(),
                 ],
             )
         } else {
@@ -1929,17 +1914,17 @@ impl MusicDesk {
                         })
                         .when(busy, |button| button.opacity(0.45).cursor_default())
                         .into_any_element(),
-                    ui::primary_button(
+                    ui::primary_button_state(
                         "unified-import-confirm",
                         "check",
                         format!("确认导入（{total_selected}）"),
+                        can_commit,
                     )
                     .when(can_commit, |d| {
                         d.on_click(cx.listener(|this, _, _, cx| {
                             this.unified_import_commit(cx);
                         }))
                     })
-                    .when(!can_commit, |d| d.opacity(0.45).cursor_default())
                     .into_any_element(),
                 ],
             )
@@ -2015,7 +2000,7 @@ impl MusicDesk {
                     .rounded(px(ui::metrics::RADIUS_CARD))
                     .border_1()
                     .border_color(ui::tokens::danger())
-                    .bg(theme_rgba(0xd8565612, 0xf0736f1c))
+                    .bg(ui::tokens::danger_soft())
                     .flex()
                     .flex_col()
                     .gap(px(6.))
@@ -2163,7 +2148,7 @@ impl MusicDesk {
                     .rounded(px(ui::metrics::RADIUS_CARD))
                     .border_1()
                     .border_color(ui::tokens::danger())
-                    .bg(theme_rgba(0xd8565612, 0xf0736f1c))
+                    .bg(ui::tokens::danger_soft())
                     .flex()
                     .flex_col()
                     .gap(px(6.))
@@ -2258,7 +2243,7 @@ impl MusicDesk {
                     .rounded(px(ui::metrics::RADIUS_CARD))
                     .border_1()
                     .border_color(ui::tokens::danger())
-                    .bg(theme_rgba(0xd8565612, 0xf0736f1c))
+                    .bg(ui::tokens::danger_soft())
                     .flex()
                     .flex_col()
                     .gap(px(6.))
@@ -2336,7 +2321,7 @@ impl MusicDesk {
                     .rounded(px(ui::metrics::RADIUS_CARD))
                     .border_1()
                     .border_color(ui::tokens::border_soft())
-                    .bg(ui::tokens::raised())
+                    .bg(ui::tokens::card())
                     .flex()
                     .flex_wrap()
                     .items_center()
@@ -2431,7 +2416,7 @@ impl MusicDesk {
                     .rounded(px(ui::metrics::RADIUS_CARD))
                     .border_1()
                     .border_color(ui::tokens::danger())
-                    .bg(theme_rgba(0xd8565614, 0xf0736f1c))
+                    .bg(ui::tokens::danger_soft())
                     .flex()
                     .flex_wrap()
                     .items_center()
@@ -2535,7 +2520,7 @@ impl MusicDesk {
                 .rounded(px(ui::metrics::RADIUS_CARD))
                 .border_1()
                 .border_color(ui::tokens::accent_line())
-                .bg(ui::tokens::raised())
+                .bg(ui::tokens::card())
                 .flex()
                 .items_center()
                 .gap(px(8.))
@@ -2632,7 +2617,7 @@ impl MusicDesk {
             .rounded(px(ui::metrics::RADIUS_CARD))
             .border_1()
             .border_color(ui::tokens::border_soft())
-            .bg(ui::tokens::raised())
+            .bg(ui::tokens::card())
             .hover(|s| s.bg(ui::tokens::subtle()))
             .flex()
             .items_center()
@@ -2910,7 +2895,7 @@ impl MusicDesk {
                     .rounded(px(ui::metrics::RADIUS_CARD))
                     .border_1()
                     .border_color(ui::tokens::danger())
-                    .bg(theme_rgba(0xd8565612, 0xf0736f1c))
+                    .bg(ui::tokens::danger_soft())
                     .flex()
                     .flex_col()
                     .gap(px(8.))
@@ -2935,10 +2920,11 @@ impl MusicDesk {
                     ))
                     .child(
                         div().flex().justify_end().child(
-                            ui::primary_button(
+                            ui::primary_button_state(
                                 "pkg-force-overwrite-local",
                                 "replace",
                                 "强制更新为远端版本",
+                                !busy,
                             )
                             .when(!busy, |d| {
                                 d.on_click(cx.listener(move |this, _, _, cx| {
@@ -2958,7 +2944,7 @@ impl MusicDesk {
                     .rounded(px(ui::metrics::RADIUS_CARD))
                     .border_1()
                     .border_color(ui::tokens::danger())
-                    .bg(theme_rgba(0xd8565610, 0xf0736f18))
+                    .bg(ui::tokens::danger_soft())
                     .text_size(px(12.))
                     .text_color(ui::tokens::danger())
                     .child(format!("最近更新错误：{error}")),

@@ -209,7 +209,7 @@ impl MusicDesk {
                             .bottom_0()
                             .w(px(1.))
                             .left(px((t - start) as f32 / span as f32 * width))
-                            .bg(theme_color(0x3a85f7, 0xa6c8ff)),
+                            .bg(ui::tokens::accent()),
                     )
                 },
             )
@@ -234,9 +234,9 @@ impl MusicDesk {
                         .w(px((right - left).max(8.)))
                         .h(px(22.))
                         .rounded(px(3.))
-                        .bg(theme_rgba(0x448aff80, 0x7ab2ff75))
+                        .bg(ui::tokens::accent_line())
                         .border_1()
-                        .border_color(theme_color(0x447eca, 0xa0c5f7))
+                        .border_color(ui::tokens::accent())
                         .overflow_hidden()
                         .on_mouse_down(
                             MouseButton::Left,
@@ -275,7 +275,7 @@ impl MusicDesk {
                                 .left_0()
                                 .w(px(5.))
                                 .cursor_pointer()
-                                .bg(theme_rgba(0xffffff55, 0xffffff55))
+                                .bg(ui::tokens::glass_highlight())
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(move |this, e: &MouseDownEvent, window, cx| {
@@ -307,7 +307,7 @@ impl MusicDesk {
                                 .right_0()
                                 .w(px(5.))
                                 .cursor_pointer()
-                                .bg(theme_rgba(0xffffff55, 0xffffff55))
+                                .bg(ui::tokens::glass_highlight())
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(move |this, e: &MouseDownEvent, window, cx| {

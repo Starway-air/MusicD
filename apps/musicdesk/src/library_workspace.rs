@@ -1,5 +1,5 @@
 //! Library views share selection, commands and virtualized cover loading.
-use crate::workspace::{MatchScope, label, line, muted, surface};
+use crate::workspace::{MatchScope, label, line, muted};
 use crate::*;
 use gpui::{prelude::*, *};
 use gpui_component::scroll::ScrollableElement;
@@ -599,20 +599,10 @@ impl MusicDesk {
             },
             cx,
         );
-        let mut item = div()
-            .id(("library-track", index))
+        let mut item = ui::components::selectable_card(("library-track", index), selected)
             .relative()
             .min_w_0()
-            .overflow_hidden()
-            .cursor_pointer()
-            .border_1()
-            .border_color(if selected { rgb(0x3a85f7) } else { line() })
-            .bg(if selected {
-                theme_color(0xf0f5fd, 0x252e3a)
-            } else {
-                theme_color(0xffffff, 0x222326)
-            })
-            .hover(|s| s.bg(surface()));
+            .overflow_hidden();
         let play_path_card = path.clone();
         let play_path_row = path.clone();
         let audition_key = format!("local:{}", path.display());
@@ -899,7 +889,7 @@ impl MusicDesk {
             .overflow_hidden()
             .border_1()
             .border_color(line())
-            .bg(theme_color(0xffffff, 0x222326))
+            .bg(ui::tokens::card())
             .rounded(px(if card_width.is_some() { 14. } else { 9. }));
         if let Some(width) = card_width {
             item = item
@@ -999,15 +989,8 @@ impl MusicDesk {
         let state = self.library_menu.clone()?;
         let path = state.path;
         let items = self.library_menu_items();
-        let menu = ui::components::elevated_surface(div())
-            .id("library-context-menu")
-            .relative()
+        let menu = ui::components::context_menu("library-context-menu", 228.)
             .children(ui::layout_probe("library-context-menu"))
-            .w(px(228.))
-            .py(px(6.))
-            .occlude()
-            .flex()
-            .flex_col()
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.library_menu = None;
                 cx.notify();
@@ -1026,34 +1009,28 @@ impl MusicDesk {
                                 d.child(div().mx(px(13.)).my(px(5.)).h(px(1.)).bg(line()))
                             })
                             .child(
-                                div()
-                                    .id(("library-context-action", command))
-                                    .h(px(32.))
-                                    .mx(px(5.))
-                                    .px(px(8.))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.))
-                                    .rounded(px(ui::metrics::RADIUS_CONTROL))
-                                    .cursor_pointer()
-                                    .text_size(px(13.))
-                                    .when(state.selected == index, |d| d.bg(ui::tokens::subtle()))
-                                    .hover(|d| d.bg(ui::tokens::inset()))
-                                    .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                                        if let Some(menu) = this.library_menu.as_mut()
-                                            && menu.selected != index
-                                        {
-                                            menu.selected = index;
-                                            cx.notify();
-                                        }
-                                    }))
-                                    .child(ui::icon(icon, 16., ui::tokens::text_secondary()))
-                                    .child(text)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                ui::components::menu_item(
+                                    ("library-context-action", command),
+                                    icon,
+                                    text,
+                                    true,
+                                )
+                                .when(state.selected == index, |d| d.bg(ui::tokens::subtle()))
+                                .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                                    if let Some(menu) = this.library_menu.as_mut()
+                                        && menu.selected != index
+                                    {
+                                        menu.selected = index;
+                                        cx.notify();
+                                    }
+                                }))
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
                                         this.library_menu = None;
                                         this.library_command(&action, window, cx);
                                         cx.notify();
-                                    })),
+                                    },
+                                )),
                             )
                     }),
             );
@@ -1211,7 +1188,7 @@ impl MusicDesk {
                                     14.,
                                     muted(),
                                 ))
-                                .child(ui::icon("folder", 16., theme_color(0x6886a8, 0xa5bfdc)))
+                                .child(ui::icon("folder", 16., ui::tokens::accent()))
                                 .child(
                                     div()
                                         .flex_1()
@@ -1289,7 +1266,7 @@ impl MusicDesk {
                 .gap(px(8.))
                 .border_b_1()
                 .border_color(line())
-                .bg(theme_color(0xf7f8fa, 0x242528))
+                .bg(ui::tokens::raised())
                 .child(ui::icon(
                     if collapsed {
                         "chevron-right"
@@ -1299,7 +1276,7 @@ impl MusicDesk {
                     14.,
                     muted(),
                 ))
-                .child(ui::icon("folder", 16., theme_color(0x6886a8, 0xa5bfdc)))
+                .child(ui::icon("folder", 16., ui::tokens::accent()))
                 .child(
                     div()
                         .flex_1()

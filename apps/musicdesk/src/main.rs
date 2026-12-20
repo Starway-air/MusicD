@@ -123,14 +123,6 @@ impl PluginConfigInput {
 
 static DARK_MODE: AtomicBool = AtomicBool::new(false);
 
-fn theme_color(light: u32, dark: u32) -> gpui::Rgba {
-    ui::tokens::theme_color(light, dark).into()
-}
-
-fn theme_rgba(light: u32, dark: u32) -> gpui::Rgba {
-    ui::tokens::theme_rgba(light, dark).into()
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Search,
@@ -295,14 +287,14 @@ struct MusicDesk {
     workbench_action_capabilities: Vec<String>,
     workbench_action_name_input: Entity<crate::WrappedInputState>,
     workbench_action_template_input: Entity<crate::WrappedInputState>,
-    workbench_action_script_input: Entity<InputState>,
+    workbench_action_script_input: Entity<WrappedInputState>,
     workbench_action_input_rows: Vec<workbench::ActionInputEditor>,
     workbench_flow_input_rows: Vec<workbench::ActionInputEditor>,
     workbench_name_input: Entity<crate::WrappedInputState>,
     workbench_parallelism_input: Entity<InputState>,
-    workbench_parameter_input: Entity<InputState>,
+    workbench_parameter_input: Entity<WrappedInputState>,
     workbench_parameter_inputs: HashMap<String, Entity<crate::WrappedInputState>>,
-    workbench_action_manifest_input: Entity<InputState>,
+    workbench_action_manifest_input: Entity<WrappedInputState>,
     workbench_action_test_result: String,
     workbench_busy: bool,
     workbench_running_actions: HashMap<String, workbench::RunResources>,
@@ -451,6 +443,7 @@ struct MusicDesk {
     toast_started: std::time::Instant,
     toast_generation: u64,
     settings_status: String,
+    pending_appearance_save: Option<gpui::Task<()>>,
     status: String,
     settings: settings::AppSettings,
     dark_mode: bool,
@@ -2125,7 +2118,7 @@ impl MusicDesk {
                 .flex_none()
                 .w_full()
                 .h(px(62.))
-                .bg(ui::tokens::raised())
+                .bg(ui::tokens::card())
                 .flex()
                 .flex_col()
                 // Slim top-edge hairline progress bar that thickens smoothly on hover or drag.
@@ -2419,13 +2412,8 @@ impl MusicDesk {
                                                                             },
                                                                         ))
                                                                         .child(
-                                                                            gpui::div()
+                                                                            ui::components::elevated_surface(gpui::div())
                                                                                 .w_full()
-                                                                                .rounded(px(10.))
-                                                                                .border_1()
-                                                                                .border_color(ui::tokens::border())
-                                                                                .bg(ui::tokens::raised())
-                                                                                .shadow_lg()
                                                                                 .flex()
                                                                                 .flex_col()
                                                                                 .items_center()
@@ -2932,10 +2920,10 @@ fn main() {
             gpui_component::Theme::global_mut(cx).colors.background = gpui::transparent_black();
             cx.on_action(|_: &layout::Quit, cx| cx.quit());
             #[cfg(target_os = "macos")]
-            cx.set_menus(vec![gpui::Menu {
-                name: "MusicDesk".into(),
-                items: vec![gpui::MenuItem::action("退出 MusicDesk", layout::Quit)],
-            }]);
+            cx.set_menus(vec![
+                gpui::Menu::new("MusicDesk")
+                    .items([gpui::MenuItem::action("退出 MusicDesk", layout::Quit)]),
+            ]);
             cx.bind_keys([
                 gpui::KeyBinding::new("cmd-q", layout::Quit, None),
                 gpui::KeyBinding::new("ctrl-\\", layout::ToggleSidebar, Some("MusicDesk")),
@@ -3162,20 +3150,33 @@ fn main() {
                                 3,
                                 "例如 {artist} - {title}.{ext}",
                             ),
-                            workbench_action_script_input: cx.new(|cx| {
-                                InputState::new(window, cx)
-                                    .placeholder("function run(ctx, item, input) { ... }")
-                            }),
+                            workbench_action_script_input: ui::wrapped_input(
+                                window,
+                                cx,
+                                4,
+                                20,
+                                "function run(ctx, item, input) { ... }",
+                            ),
                             workbench_action_input_rows: Vec::new(),
                             workbench_flow_input_rows: Vec::new(),
                             workbench_name_input: ui::wrapped_input(window, cx, 1, 2, "流程名称"),
                             workbench_parallelism_input: cx
                                 .new(|cx| InputState::new(window, cx).placeholder("并行度")),
-                            workbench_parameter_input: cx
-                                .new(|cx| InputState::new(window, cx).placeholder("步骤参数 JSON")),
+                            workbench_parameter_input: ui::wrapped_input(
+                                window,
+                                cx,
+                                2,
+                                10,
+                                "步骤参数 JSON",
+                            ),
                             workbench_parameter_inputs: HashMap::new(),
-                            workbench_action_manifest_input: cx
-                                .new(|cx| InputState::new(window, cx).placeholder("动作定义 JSON")),
+                            workbench_action_manifest_input: ui::wrapped_input(
+                                window,
+                                cx,
+                                4,
+                                20,
+                                "动作定义 JSON",
+                            ),
                             workbench_action_test_result: String::new(),
                             workbench_busy: false,
                             workbench_running_actions: Default::default(),
@@ -3373,6 +3374,7 @@ fn main() {
                             toast_started: std::time::Instant::now(),
                             toast_generation: 0,
                             settings_status: String::new(),
+                            pending_appearance_save: None,
                             status: String::new(),
                             settings,
                             dark_mode,

@@ -244,7 +244,7 @@ fn compat_badge_colors(compat: PortCompatibility) -> (Rgba, Rgba) {
     match compat {
         PortCompatibility::Exact => (ui::tokens::success(), ui::tokens::accent_soft()),
         PortCompatibility::MapItems => (ui::tokens::accent(), ui::tokens::accent_soft()),
-        PortCompatibility::Coerce => (rgb(0xC27D14), ui::tokens::subtle()),
+        PortCompatibility::Coerce => (ui::tokens::warning(), ui::tokens::subtle()),
         PortCompatibility::Incompatible(_) => (ui::tokens::danger(), ui::tokens::subtle()),
     }
 }
@@ -755,7 +755,6 @@ impl crate::MusicDesk {
             .overflow_hidden()
             .flex()
             .flex_col()
-            .bg(ui::tokens::canvas())
             .children(ui::layout_probe("workbench-editor-modal"))
             .child(self.render_flow_identity(flow, view_mode, cx))
             .child(self.render_flow_issues(&issues, cx))
@@ -1890,7 +1889,7 @@ impl crate::MusicDesk {
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
-                    .bg(ui::tokens::canvas())
+                    .bg(ui::tokens::subtle())
                     .child(
                         div()
                             .id("flow-graph-viewport")
@@ -2020,7 +2019,7 @@ impl crate::MusicDesk {
             .bg(if selected {
                 ui::tokens::accent_soft()
             } else {
-                ui::tokens::raised()
+                ui::tokens::card()
             })
             .when(!step.enabled, |d| d.opacity(0.55))
             .cursor(CursorStyle::OpenHand)
@@ -2346,7 +2345,7 @@ impl crate::MusicDesk {
                                     .w_full()
                                     .p_2()
                                     .rounded(px(ui::metrics::RADIUS_CARD))
-                                    .bg(ui::tokens::raised())
+                                    .bg(ui::tokens::card())
                                     .border_1()
                                     .border_color(ui::tokens::border())
                                     .flex()
@@ -2847,7 +2846,7 @@ impl crate::MusicDesk {
             .min_w_0()
             .p_2()
             .rounded(px(ui::metrics::RADIUS_CARD))
-            .bg(ui::tokens::raised())
+            .bg(ui::tokens::card())
             .border_1()
             .border_color(if upstream_bind.is_some() || runtime_bind.is_some() {
                 ui::tokens::accent_line()
@@ -3577,7 +3576,7 @@ impl crate::MusicDesk {
                                                 action.inputs.len(),
                                                 action.outputs.len()
                                             );
-                                            div()
+                                            ui::components::card_surface()
                                                 .id(("flow-picker-item", idx))
                                                 .relative()
                                                 .w_full()
@@ -3585,10 +3584,6 @@ impl crate::MusicDesk {
                                                 .children(ui::layout_probe(format!("action-picker-row-{idx}")))
                                                 .px(px(14.))
                                                 .py(px(11.))
-                                                .rounded(px(ui::metrics::RADIUS_CARD))
-                                                .bg(ui::tokens::subtle())
-                                                .border_1()
-                                                .border_color(ui::tokens::border())
                                                 .when(!blocked, |d| {
                                                     d.cursor_pointer()
                                                         .hover(|s| {
@@ -3740,39 +3735,9 @@ impl crate::MusicDesk {
                                                     div().relative().w(px(112.)).flex_none().flex().justify_end()
                                                         .children(ui::layout_probe(format!("action-picker-tail-{idx}")))
                                                         .child(if blocked {
-                                                        div()
-                                                            .max_w_full()
-                                                            .truncate()
-                                                            .px(px(8.))
-                                                            .py(px(4.))
-                                                            .rounded(px(6.))
-                                                            .border_1()
-                                                            .border_color(ui::tokens::danger())
-                                                            .text_size(px(11.5))
-                                                            .font_weight(FontWeight::MEDIUM)
-                                                            .text_color(ui::tokens::danger())
-                                                            .child(status)
-                                                    } else {
-                                                        div()
-                                                            .flex_none()
-                                                            .h(px(28.))
-                                                            .px(px(10.))
-                                                            .rounded(px(7.))
-                                                            .bg(ui::tokens::raised())
-                                                            .border_1()
-                                                            .border_color(ui::tokens::border())
-                                                            .flex()
-                                                            .items_center()
-                                                            .gap(px(5.))
-                                                            .text_size(px(12.))
-                                                            .font_weight(FontWeight::MEDIUM)
-                                                            .text_color(ui::tokens::accent())
-                                                            .child(ui::icon(
-                                                                "plus",
-                                                                12.,
-                                                                ui::tokens::accent(),
-                                                            ))
-                                                            .child("插入")
+                                                        ui::components::status_pill(status, ui::template_tokens::Tone::Danger, false)
+                                                        } else {
+                                                            ui::components::action_hint("plus", "插入")
                                                     }),
                                                 )
                                         },

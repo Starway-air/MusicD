@@ -14,7 +14,7 @@ mod os_sandbox;
 mod playlist_parsers;
 mod storage;
 pub(crate) mod triggers;
-use crate::{theme_color, ui, workspace::label};
+use crate::{ui, workspace::label};
 use anyhow::{Context as AnyhowContext, Result, bail};
 use gpui::{prelude::*, *};
 use gpui_component::{input::InputState, popup_menu::PopupMenuExt, scroll::ScrollHandleOffsetable};
@@ -46,9 +46,49 @@ pub(crate) enum ActionFilterMode {
 }
 
 pub(crate) struct OutputPortEditor {
-    pub id: Entity<InputState>,
-    pub label: Entity<InputState>,
+    pub id: Entity<crate::WrappedInputState>,
+    pub label: Entity<crate::WrappedInputState>,
     pub kind: InputKind,
+    _subscriptions: [Subscription; 2],
+}
+
+impl OutputPortEditor {
+    fn new(
+        id: String,
+        label: String,
+        kind: InputKind,
+        window: &mut Window,
+        cx: &mut Context<crate::MusicDesk>,
+    ) -> Self {
+        let mut field = |hint: &'static str, value: String| {
+            let input = ui::wrapped_input(window, cx, 1, 3, hint);
+            input.update(cx, |state, cx| state.set_value(value, window, cx));
+            input
+        };
+        let id = field("输出标识", id);
+        let label = field("显示名称", label);
+        let subscriptions = [&id, &label].map(|input| {
+            cx.subscribe_in(input, window, |this, input, event, window, cx| {
+                if matches!(event, gpui_component::input::InputEvent::Change)
+                    && !ui::normalize_wrapped_single_line(input, window, cx)
+                    && !this.workbench_ui.action_syncing
+                    && !this
+                        .workbench_ui
+                        .action_source_input
+                        .focus_handle(cx)
+                        .is_focused(window)
+                {
+                    this.workbench_sync_to_source(window, cx);
+                }
+            })
+        });
+        Self {
+            id,
+            label,
+            kind,
+            _subscriptions: subscriptions,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -434,33 +474,7 @@ struct WorkbenchReorderDrag {
     id: String,
 }
 
-struct WorkbenchDragPreview(String);
-
-impl Render for WorkbenchDragPreview {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .px(px(12.))
-            .py(px(8.))
-            .rounded(px(ui::metrics::RADIUS_CONTROL))
-            .bg(ui::tokens::raised())
-            .border_1()
-            .border_color(ui::tokens::accent_line())
-            .shadow_md()
-            .opacity(0.96)
-            .child(ui::icon("grip", 14., ui::tokens::accent()))
-            .child(
-                div()
-                    .max_w(px(220.))
-                    .truncate()
-                    .text_size(px(12.))
-                    .line_height(px(16.))
-                    .child(self.0.clone()),
-            )
-    }
-}
+use crate::ui::OrderDragPreview as WorkbenchDragPreview;
 
 #[derive(Clone)]
 enum WorkbenchDisplayRow {
@@ -960,20 +974,12 @@ impl crate::MusicDesk {
             .outputs
             .iter()
             .map(|output| {
-                let id_input = cx.new(|cx| InputState::new(window, cx).placeholder("输出标识"));
-                id_input.update(cx, |s, cx| s.set_value(output.id.clone(), window, cx));
                 let label_text = action
                     .output_labels
                     .get(&output.id)
                     .cloned()
                     .unwrap_or_else(|| output.id.clone());
-                let label_input = cx.new(|cx| InputState::new(window, cx).placeholder("显示名称"));
-                label_input.update(cx, |s, cx| s.set_value(label_text, window, cx));
-                OutputPortEditor {
-                    id: id_input,
-                    label: label_input,
-                    kind: output.kind,
-                }
+                OutputPortEditor::new(output.id.clone(), label_text, output.kind, window, cx)
             })
             .collect();
         let (kind, template) = ImplementationKind::from_implementation(&action.implementation);
@@ -1075,19 +1081,7 @@ impl crate::MusicDesk {
                 });
                 if !current_outputs.eq(parsed_outputs.clone()) {
                     self.workbench_ui.action_output_rows = parsed_outputs
-                        .map(|(id, kind, label)| {
-                            let id = cx.new(|cx| {
-                                InputState::new(window, cx)
-                                    .placeholder("输出标识")
-                                    .default_value(id)
-                            });
-                            let label = cx.new(|cx| {
-                                InputState::new(window, cx)
-                                    .placeholder("显示名称")
-                                    .default_value(label)
-                            });
-                            OutputPortEditor { id, label, kind }
-                        })
+                        .map(|(id, kind, label)| OutputPortEditor::new(id, label, kind, window, cx))
                         .collect();
                 }
                 if self.workbench_action_name_input.read(cx).value().as_ref()
@@ -1356,15 +1350,15 @@ impl crate::MusicDesk {
         cx: &mut Context<Self>,
     ) {
         let idx = self.workbench_ui.action_output_rows.len() + 1;
-        let id_input = cx.new(|cx| InputState::new(window, cx).placeholder("输出标识"));
-        id_input.update(cx, |s, cx| s.set_value(format!("out_{idx}"), window, cx));
-        let label_input = cx.new(|cx| InputState::new(window, cx).placeholder("显示名称"));
-        label_input.update(cx, |s, cx| s.set_value(format!("输出 {idx}"), window, cx));
-        self.workbench_ui.action_output_rows.push(OutputPortEditor {
-            id: id_input,
-            label: label_input,
-            kind: InputKind::Text,
-        });
+        self.workbench_ui
+            .action_output_rows
+            .push(OutputPortEditor::new(
+                format!("out_{idx}"),
+                format!("输出 {idx}"),
+                InputKind::Text,
+                window,
+                cx,
+            ));
         self.workbench_sync_to_source(window, cx);
         cx.notify();
     }
@@ -2257,7 +2251,7 @@ impl crate::MusicDesk {
                                             .id(("action-import-row", i))
                                             .p_2()
                                             .rounded(px(ui::metrics::RADIUS_CONTROL))
-                                            .bg(ui::tokens::raised())
+                                            .bg(ui::tokens::card())
                                             .border_1()
                                             .border_color(ui::tokens::border_soft())
                                             .flex()

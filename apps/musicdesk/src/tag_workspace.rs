@@ -6,10 +6,10 @@ use gpui_component::input::TextInput;
 use gpui_component::scroll::ScrollableElement;
 use library::MetadataField;
 fn border() -> Rgba {
-    theme_rgba(0x0000000e, 0xffffff12)
+    ui::tokens::border_soft()
 }
 fn card() -> Rgba {
-    theme_color(0xf7f8fa, 0x242528)
+    ui::tokens::card()
 }
 impl MusicDesk {
     pub(crate) fn render_tag_workspace(&self, cx: &mut Context<Self>) -> Div {
@@ -694,22 +694,10 @@ impl MusicDesk {
                         d.child(img(image).size_full().object_fit(ObjectFit::Contain))
                     })
                     .when_some(self.draft_cover_dimensions, |d, (w, h)| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .bottom_2()
-                                .right_2()
-                                .px_2()
-                                .py_1()
-                                .rounded(px(5.))
-                                .bg(rgba(0x00000099))
-                                .text_color(rgb(0xffffff))
-                                .text_size(px(12.))
-                                .child(format!("{w} × {h}")),
-                        )
+                        d.child(ui::components::cover_dimensions(w, h).bottom_2().right_2())
                     })
                     .when(self.draft_cover.is_none(), |d| {
-                        d.child(ui::icon("image", 46., theme_color(0xa7aab0, 0x73767d)))
+                        d.child(ui::icon("image", 46., ui::tokens::text_tertiary()))
                     }),
             )
             .child(
@@ -836,7 +824,7 @@ impl MusicDesk {
                                     .overflow_hidden()
                                     .text_size(px(12.))
                                     .line_height(px(20.))
-                                    .text_color(theme_color(0x85878c, 0x929599))
+                                    .text_color(ui::tokens::text_secondary())
                                     .child(
                                         lyrics::Document::parse(
                                             &self.lyrics_input.read(cx).value(),

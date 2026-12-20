@@ -106,6 +106,30 @@ pub fn canvas_glass_bg() -> Hsla {
     glass().background(current())
 }
 
+/// Keep native component inputs, menus and selections on the application palette.
+pub fn apply_component_theme(cx: &mut gpui::App) {
+    let theme = gpui_component::Theme::global_mut(cx);
+    theme.scrollbar_mode = gpui_component::scroll::ScrollbarMode::Hover;
+    let colors = &mut theme.colors;
+    // The root sits underneath both independently tinted surfaces.
+    colors.background = gpui::transparent_black();
+    colors.foreground = ink();
+    colors.muted_foreground = muted();
+    colors.border = line();
+    colors.input = border_strong();
+    colors.ring = accent();
+    colors.primary = accent();
+    colors.primary_foreground = accent_fg();
+    colors.accent = accent_soft();
+    colors.accent_foreground = ink();
+    colors.selection = accent().opacity(0.28);
+    colors.popover = elevated_glass_bg();
+    colors.popover_foreground = ink();
+    colors.list_hover = control_hover_bg();
+    colors.list_active = accent_soft();
+    colors.list_active_border = accent_line();
+}
+
 // Compatibility names used by the existing MusicDesk pages. They resolve
 // through the template palette and glass configuration instead of fixed grays.
 pub fn raised() -> Hsla {
@@ -184,8 +208,7 @@ impl Material {
             (Self::Control, true) => rgba(0xffffff16).into(),
             (Self::Hover, false) => rgba(0x3272d41c).into(),
             (Self::Hover, true) => rgba(0x99bbff25).into(),
-            (Self::Elevated, false) => rgba(0xf9fbfff7).into(),
-            (Self::Elevated, true) => Hsla::from(rgb(p.surface_elevated)).opacity(0.96),
+            (Self::Elevated, _) => Hsla::from(rgb(p.surface_elevated)).opacity(0.95),
         }
     }
     fn color(self) -> Hsla {
@@ -207,6 +230,26 @@ pub fn control_hover_bg() -> Hsla {
 }
 pub fn elevated_glass_bg() -> Hsla {
     Material::Elevated.color()
+}
+
+/// Keep the modal legible over text, but let it inherit the selected canvas tint.
+pub fn dialog_bg() -> Background {
+    let glass = glass();
+    let surface = surface_elevated();
+    if glass.scope != GlassScope::FullWindow {
+        return surface.into();
+    }
+    let tint = surface.blend(accent().opacity(if is_dark() { 0.055 } else { 0.045 }));
+    let alpha = 0.85 + f32::from(glass.canvas) * 0.001;
+    linear_gradient(
+        150.,
+        linear_color_stop(tint.opacity(alpha), 0.),
+        linear_color_stop(surface.opacity(alpha + 0.03), 1.),
+    )
+}
+
+pub fn scrim_bg() -> Hsla {
+    Hsla::from(rgb(0x081020)).opacity(if is_dark() { 0.42 } else { 0.28 })
 }
 
 pub fn radius_card() -> Pixels {
@@ -419,7 +462,10 @@ mod tests {
                 Hsla::from(rgba(if dark { 0x99bbff25 } else { 0x3272d41c }))
             );
             assert_eq!(full(Card).a, if dark { 0.24 } else { 36. / 255. });
-            assert_eq!(full(Elevated).a, if dark { 0.96 } else { 247. / 255. });
+            assert_eq!(
+                full(Elevated),
+                Hsla::from(rgb(p.surface_elevated)).opacity(0.95)
+            );
             // Overlapping controls must leave at least half the canvas visible at rest.
             assert!((1. - full(Card).a) * (1. - full(Control).a) > 0.5);
             assert!(full(Hover).a < 0.16 && full(Hover).s > 0.3);

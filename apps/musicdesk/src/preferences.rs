@@ -1,6 +1,8 @@
 //! Settings navigation and controls follow quiet-md's MIT-licensed settings UI.
 
-use crate::{MusicDesk, Page, backdrop, library, settings, theme_color, theme_rgba, ui};
+mod appearance;
+
+use crate::{MusicDesk, Page, library, settings, ui};
 use gpui::{prelude::*, *};
 use gpui_component::input::TextInput;
 
@@ -23,6 +25,7 @@ pub enum SettingsPage {
     PluginGroup,
     AudioOutputs,
     ThemeGallery,
+    Glass,
 }
 
 impl SettingsPage {
@@ -48,7 +51,7 @@ impl SettingsPage {
     pub fn parent(self) -> Self {
         match self {
             Self::AudioOutputs => Self::General,
-            Self::ThemeGallery => Self::Appearance,
+            Self::ThemeGallery | Self::Glass => Self::Appearance,
             Self::LyricSources | Self::TagSources | Self::CoverSources => Self::Tags,
             Self::DownloadSources => Self::Sources,
             Self::PluginDetails | Self::PluginGroup => Self::Plugins,
@@ -72,7 +75,8 @@ impl SettingsPage {
             Self::PluginDetails => "插件设置",
             Self::PluginGroup => "扩展包详情",
             Self::AudioOutputs => "音频输出设备",
-            Self::ThemeGallery => "12 套主题风格库",
+            Self::ThemeGallery => "主题风格库",
+            Self::Glass => "玻璃与透明度",
         }
     }
 
@@ -80,8 +84,8 @@ impl SettingsPage {
         match self {
             Self::General => "sliders-horizontal",
             Self::AudioOutputs => "volume-2",
-            Self::ThemeGallery => "palette",
-            Self::Appearance => "palette",
+            Self::ThemeGallery | Self::Appearance => "palette",
+            Self::Glass => "layers",
             Self::Sources => "plug",
             Self::Downloads => "download",
             Self::AiModels => "sparkles",
@@ -167,10 +171,7 @@ impl MusicDesk {
             Some(window),
             cx,
         );
-        gpui_component::Theme::global_mut(cx).scrollbar_mode =
-            gpui_component::scroll::ScrollbarMode::Hover;
-        // Root otherwise paints an opaque surface underneath the sidebar.
-        gpui_component::Theme::global_mut(cx).colors.background = transparent_black();
+        ui::template_tokens::apply_component_theme(cx);
         window.set_background_appearance(if self.settings.effective_backdrop().is_translucent() {
             WindowBackgroundAppearance::Blurred
         } else {
@@ -182,7 +183,7 @@ impl MusicDesk {
             if let Ok(RawWindowHandle::Win32(handle)) =
                 HasWindowHandle::window_handle(window).map(|value| value.as_raw())
             {
-                backdrop::apply_window_backdrop(
+                crate::backdrop::apply_window_backdrop(
                     handle.hwnd.get(),
                     self.settings.effective_backdrop(),
                     self.dark_mode,
@@ -221,6 +222,7 @@ impl MusicDesk {
             SettingsPage::General => self.general_preferences(cx),
             SettingsPage::Appearance => self.appearance_preferences(cx),
             SettingsPage::ThemeGallery => self.theme_gallery_preferences(cx),
+            SettingsPage::Glass => self.glass_preferences(cx),
             SettingsPage::Sources => self.source_preferences(cx),
             SettingsPage::Downloads => self.download_preferences(cx),
             SettingsPage::AiModels => self.ai_model_preferences(cx),
@@ -235,109 +237,98 @@ impl MusicDesk {
             SettingsPage::PluginGroup => self.render_package_details_page(cx),
             SettingsPage::AudioOutputs => self.audio_output_preferences(cx),
         };
-        div()
+        let padding = px(if self.compact_layout { 20. } else { 32. });
+        let width = px(if page == SettingsPage::ThemeGallery {
+            880.
+        } else {
+            640.
+        });
+        let column = || {
+            div()
+                .w_full()
+                .max_w(width)
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+        };
+        let header = column()
+            .when(!self.settings.sidebar_open, |header| {
+                header.child(ui::control_track().flex_wrap().max_w_full().children(
+                    SettingsPage::visible_pages().into_iter().map(|tab| {
+                        ui::track_segment(
+                            ("settings-tab", tab as usize),
+                            tab.title(),
+                            tab == page.parent(),
+                        )
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.navigate_settings(tab, cx)),
+                        )
+                    }),
+                ))
+            })
+            .child(if page.parent() == page {
+                div()
+                    .px(px(4.))
+                    .text_size(px(20.))
+                    .line_height(px(27.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(page.title())
+            } else {
+                ui::components::breadcrumb_bar(
+                    "settings-subpage-back",
+                    page.parent().title(),
+                    page.title(),
+                    cx.listener(move |this, _, _, cx| this.navigate_settings(page.parent(), cx)),
+                )
+            });
+        // Navigation stays visible even at the end of a long gallery or source list.
+        let content = div()
             .id("settings-content")
             .w_full()
             .flex()
             .flex_col()
             .items_center()
-            .px(px(32.))
-            .pt(px(20.))
-            .pb(px(80.))
-            .child(
-                div()
-                    .w_full()
-                    .max_w(px(640.))
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .gap(px(28.))
-                    .when(!self.settings.sidebar_open, |d| {
-                        d.child(ui::control_track().flex_wrap().max_w_full().children(
-                            SettingsPage::visible_pages().into_iter().map(|tab| {
-                                ui::track_segment(
-                                    match tab {
-                                        SettingsPage::General => "tab-general",
-                                        SettingsPage::Appearance => "tab-appearance",
-                                        SettingsPage::Sources => "tab-sources",
-                                        SettingsPage::Plugins => "tab-plugins",
-                                        SettingsPage::Downloads => "tab-downloads",
-                                        SettingsPage::Tags => "tab-tags",
-                                        SettingsPage::AiModels => "tab-ai-models",
-                                        SettingsPage::About => "tab-about",
-                                        _ => "tab-nested",
-                                    },
-                                    tab.title(),
-                                    tab == page.parent(),
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.navigate_settings(tab, cx);
-                                    },
-                                ))
-                            }),
-                        ))
-                    })
-                    .when(page.parent() != page, |d| {
-                        d.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    ui::icon_button(
-                                        "settings-subpage-back",
-                                        "arrow-left",
-                                        "返回上一级",
-                                    )
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            this.navigate_settings(page.parent(), cx);
-                                        },
-                                    )),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .text_color(theme_color(0x85878c, 0x929599))
-                                        .child(page.parent().title()),
-                                ),
-                        )
-                    })
-                    .child(ui::fade_panel(
-                        "settings-subpage-transition",
-                        self.anim.settings_seq,
-                        div()
-                            .w_full()
-                            .flex()
-                            .flex_col()
-                            .gap(px(28.))
-                            .child(
-                                div()
-                                    .px(px(4.))
-                                    .text_size(px(20.))
-                                    .line_height(px(27.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(page.title()),
-                            )
-                            .child(body),
-                    ))
+            .px(padding)
+            .pt(px(4.))
+            .pb(px(32.))
+            .child(ui::fade_panel(
+                "settings-subpage-transition",
+                self.anim.settings_seq,
+                column()
+                    .child(body)
                     .when(!self.settings_status.is_empty(), |d| {
                         d.child(
                             div()
                                 .px(px(4.))
                                 .text_size(px(12.))
-                                .text_color(theme_color(0x85878c, 0x929599))
+                                .text_color(ui::tokens::text_secondary())
                                 .child(self.settings_status.clone()),
                         )
                     }),
+            ));
+        div()
+            .size_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .justify_center()
+                    .px(padding)
+                    .pt(px(16.))
+                    .pb(px(12.))
+                    .child(header),
             )
-            .child(div().h(px(24.)).flex_none())
-            .map(|d| {
-                self.scrollers
-                    .settings_form
-                    .render("settings-form-scroll", d)
-            })
+            .child(
+                div().flex_1().min_h_0().overflow_hidden().child(
+                    self.scrollers
+                        .settings_form
+                        .render("settings-form-scroll", content),
+                ),
+            )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -482,7 +473,7 @@ impl MusicDesk {
                 None,
                 div()
                     .text_size(px(13.))
-                    .text_color(theme_color(0x85878c, 0x929599))
+                    .text_color(ui::tokens::text_secondary())
                     .child("简体中文"),
             )
             .into_any_element(),
@@ -604,7 +595,7 @@ impl MusicDesk {
                 d.bg(if active_device.is_none() {
                     ui::tokens::accent_soft()
                 } else {
-                    theme_rgba(0x00000008, 0xffffff08)
+                    ui::tokens::inset()
                 })
             })
             .on_click(cx.listener(|this, _, _, cx| {
@@ -663,7 +654,7 @@ impl MusicDesk {
                         d.bg(if selected {
                             ui::tokens::accent_soft()
                         } else {
-                            theme_rgba(0x00000008, 0xffffff08)
+                            ui::tokens::inset()
                         })
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -697,7 +688,7 @@ impl MusicDesk {
                             .min_w_0()
                             .text_size(px(12.))
                             .line_height(px(18.))
-                            .text_color(theme_color(0x85878c, 0x929599))
+                            .text_color(ui::tokens::text_secondary())
                             .child("作用于试听栏、歌词预览与鼓点校准；切换后将在下一次开始播放或重播时生效"),
                     )
                     .child(
@@ -717,472 +708,6 @@ impl MusicDesk {
                     ),
             )
             .child(ui::group(Some("可用输出设备"), device_rows))
-    }
-
-    fn appearance_preferences(&self, cx: &mut Context<Self>) -> Div {
-        let selected = match self.settings.appearance {
-            settings::Appearance::System => 0,
-            settings::Appearance::Light => 1,
-            settings::Appearance::Dark => 2,
-        };
-        let scope = ui::control_track().children(crate::backdrop::GlassScope::ALL.into_iter().map(
-            |scope| {
-                let active = self.settings.glass_scope == scope;
-                ui::track_segment(("glass-scope", scope as u32), scope.label(), active).on_click(
-                    cx.listener(move |this, _, window, cx| {
-                        this.settings.glass_scope = scope;
-                        this.settings.glass_sidebar = scope != crate::backdrop::GlassScope::Off;
-                        this.sync_appearance(window, cx);
-                        this.persist_preferences(cx);
-                    }),
-                )
-            },
-        ));
-        let material =
-            ui::control_track().children(crate::backdrop::BackdropMaterial::ALL.into_iter().map(
-                |material| {
-                    let active = self.settings.effective_backdrop() == material;
-                    ui::track_segment(
-                        ("backdrop-material", material as u32),
-                        material.label(),
-                        active,
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.settings.set_backdrop_material(material);
-                        this.sync_appearance(window, cx);
-                        this.persist_preferences(cx);
-                    }))
-                },
-            ));
-        let sidebar_view = cx.entity().downgrade();
-        let sidebar_slider = ui::components::slider_control_with_change(
-            "slider-sidebar-opacity",
-            (f32::from(self.settings.sidebar_opacity) - 8.) / (90. - 8.),
-            180.,
-            format!("{}%", self.settings.sidebar_opacity),
-            move |ratio, window, cx| {
-                let value = (8. + ratio * (90. - 8.)).round().clamp(8., 90.) as u8;
-                let _ = sidebar_view.update(cx, |this, cx| {
-                    if this.settings.sidebar_opacity != value {
-                        this.settings.sidebar_opacity = value;
-                        this.sync_appearance(window, cx);
-                        this.persist_preferences(cx);
-                    }
-                });
-            },
-        );
-        let canvas_view = cx.entity().downgrade();
-        let canvas_slider = ui::components::slider_control_with_change(
-            "slider-canvas-opacity",
-            (f32::from(self.settings.canvas_opacity) - 20.) / (98. - 20.),
-            180.,
-            format!("{}%", self.settings.canvas_opacity),
-            move |ratio, window, cx| {
-                let value = (20. + ratio * (98. - 20.)).round().clamp(20., 98.) as u8;
-                let _ = canvas_view.update(cx, |this, cx| {
-                    if this.settings.canvas_opacity != value {
-                        this.settings.canvas_opacity = value;
-                        this.sync_appearance(window, cx);
-                        this.persist_preferences(cx);
-                    }
-                });
-            },
-        );
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(28.))
-            .child(ui::group(
-                Some("界面主题"),
-                vec![
-                    ui::row(
-                        "外观",
-                        Some("跟随系统自动切换深浅模式".into()),
-                        self.segmented(
-                            "appearance",
-                            &["跟随系统", "浅色", "深色"],
-                            selected,
-                            |this, index, window, cx| {
-                                this.settings.appearance = [
-                                    settings::Appearance::System,
-                                    settings::Appearance::Light,
-                                    settings::Appearance::Dark,
-                                ][index];
-                                this.sync_appearance(window, cx);
-                                this.persist_preferences(cx);
-                            },
-                            cx,
-                        ),
-                    )
-                    .into_any_element(),
-                    ui::navigation_row(
-                        "appearance-theme-gallery",
-                        "主题风格库",
-                        Some(format!(
-                            "{} · 12 套主题与配色预览",
-                            self.settings.theme_preset.label()
-                        )),
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.navigate_settings(SettingsPage::ThemeGallery, cx);
-                    }))
-                    .into_any_element(),
-                    ui::row(
-                        "玻璃侧栏",
-                        Some("半透明侧栏透出桌面模糊背景".into()),
-                        ui::switch("pref-glass", self.settings.glass_sidebar).on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.settings.glass_sidebar = !this.settings.glass_sidebar;
-                                this.sync_appearance(window, cx);
-                                this.persist_preferences(cx);
-                            }),
-                        ),
-                    )
-                    .into_any_element(),
-                    ui::row(
-                        "玻璃范围",
-                        Some("选择材质透过整个窗口还是仅作用于侧栏".into()),
-                        scope,
-                    )
-                    .into_any_element(),
-                    ui::row(
-                        "Windows 材质",
-                        Some("Windows 11 原生 Acrylic / Mica / Solid".into()),
-                        material,
-                    )
-                    .into_any_element(),
-                    ui::row(
-                        "侧栏不透明度",
-                        Some("数值越低，侧栏玻璃越通透".into()),
-                        sidebar_slider,
-                    )
-                    .into_any_element(),
-                    ui::row(
-                        "主画布不透明度",
-                        Some("只在全窗玻璃范围生效".into()),
-                        canvas_slider,
-                    )
-                    .into_any_element(),
-                    ui::row(
-                        "界面动画与动效",
-                        Some("关闭可降低界面渲染开销".into()),
-                        ui::switch("pref-animations", self.settings.animations_enabled).on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.settings.animations_enabled =
-                                    !this.settings.animations_enabled;
-                                this.sync_appearance(window, cx);
-                                this.persist_preferences(cx);
-                            }),
-                        ),
-                    )
-                    .into_any_element(),
-                ],
-            ))
-            .child(self.appearance_preview())
-    }
-
-    fn theme_gallery_preferences(&self, cx: &mut Context<Self>) -> Div {
-        let current = self.settings.theme_preset;
-        let cards = div().w_full().flex().flex_wrap().gap(px(10.)).children(
-            settings::ThemePreset::ALL.into_iter().map(|preset| {
-                let palette = ui::themes::theme_palette(preset, self.dark_mode);
-                let selected = preset == current;
-                ui::components::glass_surface(div())
-                    .id(SharedString::from(format!("theme-gallery-{preset:?}")))
-                    .flex_1()
-                    .min_w(px(260.))
-                    .p(px(12.))
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .cursor_pointer()
-                    .when(selected, |card| {
-                        card.border_color(ui::tokens::accent())
-                            .bg(ui::tokens::accent_soft())
-                    })
-                    .hover(|card| card.border_color(ui::tokens::accent()))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.settings.theme_preset = preset;
-                        this.sync_appearance(window, cx);
-                        this.persist_preferences(cx);
-                    }))
-                    .child(
-                        div()
-                            .w(px(100.))
-                            .h(px(72.))
-                            .flex_none()
-                            .relative()
-                            .overflow_hidden()
-                            .rounded(px(9.))
-                            .border_1()
-                            .border_color(ui::tokens::border_soft())
-                            .bg(gpui::rgb(palette.canvas))
-                            .child(
-                                div()
-                                    .absolute()
-                                    .top_0()
-                                    .bottom_0()
-                                    .left_0()
-                                    .w(px(24.))
-                                    .bg(gpui::rgb(palette.sidebar_tint)),
-                            )
-                            .child(
-                                div()
-                                    .absolute()
-                                    .left(px(32.))
-                                    .right(px(8.))
-                                    .top(px(13.))
-                                    .h(px(7.))
-                                    .rounded_full()
-                                    .bg(gpui::rgb(palette.accent)),
-                            )
-                            .child(
-                                div()
-                                    .absolute()
-                                    .left(px(32.))
-                                    .right(px(20.))
-                                    .top(px(29.))
-                                    .h(px(5.))
-                                    .rounded_full()
-                                    .bg(gpui::rgb(palette.surface_elevated)),
-                            )
-                            .child(
-                                div()
-                                    .absolute()
-                                    .left(px(32.))
-                                    .right(px(14.))
-                                    .top(px(40.))
-                                    .h(px(5.))
-                                    .rounded_full()
-                                    .bg(gpui::rgb(palette.surface)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(7.))
-                            .child(
-                                div()
-                                    .w_full()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(6.))
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .text_size(px(13.))
-                                            .line_height(px(18.))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(ui::tokens::text())
-                                            .child(preset.label()),
-                                    )
-                                    .when(selected, |row| {
-                                        row.child(ui::components::status_pill(
-                                            "当前",
-                                            ui::template_tokens::Tone::Accent,
-                                            true,
-                                        ))
-                                    }),
-                            )
-                            .child(
-                                div().flex().items_center().gap(px(5.)).children(
-                                    [
-                                        palette.accent,
-                                        palette.positive,
-                                        palette.warning,
-                                        palette.danger,
-                                        palette.ai_accent,
-                                    ]
-                                    .into_iter()
-                                    .map(|color| {
-                                        div()
-                                            .size(px(11.))
-                                            .rounded_full()
-                                            .border_1()
-                                            .border_color(ui::tokens::border_soft())
-                                            .bg(gpui::rgb(color))
-                                    }),
-                                ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(5.))
-                                    .child(
-                                        div()
-                                            .text_size(px(11.))
-                                            .text_color(ui::tokens::text_secondary())
-                                            .child(if self.dark_mode {
-                                                "深色"
-                                            } else {
-                                                "浅色"
-                                            }),
-                                    )
-                                    .child(
-                                        div().size(px(3.)).rounded_full().bg(ui::tokens::border()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(11.))
-                                            .text_color(ui::tokens::text_secondary())
-                                            .child("即时预览"),
-                                    ),
-                            ),
-                    )
-            }),
-        );
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .child(ui::group(
-                Some("主题风格库"),
-                vec![
-                    div()
-                        .w_full()
-                        .px(px(12.))
-                        .py(px(12.))
-                        .child(cards)
-                        .into_any_element(),
-                ],
-            ))
-    }
-
-    fn appearance_preview(&self) -> Div {
-        // A compact live sample uses the active palette and reflects glass vs solid sidebar.
-        let glass = self.settings.glass_sidebar;
-        let palette = ui::themes::theme_palette(self.settings.theme_preset, self.dark_mode);
-        div()
-            .w_full()
-            .h(px(210.))
-            .rounded(px(12.))
-            .border_1()
-            .border_color(theme_rgba(0x00000010, 0xffffff14))
-            .overflow_hidden()
-            .flex()
-            .bg(gpui::linear_gradient(
-                135.,
-                gpui::linear_color_stop(gpui::rgb(0x6fb1fc), 0.),
-                gpui::linear_color_stop(gpui::rgb(0xf4a9c8), 1.),
-            ))
-            .child(
-                div()
-                    .relative()
-                    .w(px(148.))
-                    .h_full()
-                    .bg(ui::template_tokens::sidebar_glass_bg())
-                    .border_r_1()
-                    .border_color(theme_rgba(0x00000016, 0xffffff18))
-                    .child(
-                        div()
-                            .relative()
-                            .size_full()
-                            .p(px(14.))
-                            .flex()
-                            .flex_col()
-                            .gap(px(10.))
-                            .child(ui::icon(
-                                "panel-left-close",
-                                17.,
-                                if glass {
-                                    theme_color(0x3a3d45, 0xc7cbd4)
-                                } else {
-                                    theme_color(0x66696e, 0xb8babc)
-                                },
-                            ))
-                            .child(
-                                div()
-                                    .h(px(26.))
-                                    .rounded(px(7.))
-                                    .border_1()
-                                    .border_color(if glass {
-                                        theme_rgba(0xffffffe0, 0xffffff24)
-                                    } else {
-                                        transparent_black().into()
-                                    })
-                                    .bg(if glass {
-                                        theme_rgba(0xffffffcc, 0xffffff20)
-                                    } else {
-                                        theme_rgba(0x0000000e, 0xffffff14)
-                                    })
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.))
-                                    .px(px(7.))
-                                    .child(ui::icon(
-                                        "search",
-                                        14.,
-                                        if glass {
-                                            theme_color(0x16181c, 0xf6f7f9)
-                                        } else {
-                                            theme_color(0x66696e, 0xb8babc)
-                                        },
-                                    ))
-                                    .child(div().text_size(px(11.)).child("音乐搜索")),
-                            )
-                            .child(
-                                div()
-                                    .h(px(6.))
-                                    .w(px(90.))
-                                    .rounded_full()
-                                    .bg(theme_rgba(0x00000016, 0xffffff1c)),
-                            )
-                            .child(
-                                div()
-                                    .h(px(6.))
-                                    .w(px(70.))
-                                    .rounded_full()
-                                    .bg(theme_rgba(0x00000016, 0xffffff1c)),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .p(px(24.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.))
-                    .bg(ui::template_tokens::canvas_glass_bg())
-                    .child(
-                        div()
-                            .text_size(px(16.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("让音乐，回到你的收藏。"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(theme_color(0x85878c, 0x929599))
-                            .child("简洁的界面，专注搜索、下载与整理。"),
-                    )
-                    .child(
-                        div()
-                            .h(px(30.))
-                            .w_full()
-                            .rounded(px(8.))
-                            .border_1()
-                            .border_color(theme_rgba(0x00000010, 0xffffff14)),
-                    )
-                    .child(div().flex().gap(px(6.)).children(
-                        ["本地曲库", "歌词打轴", "自动化"].into_iter().map(|label| {
-                            div()
-                                .px(px(8.))
-                                .py(px(4.))
-                                .rounded(px(6.))
-                                .text_size(px(10.))
-                                .bg(gpui::rgb(palette.surface))
-                                .child(label)
-                        }),
-                    )),
-            )
     }
 
     fn source_preferences(&self, cx: &mut Context<Self>) -> Div {
@@ -1238,14 +763,11 @@ impl MusicDesk {
             .child(ui::group(
                 Some("来源"),
                 vec![
-                    ui::row(
+                    ui::navigation_row(
+                        "navigate-download-sources",
                         "下载搜索来源",
                         Some("开关插件与调整搜索优先级".into()),
-                        ui::icon("chevron-right", 17., theme_color(0x85878c, 0x929599)),
                     )
-                    .id("navigate-download-sources")
-                    .cursor_pointer()
-                    .hover(|d| d.bg(theme_rgba(0x00000008, 0xffffff08)))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.navigate_settings(SettingsPage::DownloadSources, cx);
                     }))
@@ -1589,14 +1111,11 @@ impl MusicDesk {
             .child(ui::group(
                 Some("来源"),
                 vec![
-                    ui::row(
+                    ui::navigation_row(
+                        "navigate-tag-sources",
                         "标签来源",
                         Some("启用来源并调整同分优先级".into()),
-                        ui::icon("chevron-right", 17., theme_color(0x85878c, 0x929599)),
                     )
-                    .id("navigate-tag-sources")
-                    .cursor_pointer()
-                    .hover(|d| d.bg(theme_rgba(0x00000008, 0xffffff08)))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.navigate_settings(SettingsPage::TagSources, cx);
                     }))
@@ -1610,17 +1129,14 @@ impl MusicDesk {
                         this.navigate_settings(SettingsPage::CoverSources, cx);
                     }))
                     .into_any_element(),
-                    ui::row(
+                    ui::navigation_row(
+                        "navigate-lyric-sources",
                         "歌词来源",
                         Some(format!(
                             "已启用 {} 个来源",
                             self.settings.lyric_sources.enabled_count()
                         )),
-                        ui::icon("chevron-right", 17., theme_color(0x85878c, 0x929599)),
                     )
-                    .id("navigate-lyric-sources")
-                    .cursor_pointer()
-                    .hover(|d| d.bg(theme_rgba(0x00000008, 0xffffff08)))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.navigate_settings(SettingsPage::LyricSources, cx);
                     }))
@@ -1641,7 +1157,7 @@ impl MusicDesk {
             .child(
                 div()
                     .text_size(px(12.))
-                    .text_color(theme_color(0x85878c, 0x929599))
+                    .text_color(ui::tokens::text_secondary())
                     .child("按优先级顺序匹配，格式遵循全局歌词偏好"),
             )
             .child(self.render_unified_sources("getLyrics", cx))
@@ -1799,7 +1315,7 @@ impl MusicDesk {
                     div()
                         .px(px(4.))
                         .text_size(px(12.))
-                        .text_color(theme_color(0x85878c, 0x929599))
+                        .text_color(ui::tokens::text_secondary())
                         .child("未开启下载自动匹配，可在「下载」中启用"),
                 )
             })
@@ -2047,13 +1563,13 @@ impl MusicDesk {
                     .child(
                         div()
                             .text_size(px(13.))
-                            .text_color(theme_color(0x85878c, 0x929599))
+                            .text_color(ui::tokens::text_secondary())
                             .child(format!("版本 {}", env!("CARGO_PKG_VERSION"))),
                     )
                     .child(
                         div()
                             .text_size(px(13.))
-                            .text_color(theme_color(0x85878c, 0x929599))
+                            .text_color(ui::tokens::text_secondary())
                             .child("音乐管理、标签整理、歌词打轴与自动化工作台"),
                     ),
             )
@@ -2108,7 +1624,7 @@ impl MusicDesk {
                         .p(px(16.))
                         .text_size(px(12.))
                         .line_height(px(18.))
-                        .text_color(theme_color(0x85878c, 0x929599))
+                        .text_color(ui::tokens::text_secondary())
                         .child(concat!(
                             "quiet.md\n\n",
                             include_str!("../../../licenses/quiet-md-MIT.txt"),
@@ -2251,8 +1767,8 @@ impl MusicDesk {
         ];
 
         let current_ver = env!("CARGO_PKG_VERSION");
-        let muted = theme_color(0x85878c, 0x929599);
-        let ink = theme_color(0x25272b, 0xf1f2f3);
+        let muted = ui::tokens::text_secondary();
+        let ink = ui::tokens::text();
 
         let rows: Vec<AnyElement> = RELEASES
             .iter()
@@ -2275,7 +1791,7 @@ impl MusicDesk {
                             .justify_between()
                             .gap(px(10.))
                             .cursor_pointer()
-                            .hover(|s| s.bg(theme_rgba(0x00000008, 0xffffff08)))
+                            .hover(|s| s.bg(ui::tokens::inset()))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if !this.changelog_expanded.remove(&ver_owned) {
                                     this.changelog_expanded.insert(ver_owned.clone());
@@ -2301,9 +1817,9 @@ impl MusicDesk {
                                                 .px(px(6.))
                                                 .py(px(1.))
                                                 .rounded(px(999.))
-                                                .bg(theme_rgba(0x3a85f71a, 0x80aef924))
+                                                .bg(ui::tokens::accent_soft())
                                                 .text_size(px(11.))
-                                                .text_color(theme_color(0x2d6fd6, 0x9ac0fb))
+                                                .text_color(ui::tokens::accent())
                                                 .child("当前版本"),
                                         )
                                     }),

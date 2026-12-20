@@ -372,7 +372,7 @@ impl MusicDesk {
                             .rounded(px(ui::metrics::RADIUS_CONTROL))
                             .border_1()
                             .border_color(ui::tokens::danger())
-                            .bg(theme_rgba(0xd8565614, 0xf0736f1c))
+                            .bg(ui::tokens::danger_soft())
                             .flex()
                             .flex_wrap()
                             .items_center()
@@ -766,7 +766,7 @@ impl MusicDesk {
                                 )),
                             )
                             .child(
-                                ui::primary_button(
+                                ui::primary_button_state(
                                     "download-selected",
                                     "download",
                                     if ready {
@@ -774,11 +774,11 @@ impl MusicDesk {
                                     } else {
                                         "等待音质确认"
                                     },
+                                    ready,
                                 )
                                 .flex_1()
                                 .relative()
                                 .children(ui::layout_probe("download-button"))
-                                .when(!ready, |d| d.opacity(0.4).cursor_default())
                                 .when(ready, |d| {
                                     d.on_click(cx.listener(move |this, _, _, cx| {
                                         this.download_song(song.clone(), quality.clone(), cx)

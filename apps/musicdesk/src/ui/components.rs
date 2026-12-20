@@ -1,4 +1,4 @@
-// Wave 4 pages will consume the additional public controls.
+//! Shared starter controls and MusicDesk surfaces.
 #![allow(dead_code)]
 use super::{
     TitleBarExt as _, app_icon_image,
@@ -90,19 +90,51 @@ struct TooltipView(SharedString);
 impl Render for TooltipView {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let est = estimate_text_width(&self.0, 11.5);
-        div()
+        elevated_surface(div())
             .w(px((est + 22.).clamp(72., 320.)))
             .whitespace_normal()
             .line_height(px(17.))
             .px(px(8.))
             .py(px(4.))
             .rounded(px(6.))
-            .bg(theme_rgba(0xf7f9fcf5, 0x242730f5))
-            .text_color(theme_color(0x1a1c20, 0xf7f8fa))
+            .text_color(ink())
             .text_size(px(11.5))
-            .shadow_md()
             .child(self.0.clone())
     }
+}
+
+/// Sidebar navigation shares its active color with the current theme.
+pub fn nav_item(
+    id: impl Into<ElementId>,
+    glyph: &'static str,
+    label: &'static str,
+    active: bool,
+) -> Stateful<Div> {
+    let fg = if active { accent() } else { ink() };
+    div()
+        .id(id)
+        .h(px(38.))
+        .flex_none()
+        .px(px(12.))
+        .rounded(radius_control())
+        .flex()
+        .items_center()
+        .gap(px(11.))
+        .text_size(px(13.))
+        .text_color(fg)
+        .when(active, |d| {
+            d.bg(accent_soft()).font_weight(FontWeight::SEMIBOLD)
+        })
+        .hover(move |s| {
+            s.bg(if active {
+                accent().opacity(0.20)
+            } else {
+                surface_hover()
+            })
+        })
+        .cursor_pointer()
+        .child(icon(glyph, 17., if active { fg } else { muted() }))
+        .child(label)
 }
 
 pub fn icon_button(
@@ -132,7 +164,7 @@ fn icon_button_frame(id: impl Into<ElementId>, name: &'static str, active: bool)
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .when(active, |d| d.bg(theme_rgba(0x00000010, 0xffffff14)))
+        .when(active, |d| d.bg(accent_soft()))
         .hover(|s| s.bg(control_hover_bg()))
         .child(icon(name, 15., fg))
 }
@@ -180,24 +212,50 @@ pub fn app_icon_hover_button(
         )
 }
 
-pub fn primary_button(
+/// The hit area and glyph stay in place when a primary action becomes disabled.
+pub fn primary_action(
     id: impl Into<ElementId>,
-    icon_name: &'static str,
+    glyph: &'static str,
     label: impl Into<SharedString>,
+    enabled: bool,
+    show_label: bool,
 ) -> Stateful<Div> {
-    div()
+    let label = label.into();
+    let fg = if enabled {
+        accent_fg()
+    } else {
+        text_tertiary()
+    };
+    let button = div()
         .id(id)
-        .size(px(30.))
-        .flex_shrink_0()
+        .no_drag()
+        .flex_none()
         .rounded(radius_control())
-        .bg(accent())
-        .hover(|s| s.bg(accent().opacity(0.88)))
         .flex()
         .items_center()
         .justify_center()
-        .cursor_pointer()
-        .tooltip(tooltip_badge(label.into()))
-        .child(icon(icon_name, 16., on_accent()))
+        .text_color(fg)
+        .when(enabled, |d| {
+            d.bg(accent())
+                .cursor_pointer()
+                .hover(|s| s.bg(accent().opacity(0.88)))
+        })
+        .when(!enabled, |d| d.bg(surface_subtle()).cursor_default())
+        .child(icon(glyph, 16., fg));
+    if show_label {
+        button
+            .h(px(super::metrics::PRIMARY_H))
+            .px(px(14.))
+            .gap(px(7.))
+            .text_size(px(13.))
+            .font_weight(FontWeight::MEDIUM)
+            .whitespace_nowrap()
+            .child(label)
+    } else {
+        button
+            .size(px(super::metrics::CONTROL_H_SM))
+            .tooltip(tooltip_badge(label))
+    }
 }
 
 /// Text action matching the starter's control height, radius and semantic surface tokens.
@@ -296,14 +354,66 @@ pub fn track_segment(
         .when(!active, |d| {
             d.hover(|s| s.bg(control_hover_bg()).text_color(ink()))
         })
-        .tooltip(tooltip_badge(format!(
-            "切换为「{label}」。选择后会立即保存并影响后续操作。"
-        )))
         .child(single_line_div().child(label))
 }
 
-pub fn status_pill(text: impl Into<SharedString>, tone: Tone, dot: bool) -> Div {
+/// Small inline controls share the same surface as full-size buttons.
+pub fn inline_action(id: impl Into<ElementId>, active: bool) -> Stateful<Div> {
     div()
+        .id(id)
+        .no_drag()
+        .min_h(px(24.))
+        .max_w_full()
+        .px(px(8.))
+        .py(px(2.))
+        .rounded(radius_control())
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .cursor_pointer()
+        .border_1()
+        .border_color(if active {
+            accent_line()
+        } else {
+            glass_border()
+        })
+        .bg(if active { accent_soft() } else { control_bg() })
+        .hover(|s| s.bg(control_hover_bg()).border_color(border_strong()))
+        .text_size(px(11.5))
+        .line_height(px(16.))
+        .text_color(if active { accent() } else { ink() })
+}
+
+/// Cover dimensions sit over arbitrary artwork, independent of the window tint.
+pub fn cover_dimensions(width: u32, height: u32) -> Div {
+    single_line_div()
+        .absolute()
+        .px(px(5.))
+        .py(px(2.))
+        .rounded(px(5.))
+        .text_size(px(11.))
+        .line_height(px(14.))
+        .bg(surface_elevated().opacity(0.91))
+        .text_color(ink())
+        .child(format!("{width} × {height}"))
+}
+
+pub fn status_pill(text: impl Into<SharedString>, tone: Tone, dot: bool) -> Div {
+    pill_frame(tone)
+        .when(dot, |d| d.child(dot_marker(6., tone.fg())))
+        .child(single_line_div().child(text.into()))
+}
+
+/// A passive hint for a row that already owns the click target.
+pub fn action_hint(glyph: &'static str, text: impl Into<SharedString>) -> Div {
+    pill_frame(Tone::Accent)
+        .child(icon(glyph, 13., accent()))
+        .child(single_line_div().child(text.into()))
+}
+
+fn pill_frame(tone: Tone) -> Div {
+    div()
+        .max_w_full()
         .flex()
         .items_center()
         .gap(px(5.))
@@ -315,8 +425,6 @@ pub fn status_pill(text: impl Into<SharedString>, tone: Tone, dot: bool) -> Div 
         .border_color(tone.border())
         .text_size(px(11.5))
         .text_color(tone.fg())
-        .when(dot, |d| d.child(dot_marker(6., tone.fg())))
-        .child(text.into())
 }
 
 pub fn metric_tile(
@@ -538,7 +646,7 @@ pub fn row(
     detail: Option<String>,
     control: impl IntoElement,
 ) -> Div {
-    responsive_row(false, title, detail, control)
+    responsive_row(true, title, detail, control)
 }
 
 pub fn setting_info(
@@ -550,6 +658,10 @@ pub fn setting_info(
     div()
         .id(SharedString::from(format!("setting-info-trigger-{title}")))
         .flex_none()
+        .relative()
+        .when(cfg!(debug_assertions), |d| {
+            d.children(super::layout_probe(format!("settings-info:{title}")))
+        })
         .tooltip(rich_tooltip(title, detail, None))
         .child(icon("info", 13., muted()))
 }
@@ -579,7 +691,7 @@ pub fn responsive_row(
             div()
                 .flex_1()
                 .min_w_0()
-                .when(compact, |d| d.min_w(px(144.)))
+                .when(compact, |d| d.min_w(px(124.)))
                 .flex()
                 .flex_col()
                 .gap(px(3.))
@@ -591,21 +703,19 @@ pub fn responsive_row(
                         .gap(px(6.))
                         .child(
                             div()
+                                .relative()
+                                .when(cfg!(debug_assertions), |d| {
+                                    d.children(super::layout_probe(format!(
+                                        "settings-title:{title}"
+                                    )))
+                                })
                                 .text_size(px(13.))
                                 .line_height(px(18.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(ink())
                                 .child(title.clone()),
                         )
-                        .when_some(detail.clone(), |d, body| {
-                            d.child(
-                                div()
-                                    .id(SharedString::from(format!("setting-info-{title}")))
-                                    .flex_none()
-                                    .tooltip(rich_tooltip(title.clone(), body, None))
-                                    .child(icon("info", 13., muted())),
-                            )
-                        }),
+                        .when_some(detail, |d, body| d.child(setting_info(title.clone(), body))),
                 ),
         )
         .child(
@@ -615,6 +725,10 @@ pub fn responsive_row(
                 .justify_end()
                 .flex_shrink_0()
                 .when(compact, |d| d.ml_auto().max_w_full())
+                .relative()
+                .when(cfg!(debug_assertions), |d| {
+                    d.children(super::layout_probe(format!("settings-control:{title}")))
+                })
                 .child(control),
         );
     div().w_full().min_w_0().flex_none().child(row)
@@ -1463,23 +1577,19 @@ pub fn corner_indicator_preview_ex(
 }
 
 pub fn on_accent() -> Hsla {
-    if is_dark() {
-        super::template_tokens::canvas()
-    } else {
-        rgb(0xffffff).into()
-    }
+    accent_fg()
 }
 
 // GPUI paints shadows through translucent interiors. Reserve them for dense overlays.
 pub fn glass_surface(d: Div) -> Div {
-    d.rounded(px(10.))
+    d.rounded(radius_card())
         .bg(card_bg())
         .border_1()
         .border_color(glass_border())
 }
 
 pub fn elevated_surface(d: Div) -> Div {
-    d.rounded(px(10.))
+    d.rounded(radius_card())
         .bg(elevated_glass_bg())
         .border_1()
         .border_color(border_strong())
@@ -1492,8 +1602,156 @@ pub fn elevated_surface(d: Div) -> Div {
         }])
 }
 
-fn card_surface() -> Div {
-    glass_surface(div()).rounded(radius_card())
+pub fn card_surface() -> Div {
+    glass_surface(div())
+}
+
+pub fn selectable_card(id: impl Into<ElementId>, selected: bool) -> Stateful<Div> {
+    card_surface()
+        .id(id)
+        .cursor_pointer()
+        .when(selected, |d| d.border_color(accent()).bg(accent_soft()))
+        .hover(move |s| {
+            s.border_color(accent()).bg(if selected {
+                accent_soft()
+            } else {
+                control_hover_bg()
+            })
+        })
+}
+
+pub fn context_menu(id: impl Into<ElementId>, width: f32) -> Stateful<Div> {
+    elevated_surface(div())
+        .id(id)
+        .relative()
+        .w(px(width))
+        .py(px(6.))
+        .occlude()
+        .flex()
+        .flex_col()
+}
+
+pub fn menu_item(
+    id: impl Into<ElementId>,
+    glyph: &'static str,
+    title: impl Into<SharedString>,
+    enabled: bool,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .h(px(super::metrics::CONTROL_H))
+        .mx(px(5.))
+        .px(px(8.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .rounded(radius_control())
+        .text_size(px(13.))
+        .text_color(ink())
+        .when(enabled, |d| {
+            d.cursor_pointer().hover(|s| s.bg(control_hover_bg()))
+        })
+        .when(!enabled, |d| d.opacity(0.5).cursor_default())
+        .child(icon(glyph, 16., muted()))
+        .child(div().min_w_0().truncate().child(title.into()))
+}
+
+/// The swatches and sample window share the same palette as the live UI.
+pub fn theme_card(
+    id: impl Into<ElementId>,
+    name: &'static str,
+    palette: &super::themes::ThemePalette,
+    selected: bool,
+) -> Stateful<Div> {
+    let sample = div()
+        .flex_none()
+        .w(px(82.))
+        .h(px(56.))
+        .flex()
+        .rounded(px(7.))
+        .border_1()
+        .border_color(rgba(palette.border_strong_rgba))
+        .overflow_hidden()
+        .bg(rgb(palette.canvas))
+        .child(
+            div()
+                .w(px(21.))
+                .h_full()
+                .bg(rgb(palette.sidebar_tint))
+                .p(px(4.))
+                .pt(px(10.))
+                .child(div().h(px(5.)).rounded_full().bg(rgb(palette.accent))),
+        )
+        .child(
+            div()
+                .flex_1()
+                .p(px(7.))
+                .flex()
+                .flex_col()
+                .gap(px(5.))
+                .child(
+                    div()
+                        .w(px(30.))
+                        .h(px(4.))
+                        .rounded_full()
+                        .bg(rgb(palette.ink)),
+                )
+                .children([palette.accent, palette.positive].map(|color| {
+                    div()
+                        .h(px(12.))
+                        .flex()
+                        .items_center()
+                        .px(px(3.))
+                        .gap(px(4.))
+                        .rounded(px(3.))
+                        .bg(rgb(palette.surface))
+                        .child(div().size(px(5.)).rounded_full().bg(rgb(color)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .h(px(3.))
+                                .rounded_full()
+                                .bg(rgba(palette.border_strong_rgba)),
+                        )
+                })),
+        );
+    selectable_card(id, selected)
+        .flex_1()
+        .min_w(px(256.))
+        .p(px(12.))
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .child(sample)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .whitespace_nowrap()
+                        .child(name),
+                )
+                .child(
+                    div().flex().gap(px(5.)).children(
+                        [
+                            palette.accent,
+                            palette.positive,
+                            palette.warning,
+                            palette.danger,
+                            palette.ai_accent,
+                        ]
+                        .map(|color| div().size(px(10.)).rounded_full().bg(rgb(color))),
+                    ),
+                ),
+        )
+        .when(selected, |d| d.child(icon("check", 16., accent())))
 }
 
 pub fn divider() -> Div {
@@ -1648,9 +1906,6 @@ pub fn select_trigger_with_icon(
     trigger(id, open)
         .max_w(px(280.))
         .justify_between()
-        .tooltip(tooltip_badge(format!(
-            "当前选择：{label}。点击展开查看其他选项及其说明。"
-        )))
         .child(
             div()
                 .flex_1()

@@ -3,7 +3,6 @@
 use crate::{
     MusicDesk, Page,
     preferences::SettingsPage,
-    theme_color, theme_rgba,
     ui::{self, TitleBarExt},
 };
 use gpui::{prelude::*, *};
@@ -22,11 +21,13 @@ actions!(
 impl Render for MusicDesk {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::DARK_MODE.store(self.dark_mode, std::sync::atomic::Ordering::Relaxed);
-        let muted = theme_color(0x85878c, 0x929599);
-        let ink = theme_color(0x25272b, 0xf1f2f3);
-        let accent = theme_color(0x3a85f7, 0x80aef9);
+        let muted = ui::tokens::text_secondary();
+        let ink = ui::tokens::text();
+        let accent = ui::tokens::accent();
         let width = f32::from(window.bounds().size.width);
         let height = f32::from(window.bounds().size.height);
+        #[cfg(all(windows, debug_assertions))]
+        crate::smoke::record_window_geometry(window);
         if !self.background_mode {
             let maximized = window.is_maximized();
             self.settings.window_maximized = maximized;
@@ -95,7 +96,7 @@ impl Render for MusicDesk {
             })
             .text_color(ink)
             .text_size(px(13.))
-            .bg(ui::tokens::canvas_glass_bg())
+            // Sidebar and canvas each paint once directly onto the native backdrop.
             .on_key_up(cx.listener(|this, event: &KeyUpEvent, window, cx| {
                 if this.lyric_editor_open
                     && this.overlay_open(crate::overlays::Overlay::Calibration)
@@ -376,11 +377,9 @@ impl Render for MusicDesk {
                     .flex_col()
                     .bg(ui::tokens::canvas_glass_bg())
                     .when(
-                        self.settings.glass_sidebar && self.settings.sidebar_open,
-                        |d| {
-                            d.border_l_1()
-                                .border_color(theme_rgba(0x00000018, 0xffffff1a))
-                        },
+                        self.settings.effective_backdrop().is_translucent()
+                            && self.settings.sidebar_open,
+                        |d| d.border_l_1().border_color(ui::tokens::border()),
                     )
                     .child(self.page_header(window, cx))
                     .child(
@@ -438,18 +437,13 @@ impl MusicDesk {
         let version = info.version.clone();
         let bottom_offset = if self.toast.is_some() { 64. } else { 20. };
         Some(
-            div()
+            ui::components::elevated_surface(div())
                 .id("update-ready-toast")
                 .absolute()
                 .right(px(20.))
                 .bottom(px(bottom_offset))
                 .px(px(14.))
                 .py(px(10.))
-                .rounded(px(12.))
-                .bg(theme_rgba(0xfcfdfef2, 0x26282ef2))
-                .border_1()
-                .border_color(theme_rgba(0x00000018, 0xffffff18))
-                .shadow_lg()
                 .flex()
                 .items_center()
                 .gap(px(12.))
@@ -462,13 +456,13 @@ impl MusicDesk {
                             div()
                                 .text_size(px(13.))
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme_color(0x25272b, 0xf1f2f3))
+                                .text_color(ui::tokens::text())
                                 .child(format!("v{} 已下载就绪", info.version)),
                         )
                         .child(
                             div()
                                 .text_size(px(11.5))
-                                .text_color(theme_color(0x6f7278, 0x9fa3aa))
+                                .text_color(ui::tokens::text_secondary())
                                 .child("重启即可完成更新"),
                         ),
                 )
@@ -514,9 +508,7 @@ impl MusicDesk {
                     .bottom_0()
                     .left(px(3.))
                     .w(px(2.))
-                    .group_hover("sidebar-resize", |s| {
-                        s.bg(theme_rgba(0x3a85f766, 0x80aef966))
-                    }),
+                    .group_hover("sidebar-resize", |s| s.bg(ui::tokens::accent_line())),
             )
             .on_mouse_down(
                 MouseButton::Left,
@@ -650,7 +642,7 @@ impl MusicDesk {
                 .when(!busy, |d| {
                     d.cursor_pointer()
                         .bg(ui::tokens::accent())
-                        .text_color(gpui::white())
+                        .text_color(ui::tokens::accent_fg())
                         .hover(|style| style.opacity(0.9))
                 })
                 .when(busy, |d| {
@@ -907,13 +899,8 @@ impl MusicDesk {
     fn workspace_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let leading = Self::macos_leading_inset(window);
         let settings = self.page == Page::Settings;
-        let glass = self.settings.glass_scope != crate::backdrop::GlassScope::Off
-            && self.settings.glass_sidebar;
-        let section_fg = if glass {
-            theme_color(0x4b4e57, 0xaab0ba)
-        } else {
-            theme_color(0x85878c, 0x929599)
-        };
+        let glass = self.settings.effective_backdrop().is_translucent();
+        let section_fg = ui::tokens::text_secondary();
         let sidebar = div()
             .relative()
             .w(px(self.sidebar_actual_width))
@@ -930,7 +917,7 @@ impl MusicDesk {
                         .left_0()
                         .right_0()
                         .h(px(1.))
-                        .bg(theme_rgba(0xffffff78, 0xffffff16)),
+                        .bg(ui::tokens::glass_highlight()),
                 )
             })
             .child(
@@ -960,11 +947,7 @@ impl MusicDesk {
                                 .items_center()
                                 .text_size(px(13.))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(if glass {
-                                    theme_color(0x42454e, 0xb4bac4)
-                                } else {
-                                    theme_color(0x737477, 0x9c9fa0)
-                                })
+                                .text_color(section_fg)
                                 .child("设置"),
                         )
                         .children(
@@ -974,7 +957,6 @@ impl MusicDesk {
                                     page.icon(),
                                     page.title(),
                                     self.settings_page.parent() == page,
-                                    glass,
                                 )
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
@@ -1009,7 +991,7 @@ impl MusicDesk {
                                 .child("我的音乐"),
                         )
                         .children(nav_items.into_iter().map(|(page, icon, label)| {
-                            ui::nav_item(label, icon, label, self.page == page, glass)
+                            ui::nav_item(label, icon, label, self.page == page)
                                 .when(
                                     page == Page::Queue
                                         && crate::download::active_count(&self.downloads) > 0,
@@ -1042,11 +1024,11 @@ impl MusicDesk {
             .child(div().flex_1());
 
         sidebar.child(div().px(px(14.)).pt(px(6.)).pb(px(10.)).child(if settings {
-            ui::nav_item("settings-back", "arrow-left", "返回", false, glass)
+            ui::nav_item("settings-back", "arrow-left", "返回主界面", false)
                 .on_click(cx.listener(|this, _, _, cx| this.close_settings(cx)))
                 .into_any_element()
         } else {
-            ui::nav_item("open-settings", "settings", "设置", false, glass)
+            ui::nav_item("open-settings", "settings", "设置", false)
                 .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx)))
                 .into_any_element()
         }))

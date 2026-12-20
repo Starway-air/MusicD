@@ -69,7 +69,7 @@ const fn palette(
 
 macro_rules! palettes {
     ($($name:ident => ($card:expr, $control:expr, $light:expr, $dark:expr)),+ $(,)?) => {
-        pub(super) const PRESETS: [ThemePreset;12] = [$(ThemePreset::$name),+];
+        pub(crate) const PRESETS: [ThemePreset;12] = [$(ThemePreset::$name),+];
         pub fn theme_palette(preset:ThemePreset, dark:bool) -> &'static ThemePalette {
             match preset {
                 $(ThemePreset::$name => {

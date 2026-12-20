@@ -167,7 +167,7 @@ impl MusicDesk {
             .flex_none()
             .rounded(px(6.))
             .overflow_hidden()
-            .bg(theme_color(0xf0f1f3, 0x303135))
+            .bg(ui::tokens::subtle())
             .flex()
             .items_center()
             .justify_center()
@@ -177,16 +177,9 @@ impl MusicDesk {
             .when(show_dimensions && size > 40., |d| {
                 d.when_some(self.thumbnail_dimensions.get(&key), |d, (w, h)| {
                     d.child(
-                        div()
-                            .absolute()
+                        ui::components::cover_dimensions(*w, *h)
                             .bottom_1()
-                            .right_1()
-                            .px_1()
-                            .rounded(px(3.))
-                            .bg(rgba(0x00000099))
-                            .text_color(rgb(0xffffff))
-                            .text_size(px(11.))
-                            .child(format!("{w} × {h}")),
+                            .right_1(),
                     )
                 })
             })
@@ -194,7 +187,7 @@ impl MusicDesk {
                 d.child(ui::icon(
                     "music-2",
                     if size > 40. { 36. } else { 18. },
-                    theme_color(0x93969c, 0x909399),
+                    ui::tokens::text_secondary(),
                 ))
             })
     }

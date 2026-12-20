@@ -223,14 +223,8 @@ impl MusicDesk {
         let items = self.command_palette_items(&query);
         let first_action = items.first().map(|item| item.action.clone());
 
-        div()
-            .id("command-palette-backdrop")
-            .absolute()
-            .inset_0()
-            .bg(hsla(0., 0., 0., 0.36))
-            .flex()
+        ui::modal_scrim("command-palette-backdrop")
             .items_start()
-            .justify_center()
             .pt(px(72.))
             .px_4()
             .on_mouse_down(

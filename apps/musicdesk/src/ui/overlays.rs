@@ -39,12 +39,12 @@ fn toast_card(
     let bg = if is_error {
         theme_rgba(0xd93838eb, 0xb83232eb)
     } else {
-        theme_rgba(0xf7f9fcf5, 0x242730f5)
+        elevated_glass_bg()
     };
     let fg = if is_error {
         rgb(0xffffff).into()
     } else {
-        theme_color(0x1a1c20, 0xf7f8fa)
+        ink()
     };
     Some((
         div()
@@ -111,7 +111,7 @@ fn scrim(id: ElementId, on_dismiss: impl Fn(&mut Window, &mut App) + 'static) ->
         .inset_0()
         .occlude()
         .flex()
-        .bg(rgba(0x08102048))
+        .bg(scrim_bg())
         .child(
             div()
                 .absolute()
@@ -134,7 +134,7 @@ pub fn modal_scrim(id: impl Into<ElementId>) -> Stateful<Div> {
         .items_center()
         .justify_center()
         .p(px(24.))
-        .bg(rgba(0x08102048))
+        .bg(scrim_bg())
 }
 
 pub fn drawer_shell(
@@ -169,15 +169,11 @@ pub fn modal_dialog(
     body: impl IntoElement,
     on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    let panel = glass_surface(div())
+    let panel = super::dialog_panel()
         .occlude()
         .w(px(width))
         .max_w_full()
         .max_h(relative(0.9))
-        .flex()
-        .flex_col()
-        .rounded(px(14.))
-        .overflow_hidden()
         .child(scroll_body(body).flex_initial());
     deferred(
         scrim(id.into(), on_dismiss)

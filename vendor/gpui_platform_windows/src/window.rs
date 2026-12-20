@@ -400,6 +400,14 @@ impl WindowsWindowInner {
         Ok(())
     }
 
+    /// UIA providers hold weak references to the adapter's context. Release it
+    /// while the HWND is still valid so a late bounds query cannot call
+    /// ClientToScreen on a destroyed window. A vetoed close keeps its adapter.
+    pub(crate) fn detach_accessibility(&self) {
+        let adapter = self.state.a11y.take();
+        drop(adapter);
+    }
+
     fn maximize_to_work_area(&self) -> Result<()> {
         let mut placement = WINDOWPLACEMENT {
             length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
@@ -600,6 +608,26 @@ impl WindowsWindow {
         configure_dwm_dark_mode(hwnd, appearance);
         if params.kind == WindowKind::PopUp {
             hide_dwm_border(hwnd, windows_build_number);
+        } else if hide_title_bar && params.kind != WindowKind::Dialog {
+            // Set the custom frame *before* measuring the non-client area.
+            // Removing the caption after restoring placement grows the saved
+            // client size on each launch, especially at fractional DPI.
+            unsafe {
+                let style = WINDOW_STYLE(get_window_long(hwnd, GWL_STYLE) as _);
+                let frame = style & !(WS_SYSMENU | WS_CAPTION);
+                if frame != style {
+                    set_window_long(hwnd, GWL_STYLE, frame.0 as isize);
+                    SetWindowPos(
+                        hwnd,
+                        None,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    )?;
+                }
+            }
         }
         this.state.border_offset.update(hwnd)?;
         let placement =
@@ -642,6 +670,7 @@ impl Drop for WindowsWindow {
         if self.inner.destroyed.get() {
             return;
         }
+        self.inner.detach_accessibility();
         self.inner.unregister();
         // Hiding the HWND can report deactivation and visibility changes after
         // the GPUI window is gone.

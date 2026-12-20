@@ -1,3 +1,4 @@
+use crate::backdrop::{BackdropMaterial, GlassScope};
 use crate::sources::{DownloadSources, SourceSet};
 use anyhow::Result;
 use directories::ProjectDirs;
@@ -45,21 +46,6 @@ pub enum ThemePreset {
 }
 
 impl ThemePreset {
-    pub const ALL: [Self; 12] = [
-        Self::QuietFrost,
-        Self::FluentAcrylic,
-        Self::MacSonoma,
-        Self::LinearObsidian,
-        Self::RaycastEmber,
-        Self::NordicAurora,
-        Self::Catppuccin,
-        Self::TokyoNight,
-        Self::SolarizedPaper,
-        Self::RosePine,
-        Self::MonochromeInk,
-        Self::EmeraldGlass,
-    ];
-
     pub fn label(self) -> &'static str {
         match self {
             Self::QuietFrost => "Quiet Frost",
@@ -177,14 +163,15 @@ pub struct AppSettings {
     #[serde(default)]
     pub theme_preset: ThemePreset,
     #[serde(default)]
-    pub glass_scope: crate::backdrop::GlassScope,
+    pub glass_scope: GlassScope,
     #[serde(default = "default_sidebar_opacity")]
     pub sidebar_opacity: u8,
     #[serde(default = "default_canvas_opacity")]
     pub canvas_opacity: u8,
-    pub glass_sidebar: bool,
+    // Kept for settings written by versions before the scope selector.
+    pub(crate) glass_sidebar: bool,
     #[serde(default)]
-    pub backdrop_material: crate::backdrop::BackdropMaterial,
+    pub(crate) backdrop_material: BackdropMaterial,
     pub animations_enabled: bool,
     pub sidebar_open: bool,
     pub sidebar_width: f32,
@@ -255,11 +242,11 @@ impl Default for AppSettings {
             save_sidecar_lrc: true,
             appearance: Appearance::System,
             theme_preset: ThemePreset::QuietFrost,
-            glass_scope: crate::backdrop::GlassScope::FullWindow,
-            sidebar_opacity: 28,
-            canvas_opacity: 64,
+            glass_scope: GlassScope::FullWindow,
+            sidebar_opacity: default_sidebar_opacity(),
+            canvas_opacity: default_canvas_opacity(),
             glass_sidebar: true,
-            backdrop_material: crate::backdrop::BackdropMaterial::Acrylic,
+            backdrop_material: BackdropMaterial::Acrylic,
             animations_enabled: true,
             sidebar_open: true,
             sidebar_width: 240.,
@@ -295,22 +282,40 @@ impl AppSettings {
         );
     }
 
-    pub fn effective_backdrop(&self) -> crate::backdrop::BackdropMaterial {
-        if self.glass_sidebar && self.glass_scope != crate::backdrop::GlassScope::Off {
-            self.backdrop_material
+    pub fn effective_backdrop(&self) -> BackdropMaterial {
+        if self.glass_scope == GlassScope::Off {
+            BackdropMaterial::Solid
         } else {
-            crate::backdrop::BackdropMaterial::Solid
+            self.backdrop_material
         }
     }
 
-    pub fn set_backdrop_material(&mut self, material: crate::backdrop::BackdropMaterial) {
-        self.backdrop_material = material;
-        self.glass_sidebar = material.is_translucent();
-        if !self.glass_sidebar {
-            self.glass_scope = crate::backdrop::GlassScope::Off;
-        } else if self.glass_scope == crate::backdrop::GlassScope::Off {
-            self.glass_scope = crate::backdrop::GlassScope::FullWindow;
+    pub fn set_glass_scope(&mut self, scope: GlassScope) {
+        self.glass_scope = scope;
+        self.glass_sidebar = scope != GlassScope::Off;
+        if self.glass_sidebar && !self.backdrop_material.is_translucent() {
+            self.backdrop_material = BackdropMaterial::Acrylic;
         }
+    }
+
+    pub fn set_backdrop_material(&mut self, material: BackdropMaterial) {
+        self.backdrop_material = material;
+        if !material.is_translucent() {
+            self.set_glass_scope(GlassScope::Off);
+        } else if self.glass_scope == GlassScope::Off {
+            self.set_glass_scope(GlassScope::FullWindow);
+        }
+    }
+
+    fn normalize_glass(&mut self) {
+        // Disabling the scope retains the last translucent material across restarts.
+        if !self.glass_sidebar || !self.backdrop_material.is_translucent() {
+            self.set_glass_scope(GlassScope::Off);
+        } else {
+            self.set_glass_scope(self.glass_scope);
+        }
+        self.sidebar_opacity = self.sidebar_opacity.clamp(8, 90);
+        self.canvas_opacity = self.canvas_opacity.clamp(20, 98);
     }
 }
 
@@ -345,8 +350,7 @@ pub fn load_settings() -> AppSettings {
         .unwrap_or_default();
 
     settings.lyric_input_latency_ms = settings.lyric_input_latency_ms.clamp(-500, 500);
-    settings.sidebar_opacity = settings.sidebar_opacity.clamp(8, 90);
-    settings.canvas_opacity = settings.canvas_opacity.clamp(20, 98);
+    settings.normalize_glass();
     settings.download_concurrency = settings.download_concurrency.clamp(1, 32);
     settings.match_concurrency = settings.match_concurrency.clamp(1, 32);
     settings.download_connections = settings.download_connections.clamp(1, 16);
@@ -364,8 +368,6 @@ pub fn load_settings() -> AppSettings {
         .map(str::trim)
         .filter(|name| !name.is_empty())
         .map(str::to_owned);
-    let effective_backdrop = settings.effective_backdrop();
-    settings.set_backdrop_material(effective_backdrop);
     if settings.library_folders.is_empty()
         && let Some(path) = settings.library_directory.clone()
     {
@@ -506,6 +508,46 @@ pub fn load_api_key() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn glass_scope_and_material_stay_consistent_after_reopening() {
+        let mut settings = AppSettings::default();
+        settings.set_backdrop_material(BackdropMaterial::MicaAlt);
+        settings.set_glass_scope(GlassScope::Off);
+        assert_eq!(settings.effective_backdrop(), BackdropMaterial::Solid);
+        assert!(!settings.glass_sidebar);
+        let mut restored: AppSettings =
+            serde_json::from_value(serde_json::to_value(settings).unwrap()).unwrap();
+        restored.normalize_glass();
+        restored.set_glass_scope(GlassScope::SidebarOnly);
+        assert_eq!(restored.effective_backdrop(), BackdropMaterial::MicaAlt);
+        assert!(restored.glass_sidebar);
+        restored.set_backdrop_material(BackdropMaterial::Solid);
+        assert_eq!(restored.glass_scope, GlassScope::Off);
+        restored.set_glass_scope(GlassScope::FullWindow);
+        assert_eq!(restored.effective_backdrop(), BackdropMaterial::Acrylic);
+        restored.set_glass_scope(GlassScope::Off);
+        restored.set_backdrop_material(BackdropMaterial::Mica);
+        assert_eq!(restored.glass_scope, GlassScope::FullWindow);
+        assert_eq!(restored.effective_backdrop(), BackdropMaterial::Mica);
+    }
+
+    #[test]
+    fn legacy_disabled_glass_and_invalid_opacities_are_normalized() {
+        let mut settings: AppSettings = serde_json::from_str(
+            r#"{"glass_sidebar":false,"sidebar_opacity":250,"canvas_opacity":0}"#,
+        )
+        .unwrap();
+        settings.normalize_glass();
+        assert_eq!(settings.glass_scope, GlassScope::Off);
+        assert_eq!(settings.effective_backdrop(), BackdropMaterial::Solid);
+        assert_eq!(
+            (settings.sidebar_opacity, settings.canvas_opacity),
+            (90, 20)
+        );
+        settings.set_glass_scope(GlassScope::SidebarOnly);
+        assert_eq!(settings.effective_backdrop(), BackdropMaterial::Acrylic);
+    }
 
     #[test]
     fn legacy_download_source_arrays_migrate_into_policies() {

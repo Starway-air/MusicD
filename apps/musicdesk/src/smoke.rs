@@ -4,6 +4,77 @@ use gpui::{Render, ScrollHandle, div, rgb};
 use gpui_component::input::TextInput;
 use gpui_component::scroll::ScrollableElement;
 
+/// Use the app's own DPI context, so that rounding in an external observer
+/// cannot mask a clipped client edge or a gap next to the taskbar.
+#[cfg(windows)]
+pub(crate) fn record_window_geometry(window: &Window) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::{
+        Foundation::{HWND, POINT, RECT},
+        Graphics::{
+            Dwm::{DWMWA_SYSTEMBACKDROP_TYPE, DwmGetWindowAttribute},
+            Gdi::{
+                ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+                MonitorFromWindow,
+            },
+        },
+        UI::WindowsAndMessaging::{GetClientRect, IsZoomed},
+    };
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ENABLED.get_or_init(|| std::env::var_os("MUSICDESK_TEST_WINDOW_PROBE").is_some()) {
+        return;
+    }
+    let Ok(RawWindowHandle::Win32(handle)) =
+        HasWindowHandle::window_handle(window).map(|handle| handle.as_raw())
+    else {
+        return;
+    };
+    let hwnd = handle.hwnd.get() as HWND;
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let mut client = RECT::default();
+    let mut origin = POINT::default();
+    let mut backdrop = -1_i32;
+    // All queries are read-only. The window and buffers live through the calls.
+    let zoomed = unsafe {
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if GetMonitorInfoW(monitor, &mut info) == 0
+            || GetClientRect(hwnd, &mut client) == 0
+            || ClientToScreen(hwnd, &mut origin) == 0
+        {
+            return;
+        }
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE as u32,
+            (&raw mut backdrop).cast(),
+            size_of::<i32>() as u32,
+        );
+        IsZoomed(hwnd) != 0
+    };
+    let edges = |r: RECT| [r.left, r.top, r.right, r.bottom];
+    let client = [
+        origin.x,
+        origin.y,
+        origin.x + client.right,
+        origin.y + client.bottom,
+    ];
+    let work = edges(info.rcWork);
+    let monitor = edges(info.rcMonitor);
+    let snapshot = (zoomed, client, work, monitor, backdrop);
+    type Geometry = (bool, [i32; 4], [i32; 4], [i32; 4], i32);
+    thread_local! {
+        static LAST: std::cell::Cell<Option<Geometry>> = const { std::cell::Cell::new(None) };
+    }
+    if LAST.replace(Some(snapshot)) != Some(snapshot) {
+        eprintln!(
+            "window zoomed={zoomed} client={client:?} work={work:?} monitor={monitor:?} backdrop={backdrop}"
+        );
+    }
+}
+
 struct InputScrollProbe {
     fields: [Entity<crate::WrappedInputState>; 4],
     scrollers: [ScrollHandle; 4],
@@ -903,6 +974,9 @@ impl MusicDesk {
             }
             Ok(
                 "settings"
+                | "settings-appearance"
+                | "settings-themes"
+                | "settings-glass"
                 | "settings-sources"
                 | "settings-lyric-sources"
                 | "settings-tag-sources"
@@ -913,6 +987,9 @@ impl MusicDesk {
             ) => {
                 self.page = Page::Settings;
                 self.settings_page = match std::env::var("MUSICDESK_TEST_PAGE").as_deref() {
+                    Ok("settings-appearance") => preferences::SettingsPage::Appearance,
+                    Ok("settings-themes") => preferences::SettingsPage::ThemeGallery,
+                    Ok("settings-glass") => preferences::SettingsPage::Glass,
                     Ok("settings-sources") => preferences::SettingsPage::Sources,
                     Ok("settings-lyric-sources") => preferences::SettingsPage::LyricSources,
                     Ok("settings-tag-sources") => preferences::SettingsPage::TagSources,
