@@ -81,7 +81,7 @@ impl Render for MusicDesk {
             Page::Workbench => self.render_workbench_page(window, cx),
             Page::Settings => self.render_preferences(cx).into_any_element(),
         };
-        let main = ui::fade_box("main-page-transition", self.anim.page_seq, main);
+        let main = ui::motion::page_transition("main-page-transition", self.anim.page_seq, main);
         div()
             .id("workspace")
             .track_focus(&self.focus_handle)
@@ -92,11 +92,12 @@ impl Render for MusicDesk {
             .font_family(if cfg!(target_os = "macos") {
                 ".SystemUIFont"
             } else {
-                "Segoe UI"
+                "Microsoft YaHei UI"
             })
             .text_color(ink)
             .text_size(px(13.))
-            // Sidebar and canvas each paint once directly onto the native backdrop.
+            // The canvas adds its own tint over the shared root gradient.
+            .bg(ui::tokens::sidebar_glass_bg())
             .on_key_up(cx.listener(|this, event: &KeyUpEvent, window, cx| {
                 if this.lyric_editor_open
                     && this.overlay_open(crate::overlays::Overlay::Calibration)
@@ -377,7 +378,7 @@ impl Render for MusicDesk {
                     .flex_col()
                     .bg(ui::tokens::canvas_glass_bg())
                     .when(
-                        self.settings.effective_backdrop().is_translucent()
+                        ui::template_tokens::glass_scope() != crate::backdrop::GlassScope::Off
                             && self.settings.sidebar_open,
                         |d| d.border_l_1().border_color(ui::tokens::border()),
                     )
@@ -413,16 +414,31 @@ impl Render for MusicDesk {
             .children(self.workbench_resize_overlay(cx))
             .children(self.render_library_menu(cx))
             .children(self.render_source_context_menu(cx))
-            .children(self.render_overlays(cx))
-            .children(self.toast.as_ref().and_then(|text| {
-                ui::toast(
-                    text.clone().into(),
-                    self.toast_error,
-                    self.toast_started,
-                    window,
-                )
-            }))
-            .children(self.render_update_ready_toast(cx))
+            .children(
+                self.render_update_ready_toast(cx).map(|el| {
+                    deferred(el).with_priority(ui::overlays::OVERLAY_PRIORITY_UPDATE_TOAST)
+                }),
+            )
+            .children(
+                self.render_overlays(cx)
+                    .into_iter()
+                    .map(|el| deferred(el).with_priority(ui::overlays::OVERLAY_PRIORITY_MODAL)),
+            )
+            .children(
+                self.toast
+                    .as_ref()
+                    .and_then(|text| {
+                        ui::toast(
+                            text.clone().into(),
+                            self.toast_error,
+                            self.toast_started,
+                            window,
+                        )
+                    })
+                    .map(|el| {
+                        deferred(el).with_priority(ui::overlays::OVERLAY_PRIORITY_TOAST_STACK)
+                    }),
+            )
     }
 }
 
@@ -437,7 +453,7 @@ impl MusicDesk {
         let version = info.version.clone();
         let bottom_offset = if self.toast.is_some() { 64. } else { 20. };
         Some(
-            ui::components::elevated_surface(div())
+            ui::overlays::occlude_surface(ui::components::elevated_surface(div()))
                 .id("update-ready-toast")
                 .absolute()
                 .right(px(20.))
@@ -554,7 +570,7 @@ impl MusicDesk {
                     }),
                 ),
         )
-        .with_priority(4)
+        .with_priority(ui::overlays::OVERLAY_PRIORITY_DRAG_AND_POPOVER)
     }
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.settings.sidebar_open = !self.settings.sidebar_open;
@@ -685,6 +701,18 @@ impl MusicDesk {
         } else {
             "Ctrl+K"
         };
+        let palette_open = self.overlay_open(crate::overlays::Overlay::CommandPalette);
+        let palette_button =
+            ui::components::icon_button_frame("open-command-palette", "search", palette_open)
+                .no_drag()
+                .when(!palette_open, |button| {
+                    button.tooltip(ui::components::tooltip_badge(format!(
+                        "快捷命令与搜索 · {palette_shortcut}"
+                    )))
+                })
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.toggle_command_palette(window, cx)),
+                );
         if open {
             return div()
                 .w_full()
@@ -724,18 +752,7 @@ impl MusicDesk {
                         .flex()
                         .items_center()
                         .gap(px(2.))
-                        .child(
-                            ui::icon_button(
-                                "open-command-palette",
-                                "search",
-                                format!("快捷命令与搜索 · {palette_shortcut}"),
-                            )
-                            .on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.toggle_command_palette(window, cx);
-                                },
-                            )),
-                        )
+                        .child(palette_button)
                         .child(
                             ui::icon_button(
                                 "toggle-sidebar",
@@ -758,16 +775,7 @@ impl MusicDesk {
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
             )
-            .child(
-                ui::icon_button(
-                    "open-command-palette",
-                    "search",
-                    format!("快捷命令与搜索 · {palette_shortcut}"),
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.toggle_command_palette(window, cx);
-                })),
-            )
+            .child(palette_button)
             .child({
                 let has_search = crate::plugins::has_music_search_plugin();
                 ui::icon_button(
@@ -899,7 +907,7 @@ impl MusicDesk {
     fn workspace_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let leading = Self::macos_leading_inset(window);
         let settings = self.page == Page::Settings;
-        let glass = self.settings.effective_backdrop().is_translucent();
+        let glass = ui::template_tokens::glass_scope() != crate::backdrop::GlassScope::Off;
         let section_fg = ui::tokens::text_secondary();
         let sidebar = div()
             .relative()
@@ -908,7 +916,6 @@ impl MusicDesk {
             .h_full()
             .flex()
             .flex_col()
-            .bg(ui::tokens::sidebar_glass_bg())
             .when(glass, |d| {
                 d.child(
                     div()

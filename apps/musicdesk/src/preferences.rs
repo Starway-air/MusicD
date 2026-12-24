@@ -155,13 +155,12 @@ impl MusicDesk {
     }
 
     pub fn sync_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        ui::set_animations_enabled(self.settings.animations_enabled);
+        self.sync_motion();
         self.dark_mode = self.settings.appearance.is_dark(matches!(
             window.appearance(),
             WindowAppearance::Dark | WindowAppearance::VibrantDark
         ));
         crate::DARK_MODE.store(self.dark_mode, std::sync::atomic::Ordering::Relaxed);
-        self.settings.sync_visuals();
         gpui_component::Theme::change(
             if self.dark_mode {
                 gpui_component::ThemeMode::Dark
@@ -171,7 +170,6 @@ impl MusicDesk {
             Some(window),
             cx,
         );
-        ui::template_tokens::apply_component_theme(cx);
         window.set_background_appearance(if self.settings.effective_backdrop().is_translucent() {
             WindowBackgroundAppearance::Blurred
         } else {
@@ -183,13 +181,15 @@ impl MusicDesk {
             if let Ok(RawWindowHandle::Win32(handle)) =
                 HasWindowHandle::window_handle(window).map(|value| value.as_raw())
             {
-                crate::backdrop::apply_window_backdrop(
+                self.active_backdrop = Some(crate::backdrop::apply_window_backdrop(
                     handle.hwnd.get(),
                     self.settings.effective_backdrop(),
                     self.dark_mode,
-                );
+                ));
             }
         }
+        self.settings.sync_visuals(self.active_backdrop);
+        ui::template_tokens::apply_component_theme(cx);
         cx.notify();
     }
 

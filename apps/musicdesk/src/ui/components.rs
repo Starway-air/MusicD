@@ -123,8 +123,9 @@ pub fn nav_item(
         .text_size(px(13.))
         .text_color(fg)
         .when(active, |d| {
-            d.bg(accent_soft()).font_weight(FontWeight::SEMIBOLD)
+            d.bg(selection_fill(0.15)).font_weight(FontWeight::SEMIBOLD)
         })
+        .active(pressed)
         .hover(move |s| {
             s.bg(if active {
                 accent().opacity(0.20)
@@ -133,8 +134,35 @@ pub fn nav_item(
             })
         })
         .cursor_pointer()
-        .child(icon(glyph, 17., if active { fg } else { muted() }))
+        .child(icon(glyph, 17., if active { fg } else { secondary_ink() }))
         .child(label)
+}
+
+// Keep small labels and glyphs legible over tinted glass.
+fn secondary_ink() -> Hsla {
+    muted().blend(ink().opacity(0.22))
+}
+
+fn pressed(s: StyleRefinement) -> StyleRefinement {
+    s.bg(accent().opacity(if is_dark() { 0.26 } else { 0.18 }))
+}
+
+// Opaque tints keep the foreground contrast independent of the backdrop.
+fn accent_fill(strength: f32) -> Hsla {
+    accent().blend(theme_color(0x000000, 0xffffff).opacity(strength))
+}
+
+fn selection_fill(strength: f32) -> Hsla {
+    surface_elevated().blend(accent().opacity(strength))
+}
+
+fn selected_control(d: Stateful<Div>) -> Stateful<Div> {
+    d.border_1()
+        .border_color(accent().opacity(0.46))
+        .bg(selection_fill(0.12))
+        .text_color(ink())
+        .hover(|s| s.bg(selection_fill(0.19)))
+        .active(|s| s.bg(selection_fill(0.27)).border_color(accent()))
 }
 
 pub fn icon_button(
@@ -153,10 +181,18 @@ pub fn icon_button_active(
 ) -> Stateful<Div> {
     icon_button_frame(id, name, active).tooltip(tooltip_badge(tip))
 }
-fn icon_button_frame(id: impl Into<ElementId>, name: &'static str, active: bool) -> Stateful<Div> {
-    let fg = if active { ink() } else { muted() };
-    div()
-        .id(id)
+
+pub(crate) fn icon_button_frame(
+    id: impl Into<ElementId>,
+    name: &'static str,
+    active: bool,
+) -> Stateful<Div> {
+    let fg = if active { accent() } else { secondary_ink() };
+    style_icon_button(div().id(id), active).child(icon(name, 15., fg))
+}
+
+fn style_icon_button(button: Stateful<Div>, selected: bool) -> Stateful<Div> {
+    button
         .size(px(28.))
         .flex_shrink_0()
         .rounded(radius_control())
@@ -164,9 +200,10 @@ fn icon_button_frame(id: impl Into<ElementId>, name: &'static str, active: bool)
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .when(active, |d| d.bg(accent_soft()))
-        .hover(|s| s.bg(control_hover_bg()))
-        .child(icon(name, 15., fg))
+        .when(selected, selected_control)
+        .when(!selected, |d| {
+            d.hover(|s| s.bg(control_hover_bg())).active(pressed)
+        })
 }
 
 /// 侧栏收起态顶栏按钮：常态显示应用图标，悬停切换为 `panel-left-open`。
@@ -176,18 +213,9 @@ pub fn app_icon_hover_button(
     tip: impl Into<SharedString> + 'static,
 ) -> Stateful<Div> {
     let group_name: SharedString = format!("app-icon-hover-{hover_icon}").into();
-    div()
-        .id(id)
+    style_icon_button(div().id(id), false)
         .group(group_name.clone())
-        .size(px(28.))
-        .flex_shrink_0()
-        .rounded(radius_control())
         .relative()
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .hover(|s| s.bg(control_hover_bg()))
         .tooltip(tooltip_badge(tip))
         .child(
             div()
@@ -331,7 +359,6 @@ pub fn track_segment(
     label: impl Into<SharedString>,
     active: bool,
 ) -> Stateful<Div> {
-    let label: SharedString = label.into();
     div()
         .id(id)
         .flex()
@@ -339,22 +366,21 @@ pub fn track_segment(
         .justify_center()
         .flex_shrink_0()
         .h(px(26.))
-        .px(px(10.))
+        // Reserve the stroke on both states so selecting a segment cannot reflow the track.
+        .px(px(9.))
+        .border_1()
+        .border_color(rgba(0))
         .rounded(radius_control())
         .cursor_pointer()
         .text_size(px(12.))
-        .text_color(muted())
-        .when(active, |d| {
-            d.bg(control_hover_bg())
-                .text_color(accent())
-                .font_weight(FontWeight::MEDIUM)
-                .border_1()
-                .border_color(glass_border())
-        })
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(secondary_ink())
+        .when(active, selected_control)
         .when(!active, |d| {
             d.hover(|s| s.bg(control_hover_bg()).text_color(ink()))
+                .active(|s| pressed(s).text_color(ink()))
         })
-        .child(single_line_div().child(label))
+        .child(single_line_div().child(label.into()))
 }
 
 /// Small inline controls share the same surface as full-size buttons.
@@ -549,7 +575,8 @@ pub fn icon_button_danger(
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .hover(|s| s.bg(Tone::Danger.bg()))
+        .hover(|s| s.bg(danger().opacity(0.15)))
+        .active(|s| s.bg(danger().opacity(0.25)))
         .tooltip(tooltip_badge(tip))
         .child(icon(name, 15., danger()))
 }
@@ -575,9 +602,16 @@ pub fn toggle(id: impl Into<ElementId>, checked: bool) -> Stateful<Div> {
         })
         .hover(move |s| {
             s.bg(if checked {
-                accent().opacity(0.88)
+                accent_fill(0.08)
             } else {
                 ink().opacity(0.35)
+            })
+        })
+        .active(move |s| {
+            s.bg(if checked {
+                accent_fill(0.20)
+            } else {
+                ink().opacity(0.46)
             })
         })
         .flex()
@@ -605,7 +639,17 @@ pub fn toggle(id: impl Into<ElementId>, checked: bool) -> Stateful<Div> {
         )
 }
 
+#[track_caller]
 pub fn group(title: Option<&str>, rows: Vec<AnyElement>) -> Div {
+    let caller = std::panic::Location::caller();
+    let scope: SharedString = format!(
+        "settings-group-{}-{}-{}-{}",
+        caller.file(),
+        caller.line(),
+        caller.column(),
+        title.unwrap_or("")
+    )
+    .into();
     let mut card = card_surface()
         .min_w_0()
         .flex_shrink_0()
@@ -615,10 +659,15 @@ pub fn group(title: Option<&str>, rows: Vec<AnyElement>) -> Div {
         .flex_col();
 
     for (idx, row_el) in rows.into_iter().enumerate() {
-        if idx > 0 {
-            card = card.child(divider());
-        }
-        card = card.child(row_el);
+        // Scope dynamic rows by group and index so identical labels do not share tooltip state.
+        card = card.child(
+            div()
+                .id((scope.clone(), idx))
+                .w_full()
+                .min_w_0()
+                .flex_shrink_0()
+                .child(row_el),
+        );
     }
 
     div()
@@ -641,6 +690,7 @@ pub fn group(title: Option<&str>, rows: Vec<AnyElement>) -> Div {
         .child(card)
 }
 
+#[track_caller]
 pub fn row(
     title: impl Into<SharedString>,
     detail: Option<String>,
@@ -654,16 +704,24 @@ pub fn setting_info(
     detail: impl Into<SharedString>,
 ) -> Stateful<Div> {
     let title = title.into();
-    let detail = detail.into();
     div()
         .id(SharedString::from(format!("setting-info-trigger-{title}")))
-        .flex_none()
         .relative()
         .when(cfg!(debug_assertions), |d| {
             d.children(super::layout_probe(format!("settings-info:{title}")))
         })
-        .tooltip(rich_tooltip(title, detail, None))
+        .flex_none()
+        .size(px(22.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(5.))
+        .cursor_default()
+        .hover(|s| s.bg(control_hover_bg()))
         .child(icon("info", 13., muted()))
+        .tooltip(rich_tooltip(title, detail.into(), None))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(|_, _, cx| cx.stop_propagation())
 }
 
 /// Pass true for a content width below 640 logical pixels.
@@ -674,7 +732,7 @@ pub fn responsive_row(
     control: impl IntoElement,
 ) -> Div {
     let title = title.into();
-    let detail = detail.filter(|s| !s.trim().is_empty());
+    let detail = detail.filter(|s| !s.trim().is_empty() && s.trim() != title.as_ref());
     let row = div()
         .id((ElementId::from(title.clone()), "setting-help"))
         .w_full()
@@ -776,8 +834,7 @@ fn tabs(
         .w_full()
         .h(px(34.))
         .items_center()
-        .when(pill, |d| d.rounded(px(9.)).bg(control_bg()))
-        .when(!pill, |d| d.border_b_1().border_color(glass_border()));
+        .when(pill, |d| d.rounded(px(9.)).bg(control_bg()));
     if let Some(index) = items.iter().position(|item| item.id == active) {
         let from = items
             .iter()
@@ -794,8 +851,8 @@ fn tabs(
                     .h(px(30.))
                     .rounded(px(8.))
                     .border_1()
-                    .border_color(glass_border())
-                    .bg(control_hover_bg())
+                    .border_color(accent().opacity(0.46))
+                    .bg(selection_fill(0.12))
             })
             .when(!pill, |d| {
                 d.bottom_0().h(px(2.)).rounded_full().bg(accent())
@@ -816,7 +873,8 @@ fn tabs(
     }
     for tab in items {
         let key = tab.id;
-        let fg = if key == active { accent() } else { muted() };
+        let selected = key == active;
+        let fg = if selected { ink() } else { secondary_ink() };
         let select = select.clone();
         bar = bar.child(
             div()
@@ -830,7 +888,9 @@ fn tabs(
                 .gap(px(6.))
                 .cursor_pointer()
                 .rounded(px(8.))
-                .hover(|d| d.bg(control_hover_bg()))
+                .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD))
+                .when(!selected, |d| d.hover(|s| s.bg(control_hover_bg())))
+                .active(pressed)
                 .text_size(px(13.))
                 .text_color(fg)
                 .when_some(tab.icon, |d, name| d.child(icon(name, 14., fg)))
@@ -1116,6 +1176,9 @@ pub fn drag_grip(id: impl Into<ElementId>) -> Stateful<Div> {
         .cursor_grab()
         .flex_shrink_0()
         .p(px(4.))
+        .rounded(radius_control())
+        .hover(|s| s.bg(control_hover_bg()))
+        .active(pressed)
         .tooltip(tooltip_badge("拖动排序"))
         .child(icon("grip-vertical", 16., muted()))
 }
@@ -1129,15 +1192,7 @@ pub fn sticky_page(header: impl IntoElement, body: impl IntoElement) -> Div {
         .min_w_0()
         .min_h_0()
         .overflow_hidden()
-        .child(
-            div()
-                .w_full()
-                .flex_shrink_0()
-                .min_w_0()
-                .border_b_1()
-                .border_color(glass_border())
-                .child(header),
-        )
+        .child(div().w_full().flex_shrink_0().min_w_0().child(header))
         .child(
             div()
                 .flex()
@@ -1610,10 +1665,12 @@ pub fn selectable_card(id: impl Into<ElementId>, selected: bool) -> Stateful<Div
     card_surface()
         .id(id)
         .cursor_pointer()
-        .when(selected, |d| d.border_color(accent()).bg(accent_soft()))
+        .when(selected, |d| {
+            d.border_color(accent()).bg(selection_fill(0.12))
+        })
         .hover(move |s| {
             s.border_color(accent()).bg(if selected {
-                accent_soft()
+                selection_fill(0.19)
             } else {
                 control_hover_bg()
             })
@@ -1884,8 +1941,11 @@ fn trigger(id: impl Into<ElementId>, open: bool) -> Stateful<Div> {
         .text_size(px(12.))
         .text_color(ink())
         .cursor_pointer()
-        .when(open, |d| d.border_color(accent()))
-        .hover(|s| s.border_color(accent()).bg(control_hover_bg()))
+        .when(open, |d| d.border_color(accent()).bg(selection_fill(0.12)))
+        .when(!open, |d| {
+            d.hover(|s| s.border_color(accent()).bg(control_hover_bg()))
+        })
+        .active(|s| s.border_color(accent()).bg(selection_fill(0.24)))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 pub fn select_trigger(
@@ -2049,7 +2109,7 @@ fn bind_slider(
             .size_full(),
         )
         .on_mouse_down(MouseButton::Left, move |e, window, cx| {
-            cx.stop_propagation();
+            // GPUI still needs this mouse-down to record the start of the drag.
             press(
                 unit_ratio(f32::from(e.position.x - origin.get()) / width),
                 window,
@@ -2463,6 +2523,7 @@ pub fn checkbox_row(
         .rounded(radius_control())
         .cursor_pointer()
         .hover(|s| s.bg(control_hover_bg()))
+        .active(pressed)
         .text_color(ink())
         .text_size(px(13.))
         .child(
@@ -2498,7 +2559,10 @@ pub fn radio_card(
         .p(px(12.))
         .cursor_pointer()
         .hover(|s| s.border_color(accent()))
-        .when(selected, |d| d.border_color(accent()))
+        .when(selected, |d| {
+            d.border_color(accent()).bg(selection_fill(0.10))
+        })
+        .active(|s| s.border_color(accent()).bg(selection_fill(0.22)))
         .child(
             div()
                 .flex_shrink_0()

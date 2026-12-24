@@ -1,4 +1,3 @@
-// Wave 4 pages will consume the additional public controls.
 #![allow(dead_code)]
 use super::template_tokens::*;
 use gpui::{prelude::*, *};
@@ -32,7 +31,7 @@ pub fn page_transition(
             Animation::new(Duration::from_millis(scale_duration(260))),
             |page, t| {
                 page.opacity(ease_out_cubic(t))
-                    .top(px(7. * (1. - spring_snappy(t))))
+                    .top(px(5. * (1. - spring_smooth(t))))
             },
         )
         .into_any_element()
@@ -201,7 +200,7 @@ fn entrance<E: IntoElement + Styled + 'static>(
             Animation::new(Duration::from_millis(scale_duration(ms + delay))),
             move |el, t| {
                 let t = ((t * (ms + delay) as f32 - delay as f32) / ms as f32).clamp(0., 1.);
-                let rest = 1. - spring_snappy(t);
+                let rest = 1. - spring_smooth(t);
                 el.opacity(ease_out_cubic(t))
                     .left(px(dx * rest))
                     .top(px(dy * rest))
@@ -360,9 +359,9 @@ pub fn hover_lift_card() -> Div {
         .bg(card_bg())
         .border_color(line())
         .hover(|s| {
-            let s = s.border_color(border_strong());
+            let s = s.border_color(border_strong()).bg(control_hover_bg());
             if animations_enabled() {
-                s.top(px(-1.)).bg(control_hover_bg())
+                s.top(px(-1.))
             } else {
                 s
             }

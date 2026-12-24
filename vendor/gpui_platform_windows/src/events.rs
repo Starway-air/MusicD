@@ -87,6 +87,12 @@ impl WindowsWindowInner {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
+        if matches!(
+            msg,
+            WM_ACTIVATE | WM_SIZE | WM_SHOWWINDOW | WM_DISPLAYCHANGE | DM_POINTERHITTEST
+        ) {
+            self.wake_frames();
+        }
         let handled = match msg {
             // `DefWindowProc` answers `MA_NOACTIVATE` for a left click on `HTCAPTION`.
             // The activation is only triggered when `DefWindowProc` handles the following `WM_NCLBUTTONDOWN`.
@@ -99,7 +105,7 @@ impl WindowsWindowInner {
             WM_CREATE => self.handle_create_msg(handle),
             WM_MOVE => self.handle_move_msg(handle, lparam),
             WM_SIZE => self.handle_size_msg(wparam, lparam),
-            WM_GETMINMAXINFO => self.handle_get_min_max_info_msg(handle, lparam),
+            WM_GETMINMAXINFO => self.handle_get_min_max_info_msg(lparam),
             WM_ENTERSIZEMOVE | WM_ENTERMENULOOP => self.handle_size_move_loop(handle),
             WM_EXITSIZEMOVE | WM_EXITMENULOOP => self.handle_size_move_loop_exit(handle),
             WM_TIMER => self.handle_timer_msg(handle, wparam),
@@ -208,38 +214,40 @@ impl WindowsWindowInner {
         Some(0)
     }
 
-    fn handle_get_min_max_info_msg(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
-        let min_size = self.state.min_size?;
-        let scale_factor = self.state.scale_factor.get();
-        let boarder_offset = &self.state.border_offset;
-
-        unsafe {
-            let minmax_info = &mut *(lparam.0 as *mut MINMAXINFO);
-            minmax_info.ptMinTrackSize.x = min_size.width.scale(scale_factor).as_f32() as i32
-                + boarder_offset.width_offset.get();
-            minmax_info.ptMinTrackSize.y = min_size.height.scale(scale_factor).as_f32() as i32
-                + boarder_offset.height_offset.get();
-
-            let monitor = MonitorFromWindow(handle, MONITOR_DEFAULTTONEAREST);
-            if !monitor.is_invalid() {
-                let mut info = MONITORINFO {
-                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-                    ..Default::default()
-                };
-                if GetMonitorInfoW(monitor, &mut info).as_bool() {
-                    let work = info.rcWork;
-                    let display = info.rcMonitor;
-                    // The border offset belongs to the normal window client-size
-                    // conversion.  A maximized borderless window must use the
-                    // monitor work area directly so the taskbar keeps its space.
-                    minmax_info.ptMaxPosition.x = work.left - display.left;
-                    minmax_info.ptMaxPosition.y = work.top - display.top;
-                    minmax_info.ptMaxSize.x = work.right - work.left;
-                    minmax_info.ptMaxSize.y = work.bottom - work.top;
-                }
+    fn handle_get_min_max_info_msg(&self, lparam: LPARAM) -> Option<isize> {
+        // A custom title bar can remove WS_CAPTION, causing Windows to use
+        // the entire monitor for SW_MAXIMIZE. Keep the native zoom state and
+        // restore placement, but explicitly constrain it to this monitor's
+        // work area. Never constrain the user's explicit fullscreen command.
+        let info = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
+        let mut handled = false;
+        if let Some(min_size) = self.state.min_size {
+            let scale = self.state.scale_factor.get();
+            let border = &self.state.border_offset;
+            info.ptMinTrackSize.x = min_size.width.scale(scale).as_f32() as i32
+                + border.width_offset.get();
+            info.ptMinTrackSize.y = min_size.height.scale(scale).as_f32() as i32
+                + border.height_offset.get();
+            handled = true;
+        }
+        if self.hide_title_bar && self.is_resizable && !self.state.is_fullscreen() {
+            let monitor = unsafe { MonitorFromWindow(self.platform_window_handle, MONITOR_DEFAULTTONEAREST) };
+            let mut bounds = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if unsafe { GetMonitorInfoW(monitor, &mut bounds) }.as_bool() {
+                let work = bounds.rcWork;
+                // ptMaxPosition is relative to the monitor, including on
+                // displays to the left of or above the primary monitor.
+                info.ptMaxPosition.x = work.left - bounds.rcMonitor.left;
+                info.ptMaxPosition.y = work.top - bounds.rcMonitor.top;
+                info.ptMaxSize.x = work.right - work.left;
+                info.ptMaxSize.y = work.bottom - work.top;
+                handled = true;
             }
         }
-        Some(0)
+        handled.then_some(0)
     }
 
     fn handle_size_msg(self: &Rc<Self>, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
@@ -1415,10 +1423,9 @@ impl WindowsWindowInner {
             }
             // Validate the region so a nested message pump doesn't keep
             // re-dispatching WM_PAINT for the still-invalid region in a busy
-            // loop until the in-progress draw unwinds. The vsync thread
-            // re-invalidates every window on each vsync (see
-            // `begin_vsync_thread`), so the deferred frame still gets drawn,
-            // at most one vsync late.
+            // loop until the in-progress draw unwinds. Re-arm the deferred
+            // frame even when the platform has already become idle.
+            self.wake_frames();
             unsafe { ValidateRect(Some(handle), None).ok().log_err() };
             return Some(0);
         };
@@ -1427,6 +1434,9 @@ impl WindowsWindowInner {
         self.state.direct_manipulation.update();
 
         let events = self.state.direct_manipulation.drain_events();
+        if !events.is_empty() || self.state.direct_manipulation.active() {
+            self.wake_frames();
+        }
         if !events.is_empty() {
             if let Some(mut func) = self.state.callbacks.input.take() {
                 for event in events {

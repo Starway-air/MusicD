@@ -108,9 +108,12 @@ impl MusicDesk {
                 PaletteAction::OpenSettings(SettingsPage::AiModels),
             ),
         ];
+        let has_search = crate::plugins::has_music_search_plugin();
         for (icon, title, subtitle, action) in nav_entries {
-            if matches!(action, PaletteAction::NavigatePage(Page::Search))
-                && !crate::plugins::has_music_search_plugin()
+            if !has_search
+                && (matches!(action, PaletteAction::NavigatePage(Page::Search))
+                    || (self.downloads.is_empty()
+                        && matches!(action, PaletteAction::NavigatePage(Page::Queue))))
             {
                 continue;
             }
@@ -191,20 +194,18 @@ impl MusicDesk {
         self.close_overlay(Overlay::CommandPalette, cx);
         match action {
             PaletteAction::NavigatePage(page) => {
-                self.page = page;
-                cx.notify();
+                self.switch_page(page, cx);
             }
             PaletteAction::OpenSettings(subpage) => {
-                self.page = Page::Settings;
-                self.settings_page = subpage;
-                cx.notify();
+                self.open_settings(cx);
+                self.navigate_settings(subpage, cx);
             }
             PaletteAction::RunWorkflow(flow_id) => {
-                self.page = Page::Workbench;
+                self.switch_page(Page::Workbench, cx);
                 self.workbench_prepare_run(&flow_id, window, cx);
             }
             PaletteAction::OpenTrack(path) => {
-                self.page = Page::Library;
+                self.switch_page(Page::Library, cx);
                 self.selected_paths.clear();
                 self.selected_paths.insert(path.clone());
                 if let Some(track) = self.library_track(&path).cloned() {
@@ -306,6 +307,7 @@ impl MusicDesk {
                                     .py(px(7.))
                                     .rounded(px(ui::metrics::RADIUS_CONTROL))
                                     .cursor_pointer()
+                                    .when(idx == 0, |d| d.bg(ui::template_tokens::accent_soft()))
                                     .hover(|d| d.bg(ui::tokens::subtle()))
                                     .flex()
                                     .items_center()

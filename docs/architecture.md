@@ -30,7 +30,8 @@ MusicD 是 Rust 2024 单一 Cargo workspace，应用位于 `apps/musicdesk`，�
 | `main.rs`, `layout.rs`, `ordering.rs` | 应用状态、窗口和页面路由，以及可复用的单选、Ctrl/Shift 多选、拖拽排序与批量置顶逻辑。 |
 | `ui.rs`, `ui/components.rs`, `ui/overlays.rs`, `ui/motion.rs` | `ui.rs` 为业务页提供统一入口和调试布局探针。组件层定义导航、按钮、表单、选择控件和卡片。浮层与动画模块负责遮罩、提示和过渡。多行表单统一用 `TextareaState`，回车提交的搜索框、数字和敏感字段保留单行输入。 |
 | `ui/themes.rs`, `ui/tokens.rs`, `preferences/appearance.rs`, `settings.rs` | 主题预设、玻璃表面与原生组件颜色共用当前调色板。外观页修改设置并刷新窗口。拖动滑条时实时预览，最后一次变化后 220 毫秒保存。旧版侧栏开关和不透明度在读取设置时归一化。 |
-| `ui/chrome.rs`, `backdrop.rs` | 窗控只提供图标、交互区域和平台映射。Windows 后端管理最大化、还原和可访问性生命周期，`backdrop.rs` 同步 DWM 材质和深浅色。系统不支持指定的透明材质时尝试使用兼容模糊效果。 |
+| `lifecycle.rs`, `tray.rs` | 关窗、菜单退出和托盘退出共用保存和清理逻辑。Windows 沿用原生托盘的打开与退出菜单。隐藏后暂停试听、校准与界面动效，恢复时按现有设置重新启用动效。托盘不可用时正常关窗退出。 |
+| `ui/chrome.rs`, `backdrop.rs` | 窗控只提供图标、交互区域和平台映射。Windows 后端管理最大化、还原和可访问性生命周期，`backdrop.rs` 同步 DWM 材质和深浅色。Windows 按版本和系统设置选择 DWM、旧版云母、兼容模糊或纯色。实际结果保存在 `active_backdrop`，预览和渲染均使用该结果，用户设置保留原值。 |
 | `workspace.rs`, `library_workspace.rs`, `tag_workspace.rs`, `preferences.rs` | 搜索/队列、曲库、标签编辑、设置页面。 |
 | `overlays.rs` | 模态浮层栈（曲库文件夹/工作台工作文件夹/候选/封面/校准/MatchReport）：唯一顺序来源，Escape 与遮罩点击都关栈顶，页面无关的浮层由根节点 `render_overlays` 统一绘制。 |
 | `task.rs` | 可取消任务作用域：代次票根 + 取消令牌，搜索与候选查询用它丢弃过期回传。 |
@@ -47,7 +48,7 @@ MusicD 是 Rust 2024 单一 Cargo workspace，应用位于 `apps/musicdesk`，�
 | `lyrics.rs`, `lyric_workspace.rs`, `lyric_advanced.rs`, `ttml_editor.rs` | 歌词模型、编辑器、TTML 结构和注音编辑。 |
 | `lyric_timeline.rs`, `audio_analysis.rs`, `calibration.rs`, `syllables.rs` | 时间轴、波形/频谱、延迟校准、离线英语音节拆分。 |
 | `library.rs`, `selection.rs`, `thumbnails.rs`, `watcher.rs` | 音频标签访问（`read_track` 全量 / `read_track_summary` 列表摘要）、列表选择、封面缩略图和曲库变化跟踪。曲库列表不再持有全量元数据：`MusicDesk` 用 `library_paths`（有序路径）+ `library_cache`（最多 600 行的页窗口）+ `library_fallback`（索引不可用时的内存兜底）；可见范围内的缺行显示占位并在后台加载。 |
-| `folder_dialog.rs`, `file_actions.rs`, `tray.rs` | 原生目录对话框、打开/定位文件、Windows OLE `CF_HDROP` 外部文件拖出与系统托盘。外部拖出通过单次 `GWLP_WNDPROC` 子类化派发 `WM_APP + 0x71`，保证 `SHDoDragDrop` 在无 GPUI `RefCell` 重入上下文下运行。 |
+| `folder_dialog.rs`, `file_actions.rs` | 原生目录对话框、打开/定位文件、Windows OLE `CF_HDROP` 外部文件拖出。外部拖出通过单次 `GWLP_WNDPROC` 子类化派发 `WM_APP + 0x71`，保证 `SHDoDragDrop` 在无 GPUI `RefCell` 重入上下文下运行。 |
 | `smoke.rs` | 仅 debug 编译的隔离场景与 UI 验收动作。 |
 
 图标通过 `ui.rs` 的嵌入清单打包；新增图标需同时更新清单。依赖及资源许可证记录在 `licenses/`。
@@ -118,6 +119,7 @@ GPUI 可滚动容器需先受外层 `flex_1 + min_h_0 + overflow_hidden` 约束�
 
 | 日期 | 问题 | 选择 | 原因 | 代价与限制 | 状态 |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | 静止窗口仍持续按显示器刷新率请求绘制 | 同步模板的 Windows `FrameDemand`。帧请求合并唤醒，保留三次后续刷新和 250 ms 空闲检查 | 减少静止时的调度，同时让输入、惯性滚动和设备变化能恢复刷新 | 时长是调度参数，实际占用取决于活动任务与驱动。详见 [vendor 补丁](../vendor/README.md) | 已实施 |
 | 2026-12-20 | 自绘标题栏最大化覆盖任务栏，普通窗口重启后逐次变大 | Windows 后端在测量普通窗口前应用无标题栏样式，最大化按显示器 `rcWork` 计算客户区。关闭窗口前释放 AccessKit 适配器 | 保持原生最大化状态和普通窗口尺寸，避免销毁后的窗口句柄被继续查询 | 同步上游 Windows 后端时需保留本地补丁。在不同缩放下按物理客户区验收 | 已实施 |
 | 2026-12-20 | 各页面分散定义颜色、按钮、弹窗和表单 | 跟随 `gpui-desktop-starter` 和 WindowBridge，把主题、组件、窗控与外观设置拆分。业务页只组合控件并绑定行为 | 同一处改动可覆盖多页，换肤时输入框、菜单和浮层同步刷新 | 仅侧栏和纯色模式保持主画布及其弹窗不透明 | 已实施 |
 | 2026-12-18 | 模板升级后输入、滚动、弹出菜单和启动 API 不再兼容 | 同步 GPUI 0.3.0 与 gpui-component 1.0.0 补丁，改用 `gpui_platform::application()`，迁移窗口、滚动和输入调用 | 与模板保持同一运行时和 CI 依赖 | 需要随上游维护本地补丁和业务兼容入口 | 已实施 |

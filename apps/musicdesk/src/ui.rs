@@ -465,7 +465,7 @@ pub fn modal_scrim(id: impl Into<ElementId>) -> Stateful<Div> {
 
 /// Panel shell for every modal: raised surface, dialog radius and one shadow.
 pub fn dialog_panel() -> Div {
-    components::elevated_surface(div())
+    overlays::occlude_surface(components::elevated_surface(div()))
         .bg(template_tokens::dialog_bg())
         .relative()
         .flex()
@@ -555,7 +555,10 @@ pub fn loading_dots(size: f32) -> impl IntoElement {
             }
             dot.with_animation(
                 ("loading-dot", index as usize),
-                Animation::new(std::time::Duration::from_millis(680 + index as u64 * 160)).repeat(),
+                Animation::new(std::time::Duration::from_millis(
+                    template_tokens::scale_duration(680 + index as u64 * 160),
+                ))
+                .repeat(),
                 move |dot, delta| {
                     let wave = (delta * std::f32::consts::PI).sin();
                     dot.opacity(0.35 + 0.65 * wave)
@@ -564,27 +567,7 @@ pub fn loading_dots(size: f32) -> impl IntoElement {
             .into_any_element()
         }))
 }
-/// Fade-and-rise entrance used by every modal panel.
-pub fn dialog_entrance<E>(id: impl Into<ElementId>, panel: E) -> AnyElement
-where
-    E: IntoElement + Styled + 'static,
-{
-    if !animations_enabled() {
-        return panel.into_any_element();
-    }
-    panel
-        .with_animation(
-            id,
-            Animation::new(std::time::Duration::from_millis(150)).with_easing(ease_out_quint()),
-            |panel, delta| {
-                panel
-                    .relative()
-                    .top(px((1. - delta) * 8.))
-                    .opacity(0.35 + 0.65 * delta)
-            },
-        )
-        .into_any_element()
-}
+pub use motion::{dialog_entrance, fade_panel};
 
 /// Smooth horizontal slide + fade entrance for drawers/inspectors when animations are enabled.
 pub fn slide_panel<E>(
@@ -605,7 +588,10 @@ where
         .relative()
         .with_animation(
             anim_id,
-            Animation::new(std::time::Duration::from_millis(190)).with_easing(ease_out_quint()),
+            Animation::new(std::time::Duration::from_millis(
+                template_tokens::scale_duration(190),
+            ))
+            .with_easing(ease_out_quint()),
             move |el, delta| {
                 let t = delta.clamp(0., 1.);
                 el.opacity(0.35 + 0.65 * t).left(px(offset * (1. - t)))
@@ -625,10 +611,10 @@ pub fn wave_fill(fraction: f32, color: Hsla) -> impl IntoElement {
     canvas(
         |bounds, _, _| bounds,
         move |_, b, window, _| {
-            if animations_enabled() {
+            let f = fraction.clamp(0., 1.);
+            if animations_enabled() && f > 0. && f < 1. {
                 window.request_animation_frame();
             }
-            let f = fraction.clamp(0., 1.);
             if f <= 0. {
                 return;
             }
@@ -666,28 +652,6 @@ pub fn wave_fill(fraction: f32, color: Hsla) -> impl IntoElement {
     )
     .absolute()
     .inset_0()
-}
-
-/// Soft fade + small vertical lift for expandable panels and cards.
-pub fn fade_panel<E>(id: impl Into<ElementId>, anim_seq: usize, panel: E) -> AnyElement
-where
-    E: IntoElement + Styled + 'static,
-{
-    if !animations_enabled() {
-        return panel.into_any_element();
-    }
-    let anim_id = ElementId::Name(format!("{:?}:{anim_seq}", id.into()).into());
-    panel
-        .relative()
-        .with_animation(
-            anim_id,
-            Animation::new(std::time::Duration::from_millis(150)).with_easing(ease_out_quint()),
-            move |el, delta| {
-                let t = delta.clamp(0., 1.);
-                el.opacity(0.35 + 0.65 * t).top(px(8. * (1. - t)))
-            },
-        )
-        .into_any_element()
 }
 
 /// Full-size flex wrapper with `fade_panel` entrance for `AnyElement` subviews.
@@ -966,7 +930,7 @@ pub fn filter_popover(corner: Anchor, panel: AnyElement) -> Div {
                 .snap_to_window_with_margin(px(12.))
                 .child(panel),
         )
-        .with_priority(3),
+        .with_priority(overlays::OVERLAY_PRIORITY_MENU_POPOVER),
     )
 }
 
@@ -1372,6 +1336,7 @@ pub fn empty_state(glyph: &'static str, title: &'static str, desc: &'static str)
     components::empty_state(glyph, title, desc, None).size_full()
 }
 
+#[track_caller]
 pub fn group(title: Option<&'static str>, rows: Vec<AnyElement>) -> Div {
     components::group(title, rows)
 }

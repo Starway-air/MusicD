@@ -273,13 +273,17 @@ fn default_canvas_opacity() -> u8 {
 }
 
 impl AppSettings {
-    pub fn sync_visuals(&self) {
+    pub fn sync_visuals(&self, active: Option<crate::backdrop::BackdropStrategy>) {
         crate::ui::tokens::set_theme_preset(self.theme_preset);
-        crate::ui::tokens::set_glass_config(
-            self.glass_scope,
-            self.sidebar_opacity,
-            self.canvas_opacity,
-        );
+        let scope = if self.effective_backdrop().is_translucent() {
+            self.glass_scope
+        } else {
+            GlassScope::Off
+        };
+        let (scope, sidebar) = active.map_or((scope, self.sidebar_opacity), |strategy| {
+            strategy.glass(scope, self.sidebar_opacity)
+        });
+        crate::ui::tokens::set_glass_config(scope, sidebar, self.canvas_opacity);
     }
 
     pub fn effective_backdrop(&self) -> BackdropMaterial {

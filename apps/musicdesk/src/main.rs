@@ -23,6 +23,7 @@ mod layout;
 mod library;
 mod library_health;
 mod library_workspace;
+mod lifecycle;
 mod lyric_advanced;
 mod lyric_postprocess;
 mod lyric_timeline;
@@ -437,6 +438,7 @@ struct MusicDesk {
     watch_attempts: HashMap<std::path::PathBuf, std::time::Instant>,
     watch_report: String,
 
+    active_backdrop: Option<backdrop::BackdropStrategy>,
     background_mode: bool,
     toast: Option<String>,
     toast_error: bool,
@@ -1740,7 +1742,7 @@ impl MusicDesk {
                     }),
                 ),
         )
-        .with_priority(4)
+        .with_priority(ui::overlays::OVERLAY_PRIORITY_DRAG_AND_POPOVER)
     }
 
     pub(crate) fn render_audition_scrub_overlay(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1773,7 +1775,7 @@ impl MusicDesk {
                     }),
                 ),
         )
-        .with_priority(4)
+        .with_priority(ui::overlays::OVERLAY_PRIORITY_DRAG_AND_POPOVER)
     }
 
     fn render_audition_lyrics(
@@ -1983,8 +1985,10 @@ impl MusicDesk {
             block
                 .with_animation(
                     ("audition-lyric-alt", seq),
-                    gpui::Animation::new(std::time::Duration::from_millis(240))
-                        .with_easing(gpui::ease_out_quint()),
+                    gpui::Animation::new(std::time::Duration::from_millis(
+                        ui::template_tokens::scale_duration(240),
+                    ))
+                    .with_easing(gpui::ease_out_quint()),
                     |el, delta| {
                         el.relative()
                             .top(px((1. - delta) * 6.))
@@ -2511,7 +2515,7 @@ impl MusicDesk {
                                                                         ),
                                                                 ),
                                                         )
-                                                        .with_priority(3),
+                                                        .with_priority(ui::overlays::OVERLAY_PRIORITY_DRAG_AND_POPOVER),
                                                     ),
                                             )
                                         }),
@@ -2918,7 +2922,6 @@ fn main() {
                 return;
             }
             gpui_component::Theme::global_mut(cx).colors.background = gpui::transparent_black();
-            cx.on_action(|_: &layout::Quit, cx| cx.quit());
             #[cfg(target_os = "macos")]
             cx.set_menus(vec![
                 gpui::Menu::new("MusicDesk")
@@ -2982,7 +2985,7 @@ fn main() {
                     }),
                     ..Default::default()
                 },
-                |window, cx| {
+                move |window, cx| {
                     let search_input = cx
                         .new(|cx| InputState::new(window, cx).placeholder("搜索歌曲、歌手或专辑"));
                     let title_input = ui::wrapped_input(window, cx, 1, 3, "标题");
@@ -2995,7 +2998,6 @@ fn main() {
                     };
                     let view = cx.new(|cx| {
                         let settings = initial_settings;
-                        ui::set_animations_enabled(settings.animations_enabled);
                         let dark_mode = settings.appearance.is_dark(matches!(
                             window.appearance(),
                             WindowAppearance::Dark | WindowAppearance::VibrantDark
@@ -3368,6 +3370,7 @@ fn main() {
                             update_ready_toast_dismissed: None,
                             watch_attempts: HashMap::new(),
                             watch_report: String::new(),
+                            active_backdrop: None,
                             background_mode: false,
                             toast: None,
                             toast_error: false,
@@ -3520,103 +3523,7 @@ fn main() {
                         #[cfg(debug_assertions)]
                         this.seed_ui_fixture(window, cx);
                     });
-                    #[cfg(target_os = "windows")]
-                    {
-                        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-                        let hwnd = match HasWindowHandle::window_handle(window).map(|h| h.as_raw())
-                        {
-                            Ok(RawWindowHandle::Win32(handle)) => handle.hwnd.get() as usize,
-                            _ => 0,
-                        };
-                        if hwnd != 0 {
-                            match tray::Tray::new() {
-                                Ok((tray, mut events)) => {
-                                    view.update(cx, |this, _| this.tray = Some(tray));
-                                    let weak = view.downgrade();
-                                    cx.spawn(async move |cx| {
-                                        while let Some(event) = events.recv().await {
-                                            if weak
-                                                .update(cx, |this, cx| match event {
-                                                    tray::Event::Show => {
-                                                        this.background_mode = false;
-                                                        tray::set_visible(hwnd, true);
-                                                        cx.notify();
-                                                    }
-                                                    tray::Event::Quit => {
-                                                        let _ =
-                                                            settings::save_settings(&this.settings);
-                                                        this.cancel_lyric_calibration();
-                                                        this.audition.stop();
-                                                        this.match_cancel
-                                                            .store(true, Ordering::Relaxed);
-                                                        for item in &this.downloads {
-                                                            item.cancel
-                                                                .store(true, Ordering::Relaxed);
-                                                        }
-                                                        this.tray = None;
-                                                        cx.quit();
-                                                    }
-                                                })
-                                                .is_err()
-                                            {
-                                                break;
-                                            }
-                                        }
-                                    })
-                                    .detach();
-                                }
-                                Err(error) => view.update(cx, |this, _| {
-                                    this.status = format!("托盘初始化失败：{error}")
-                                }),
-                            }
-                            let weak = view.downgrade();
-                            window.on_window_should_close(cx, move |_, cx| {
-                                let hidden = weak
-                                    .update(cx, |this, _| {
-                                        if this.settings.close_to_tray && this.tray.is_some() {
-                                            let _ = settings::save_settings(&this.settings);
-                                            this.background_mode = true;
-                                            this.audition.pause();
-                                            this.cancel_lyric_calibration();
-                                            tray::set_visible(hwnd, false);
-                                            true
-                                        } else {
-                                            let _ = settings::save_settings(&this.settings);
-                                            this.cancel_lyric_calibration();
-                                            this.audition.stop();
-                                            this.match_cancel.store(true, Ordering::Relaxed);
-                                            for item in &this.downloads {
-                                                item.cancel.store(true, Ordering::Relaxed);
-                                            }
-                                            this.tray = None;
-                                            false
-                                        }
-                                    })
-                                    .unwrap_or(false);
-                                if !hidden {
-                                    cx.quit();
-                                }
-                                !hidden
-                            });
-                        }
-                    }
-                    #[cfg(not(target_os = "windows"))]
-                    {
-                        let weak = view.downgrade();
-                        window.on_window_should_close(cx, move |_, cx| {
-                            let _ = weak.update(cx, |this, _| {
-                                let _ = settings::save_settings(&this.settings);
-                                this.cancel_lyric_calibration();
-                                this.audition.stop();
-                                this.match_cancel.store(true, Ordering::Relaxed);
-                                for item in &this.downloads {
-                                    item.cancel.store(true, Ordering::Relaxed);
-                                }
-                            });
-                            cx.quit();
-                            true
-                        });
-                    }
+                    lifecycle::install(&view, window, cx);
                     #[cfg(debug_assertions)]
                     if std::env::var_os("MUSICDESK_TEST_PICKER").is_some() {
                         let handle = window.window_handle();

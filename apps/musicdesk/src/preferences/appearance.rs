@@ -24,7 +24,7 @@ impl MusicDesk {
     }
 
     fn preview_opacity(&mut self, cx: &mut Context<Self>) {
-        self.settings.sync_visuals();
+        self.settings.sync_visuals(self.active_backdrop);
         // Replacing the task cancels the previous timer. Always save the latest settings.
         self.pending_appearance_save = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
@@ -92,7 +92,7 @@ impl MusicDesk {
                             cx.listener(|this, _, _, cx| {
                                 this.settings.animations_enabled =
                                     !this.settings.animations_enabled;
-                                ui::set_animations_enabled(this.settings.animations_enabled);
+                                this.sync_motion();
                                 this.save_appearance(cx);
                                 cx.notify();
                             }),
@@ -157,6 +157,29 @@ impl MusicDesk {
             ).into_any_element());
         }
 
+        if scope != GlassScope::Off {
+            let note = match self.active_backdrop {
+                Some(crate::backdrop::BackdropStrategy::Solid) => {
+                    Some("系统透明效果已关闭或当前设备不支持，窗口暂用纯色。")
+                }
+                Some(
+                    crate::backdrop::BackdropStrategy::Win10BlurBehind
+                    | crate::backdrop::BackdropStrategy::Win10Acrylic,
+                ) => Some("当前使用兼容模糊效果，系统会适当加深底色以保持文字清晰。"),
+                _ => None,
+            };
+            if let Some(note) = note {
+                rows.push(
+                    div()
+                        .px(px(14.))
+                        .py(px(10.))
+                        .text_size(px(12.))
+                        .text_color(ui::tokens::text_secondary())
+                        .child(note)
+                        .into_any_element(),
+                );
+            }
+        }
         let opacity = |sidebar: bool| {
             let (id, value, range) = if sidebar {
                 ("sidebar-opacity", self.settings.sidebar_opacity, 8..=90)
@@ -205,7 +228,7 @@ impl MusicDesk {
                     .into_any_element(),
                     ui::row(
                         "主画布",
-                        Some("可调范围为 20% 到 98%，默认 64%".into()),
+                        Some("仅全窗生效，可调范围为 20% 到 98%，默认 64%".into()),
                         if scope == GlassScope::FullWindow {
                             opacity(false)
                         } else {

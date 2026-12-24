@@ -111,6 +111,15 @@ impl DirectManipulationHandler {
         }
     }
 
+    pub(crate) fn active(&self) -> bool {
+        // Touchpad contact can pause between deltas without ending a gesture.
+        // SAFETY: the viewport lives on this window's UI thread.
+        matches!(
+            unsafe { self.viewport.GetStatus() },
+            Ok(DIRECTMANIPULATION_RUNNING | DIRECTMANIPULATION_INERTIA)
+        )
+    }
+
     pub fn drain_events(&self) -> Vec<PlatformInput> {
         std::mem::take(&mut *self.pending_events.borrow_mut())
     }

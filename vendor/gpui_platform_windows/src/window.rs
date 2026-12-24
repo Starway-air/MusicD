@@ -93,6 +93,14 @@ pub struct WindowsWindowState {
     pub mouse_position: Cell<Point<Pixels>>,
 }
 
+impl WindowsWindowInner {
+    pub(crate) fn wake_frames(&self) {
+        if let Some(platform) = self.platform.upgrade() {
+            platform.frame_demand.request();
+        }
+    }
+}
+
 pub(crate) struct WindowsWindowInner {
     hwnd: HWND,
     platform: Weak<WindowsPlatformInner>,
@@ -523,8 +531,11 @@ impl WindowsWindow {
                 .unwrap_or(""),
         );
 
+        // WS_OVERLAPPED implicitly adds a caption. Removing it for a glass
+        // popup after placement leaves the stored frame offsets stale.
+        let frameless_popup = params.kind == WindowKind::PopUp && hide_title_bar;
         let (mut dwexstyle, dwstyle) = if params.kind == WindowKind::PopUp {
-            (WS_EX_TOOLWINDOW | WS_EX_TOPMOST, WINDOW_STYLE(0x0))
+            (WS_EX_TOOLWINDOW | WS_EX_TOPMOST, if frameless_popup { WS_POPUP } else { WINDOW_STYLE(0x0) })
         } else {
             let mut dwstyle = WS_SYSMENU;
 
@@ -580,16 +591,23 @@ impl WindowsWindow {
             draw_coordinator,
             parent_hwnd,
         };
+        // CW_USEDEFAULT gives WS_POPUP a zero-sized client at creation.
+        let (x, y, width, height) = if frameless_popup {
+            let b = params.bounds.to_device_pixels(display.scale_factor());
+            (b.origin.x.0, b.origin.y.0, b.size.width.0.max(1), b.size.height.0.max(1))
+        } else {
+            (CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT)
+        };
         let creation_result = unsafe {
             CreateWindowExW(
                 dwexstyle,
                 WINDOW_CLASS_NAME,
                 &window_name,
                 dwstyle,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
+                x,
+                y,
+                width,
+                height,
                 parent_hwnd,
                 None,
                 Some(hinstance.into()),
@@ -1033,6 +1051,15 @@ impl PlatformWindow for WindowsWindow {
 
     fn is_fullscreen(&self) -> bool {
         self.state.is_fullscreen()
+    }
+
+    fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
+        let demand = self.platform.upgrade()?.frame_demand.clone();
+        Some(Rc::new(move || demand.request()))
+    }
+
+    fn schedule_frame(&self) {
+        self.wake_frames();
     }
 
     fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>) {

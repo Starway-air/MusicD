@@ -78,7 +78,44 @@ pub struct WindowsPlatform {
     system_notifications: RefCell<SystemNotificationState>,
 }
 
+// Frame requests coalesce. The predicate lives under the same lock as the
+// condition variable so a request just before the idle wait cannot be lost.
+#[derive(Default)]
+pub(crate) struct FrameDemand {
+    pending: parking_lot::Mutex<bool>,
+    wake: parking_lot::Condvar,
+}
+
+impl FrameDemand {
+    pub(crate) fn request(&self) {
+        let mut pending = self.pending.lock();
+        if !*pending {
+            *pending = true;
+            self.wake.notify_all();
+        }
+    }
+
+    fn wait_if_idle(&self, tail: &mut u8) -> bool {
+        let mut pending = self.pending.lock();
+        let idle = *tail == 0;
+        if idle && !*pending {
+            // A low-frequency check still detects desktop cloaking, display
+            // changes and device loss without any application invalidation.
+            self.wake
+                .wait_for(&mut pending, std::time::Duration::from_millis(250));
+        }
+        if std::mem::take(&mut *pending) {
+            // Give native paint and deferred callbacks a few display ticks.
+            *tail = 3;
+        } else {
+            *tail = tail.saturating_sub(1);
+        }
+        idle
+    }
+}
+
 pub(crate) struct WindowsPlatformInner {
+    pub(crate) frame_demand: Arc<FrameDemand>,
     state: WindowsPlatformState,
     raw_window_handles: std::sync::Weak<RwLock<SmallVec<[TrackedWindow; 4]>>>,
     // The below members will never change throughout the entire lifecycle of the app.
@@ -459,6 +496,7 @@ impl WindowsPlatform {
             // Not joined: the thread can be sending this thread a message. It exits after its
             // next vsync, and drops its reference to the devices then.
             stop.store(true, Ordering::Release);
+            self.inner.frame_demand.request();
         }
         self.inner.state.graphics.borrow_mut().take();
     }
@@ -468,13 +506,21 @@ impl WindowsPlatform {
         *self.vsync_stop.borrow_mut() = Some(stop.clone());
         let validation_number = self.inner.validation_number;
         let all_windows = Arc::downgrade(&self.raw_window_handles);
+        let demand = self.inner.frame_demand.clone();
 
         std::thread::Builder::new()
             .name("VSyncProvider".to_owned())
             .spawn(move || {
                 let vsync_provider = VSyncProvider::new();
+                let mut tail = 3;
                 loop {
-                    let signal_source = vsync_provider.wait_for_vsync();
+                    // Wake immediately for the first frame after idle. Active
+                    // animation, manipulation and input retain native pacing.
+                    let signal_source = if demand.wait_if_idle(&mut tail) {
+                        FrameRequestSource::LocalSchedule
+                    } else {
+                        vsync_provider.wait_for_vsync()
+                    };
                     let signal_at = PlatformFrameSignal::capture(gpui_scheduler::Instant::now);
                     if stop.load(Ordering::Acquire) {
                         break;
@@ -785,6 +831,7 @@ impl Platform for WindowsPlatform {
             presentable: AtomicBool::new(false),
         });
 
+        self.inner.frame_demand.request();
         Ok(Box::new(window))
     }
 
@@ -1185,6 +1232,7 @@ impl WindowsPlatformInner {
         let state = WindowsPlatformState::new();
         Ok(Rc::new(Self {
             state,
+            frame_demand: Arc::default(),
             raw_window_handles: context.raw_window_handles.clone(),
             dispatcher: context
                 .dispatcher
@@ -1513,6 +1561,7 @@ impl Drop for WindowsPlatform {
     fn drop(&mut self) {
         if let Some(stop) = self.vsync_stop.borrow_mut().take() {
             stop.store(true, Ordering::Release);
+            self.inner.frame_demand.request();
         }
         unsafe {
             if let Some(notification) = self.suspend_resume_notification.borrow_mut().take() {
