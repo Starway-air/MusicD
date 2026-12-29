@@ -168,78 +168,6 @@ fn output_port_anchor(node: &NodeGeometry, output_index: usize) -> Point<Pixels>
     )
 }
 
-#[cfg(test)]
-mod graph_tests {
-    use super::{GraphPorts, NODE_PORT_ROW_H, compute_graph_layout, input_port_anchor};
-    use crate::workbench::{
-        InputKind, Workflow, WorkflowEdge, WorkflowStep, builtin_action_definition,
-    };
-    use std::collections::HashSet;
-
-    #[test]
-    fn folded_advanced_ports_keep_bound_and_compatible_anchors() {
-        let mut action = builtin_action_definition("musicdesk.rename_file").unwrap();
-        action.id = "user.port_fixture".into();
-        let mut original = action.inputs[0].clone();
-        original.required = false;
-        original.advanced = true;
-        original.kind = InputKind::Text;
-        action.inputs = ["bound", "suggestion", "another"]
-            .into_iter()
-            .map(|id| {
-                let mut input = original.clone();
-                input.id = id.into();
-                input
-            })
-            .collect();
-        let flow = Workflow {
-            steps: ["source", "target"]
-                .into_iter()
-                .map(|id| WorkflowStep {
-                    id: id.into(),
-                    action_id: action.id.clone(),
-                    ..Default::default()
-                })
-                .collect(),
-            edges: vec![WorkflowEdge {
-                from_step_id: "source".into(),
-                to_step_id: "target".into(),
-                to_input: "bound".into(),
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        let nodes = |expanded, wiring| {
-            compute_graph_layout(
-                &flow,
-                std::slice::from_ref(&action),
-                800.,
-                GraphPorts {
-                    edges: &flow.edges,
-                    expanded,
-                    wiring,
-                },
-            )
-            .2
-        };
-        let collapsed_steps = HashSet::new();
-        let expanded_steps = HashSet::from(["target".into()]);
-        let compact = nodes(&collapsed_steps, None);
-        assert_eq!(compact[1].inputs.len(), 1);
-        assert_eq!(compact[1].inputs[0].id, "bound");
-        assert_eq!(compact[1].collapsible, 2);
-        let expanded = nodes(&expanded_steps, None);
-        assert_eq!(expanded[1].inputs.len(), 3);
-        assert!(expanded[1].h > compact[1].h);
-        assert_eq!(
-            f32::from(input_port_anchor(&expanded[1], 1).y - input_port_anchor(&expanded[1], 0).y),
-            NODE_PORT_ROW_H
-        );
-        let wiring = nodes(&collapsed_steps, Some((0, InputKind::Text)));
-        assert_eq!(wiring[1].inputs.len(), 3);
-    }
-}
-
 fn compat_badge_colors(compat: PortCompatibility) -> (Rgba, Rgba) {
     match compat {
         PortCompatibility::Exact => (ui::tokens::success(), ui::tokens::accent_soft()),
@@ -3855,5 +3783,77 @@ impl crate::MusicDesk {
                     ).relative().children(ui::layout_probe("action-picker-panel-footer"))),
             ))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod graph_tests {
+    use super::{GraphPorts, NODE_PORT_ROW_H, compute_graph_layout, input_port_anchor};
+    use crate::workbench::{
+        InputKind, Workflow, WorkflowEdge, WorkflowStep, builtin_action_definition,
+    };
+    use std::collections::HashSet;
+
+    #[test]
+    fn folded_advanced_ports_keep_bound_and_compatible_anchors() {
+        let mut action = builtin_action_definition("musicdesk.rename_file").unwrap();
+        action.id = "user.port_fixture".into();
+        let mut original = action.inputs[0].clone();
+        original.required = false;
+        original.advanced = true;
+        original.kind = InputKind::Text;
+        action.inputs = ["bound", "suggestion", "another"]
+            .into_iter()
+            .map(|id| {
+                let mut input = original.clone();
+                input.id = id.into();
+                input
+            })
+            .collect();
+        let flow = Workflow {
+            steps: ["source", "target"]
+                .into_iter()
+                .map(|id| WorkflowStep {
+                    id: id.into(),
+                    action_id: action.id.clone(),
+                    ..Default::default()
+                })
+                .collect(),
+            edges: vec![WorkflowEdge {
+                from_step_id: "source".into(),
+                to_step_id: "target".into(),
+                to_input: "bound".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let nodes = |expanded, wiring| {
+            compute_graph_layout(
+                &flow,
+                std::slice::from_ref(&action),
+                800.,
+                GraphPorts {
+                    edges: &flow.edges,
+                    expanded,
+                    wiring,
+                },
+            )
+            .2
+        };
+        let collapsed_steps = HashSet::new();
+        let expanded_steps = HashSet::from(["target".into()]);
+        let compact = nodes(&collapsed_steps, None);
+        assert_eq!(compact[1].inputs.len(), 1);
+        assert_eq!(compact[1].inputs[0].id, "bound");
+        assert_eq!(compact[1].collapsible, 2);
+        let expanded = nodes(&expanded_steps, None);
+        assert_eq!(expanded[1].inputs.len(), 3);
+        assert!(expanded[1].h > compact[1].h);
+        assert_eq!(
+            f32::from(input_port_anchor(&expanded[1], 1).y - input_port_anchor(&expanded[1], 0).y),
+            NODE_PORT_ROW_H
+        );
+        let wiring = nodes(&collapsed_steps, Some((0, InputKind::Text)));
+        assert_eq!(wiring[1].inputs.len(), 3);
     }
 }
