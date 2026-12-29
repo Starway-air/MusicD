@@ -114,10 +114,8 @@ impl PluginConfigInput {
 
     pub(crate) fn render(&self) -> AnyElement {
         match self {
-            Self::Single(input) => gpui_component::input::TextInput::new(input).into_any_element(),
-            Self::Textarea(input) => {
-                gpui_component::input::TextInput::new(input).into_any_element()
-            }
+            Self::Single(input) => ui::form_input(input).into_any_element(),
+            Self::Textarea(input) => ui::form_input(input).into_any_element(),
         }
     }
 }
@@ -226,6 +224,7 @@ struct MusicDesk {
     plugin_busy: bool,
     package_import_busy: bool,
     package_ui: packages::ui::PackageUiState,
+    market: packages::market_ui::MarketUi,
     plugin_selected_group: Option<String>,
     plugin_selected: Option<String>,
     source_order_selected: HashMap<&'static str, std::collections::HashSet<String>>,
@@ -247,11 +246,17 @@ struct MusicDesk {
     /// Metadata summaries live in `library_cache` (a bounded page window) or,
     /// when the SQLite index is unavailable, in `library_fallback`.
     library_paths: Vec<std::path::PathBuf>,
+    library_groups: Option<std::sync::Arc<library_workspace::LibraryGroups>>,
     library_cache: HashMap<std::path::PathBuf, library::LibraryTrack>,
     library_cache_order: std::collections::VecDeque<std::path::PathBuf>,
     library_fallback: Vec<library::LibraryTrack>,
     library_loading: std::collections::HashSet<std::path::PathBuf>,
     library_view_generation: u64,
+    library_view_fetch: library_workspace::ViewFetch,
+    library_query: String,
+    library_filter_timer: Option<gpui::Task<()>>,
+    library_opening_drops: Option<Vec<std::path::PathBuf>>,
+    library_view_scope: task::TaskScope,
     library_view_signature: Option<library_workspace::LibraryViewSignature>,
     library_health_filter: library_health::HealthFilter,
     library_duplicate_paths: std::collections::HashSet<std::path::PathBuf>,
@@ -270,6 +275,7 @@ struct MusicDesk {
     workbench_selected_step: Option<String>,
     workbench_selected_assets: std::collections::HashSet<std::path::PathBuf>,
     workbench_selection_anchor: Option<std::path::PathBuf>,
+    workbench_file_rows: Option<std::sync::Arc<workbench::WorkFileRows>>,
     workbench_asset_sort: workbench::WorkbenchAssetSort,
     workbench_asset_sort_descending: bool,
     workbench_asset_metadata: HashMap<std::path::PathBuf, (u64, u64)>,
@@ -326,6 +332,7 @@ struct MusicDesk {
     selected_paths: std::collections::HashSet<std::path::PathBuf>,
     library_filter: Entity<InputState>,
     library_busy: bool,
+    library_rescan_pending: bool,
 
     folder_dialog_open: bool,
     directory_watch: HashMap<std::path::PathBuf, watcher::DirectoryWatch>,
@@ -358,7 +365,7 @@ struct MusicDesk {
     library_batch: bool,
     library_collapsed_folders: std::collections::HashSet<std::path::PathBuf>,
     library_menu: Option<library_workspace::LibraryMenu>,
-    library_drag_origin: Option<(gpui::Point<gpui::Pixels>, Vec<std::path::PathBuf>)>,
+    library_drag_origin: Option<(gpui::Point<gpui::Pixels>, std::path::PathBuf)>,
     library_drag_active: bool,
     workspace_width: f32,
     workspace_height: f32,
@@ -431,9 +438,7 @@ struct MusicDesk {
     hide_unplayable_search: bool,
     unplayable_songs: std::collections::HashSet<String>,
     dismissed_plugin_warnings: std::collections::HashSet<String>,
-    update_state: update::UpdateState,
-    update_cancel: Arc<AtomicBool>,
-    update_announced_version: Option<String>,
+    updater: update::Updater,
     update_ready_toast_dismissed: Option<String>,
     watch_attempts: HashMap<std::path::PathBuf, std::time::Instant>,
     watch_report: String,
@@ -445,6 +450,7 @@ struct MusicDesk {
     toast_started: std::time::Instant,
     toast_generation: u64,
     settings_status: String,
+    pending_view_save: Option<gpui::Task<()>>,
     pending_appearance_save: Option<gpui::Task<()>>,
     status: String,
     settings: settings::AppSettings,
@@ -2555,31 +2561,6 @@ impl MusicDesk {
         )
     }
 
-    pub(crate) fn start_update_scheduler(&mut self, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(std::time::Duration::from_secs(10))
-                .await;
-            loop {
-                let next_wait_secs = this
-                    .update(cx, |this, cx| {
-                        if this.settings.auto_update {
-                            this.check_app_update(false, cx);
-                        }
-                        if this.background_mode { 6 * 3600 } else { 3600 }
-                    })
-                    .ok();
-                let Some(wait_secs) = next_wait_secs else {
-                    break;
-                };
-                cx.background_executor()
-                    .timer(std::time::Duration::from_secs(wait_secs))
-                    .await;
-            }
-        })
-        .detach();
-    }
-
     pub(crate) fn start_package_sync_scheduler(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             loop {
@@ -2593,7 +2574,7 @@ impl MusicDesk {
                 {
                     let alive = this
                         .update(cx, |this, cx| {
-                            this.workbench_state = workbench::load_state();
+                            this.replace_workbench_state(workbench::load_state());
                             cx.notify();
                         })
                         .is_ok();
@@ -2607,197 +2588,6 @@ impl MusicDesk {
             }
         })
         .detach();
-    }
-
-    pub(crate) fn check_app_update(&mut self, manual: bool, cx: &mut Context<Self>) {
-        if matches!(
-            self.update_state,
-            update::UpdateState::Checking
-                | update::UpdateState::Downloading { .. }
-                | update::UpdateState::Ready { .. }
-                | update::UpdateState::Installing(_)
-                | update::UpdateState::Unsupported
-        ) {
-            return;
-        }
-        if manual {
-            self.update_state = update::UpdateState::Checking;
-            cx.notify();
-        }
-        let current = env!("CARGO_PKG_VERSION").to_owned();
-        let task = self
-            .runtime
-            .spawn(async move { update::check_latest(&current).await });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
-                match result {
-                    Ok(Ok(Some(info))) => {
-                        this.update_announced_version = Some(info.version.clone());
-                        this.update_state = update::UpdateState::Available(info);
-                        // Show the header "更新" pill on automatic check (clicking it starts the
-                        // wave-fill download animation); manual check starts downloading right away.
-                        if manual {
-                            this.download_app_update_internal(true, cx);
-                        }
-                    }
-                    Ok(Ok(None)) => {
-                        if !matches!(this.update_state, update::UpdateState::Ready { .. }) {
-                            this.update_state = update::UpdateState::Current;
-                        }
-                    }
-                    Ok(Err(err)) => {
-                        if manual {
-                            this.update_state = update::UpdateState::Failed(format!("{err:#}"));
-                        }
-                    }
-                    Err(_) => {
-                        if manual {
-                            this.update_state =
-                                update::UpdateState::Failed("检查更新任务异常退出".into());
-                        }
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    pub(crate) fn download_app_update(&mut self, cx: &mut Context<Self>) {
-        self.download_app_update_internal(true, cx);
-    }
-
-    fn download_app_update_internal(&mut self, manual: bool, cx: &mut Context<Self>) {
-        let update::UpdateState::Available(info) = self.update_state.clone() else {
-            return;
-        };
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.update_cancel = cancel.clone();
-        self.update_state = update::UpdateState::Downloading {
-            info: info.clone(),
-            downloaded: 0,
-            total: info.size,
-        };
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(u64, u64)>();
-        let info_bg = info.clone();
-        let task = self.runtime.spawn(async move {
-            update::download_release(&info_bg, cancel, move |got, total| {
-                let _ = tx.send((got, total));
-            })
-            .await
-        });
-        let info_prog = info.clone();
-        cx.spawn(async move |this, cx| {
-            let mut last_notify = std::time::Instant::now();
-            while let Some((got, total)) = rx.recv().await {
-                if last_notify.elapsed() < std::time::Duration::from_millis(120)
-                    && (total == 0 || got < total)
-                {
-                    continue;
-                }
-                last_notify = std::time::Instant::now();
-                let keep = this
-                    .update(cx, |this, cx| {
-                        if matches!(this.update_state, update::UpdateState::Downloading { .. }) {
-                            this.update_state = update::UpdateState::Downloading {
-                                info: info_prog.clone(),
-                                downloaded: got,
-                                total: total.max(info_prog.size),
-                            };
-                            cx.notify();
-                            true
-                        } else {
-                            false
-                        }
-                    })
-                    .unwrap_or(false);
-                if !keep {
-                    break;
-                }
-            }
-        })
-        .detach();
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
-                match result {
-                    Ok(Ok(path)) => {
-                        this.update_state = update::UpdateState::Ready {
-                            info: info.clone(),
-                            path,
-                        };
-                    }
-                    Ok(Err(err)) => {
-                        let msg = format!("{err:#}");
-                        if msg.contains("已取消") {
-                            this.update_state = update::UpdateState::Available(info);
-                        } else if manual {
-                            this.update_state = update::UpdateState::Failed(msg);
-                        } else {
-                            this.update_state = update::UpdateState::Available(info);
-                        }
-                    }
-                    Err(_) => {
-                        if manual {
-                            this.update_state =
-                                update::UpdateState::Failed("下载任务异常退出".into());
-                        } else {
-                            this.update_state = update::UpdateState::Available(info);
-                        }
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn cancel_app_update(&mut self, cx: &mut Context<Self>) {
-        self.update_cancel.store(true, Ordering::Relaxed);
-        if let update::UpdateState::Downloading { info, .. } = self.update_state.clone() {
-            self.update_state = update::UpdateState::Available(info);
-        }
-        cx.notify();
-    }
-
-    pub(crate) fn install_app_update(&mut self, cx: &mut Context<Self>) {
-        let update::UpdateState::Ready { info, path } = self.update_state.clone() else {
-            return;
-        };
-        self.stop_audition(cx);
-        self.lyric_calibration.stop();
-        self.match_cancel.store(true, Ordering::Relaxed);
-        for item in &self.downloads {
-            item.cancel.store(true, Ordering::Relaxed);
-        }
-        match update::launch_install(&path, info.kind) {
-            Ok(()) => {
-                let _ = settings::save_settings(&self.settings);
-                self.update_state = update::UpdateState::Installing(info);
-                #[cfg(target_os = "windows")]
-                {
-                    self.tray = None;
-                }
-                cx.notify();
-                // Match quiet.md: defer quit out of the click/entity update, and arm a short
-                // watchdog so background threads (Tokio/audio/notify) can never stall exit and
-                // leave the detached installer waiting forever.
-                cx.defer(|cx| cx.quit());
-                let _ = std::thread::Builder::new()
-                    .name("update-exit-watchdog".into())
-                    .spawn(|| {
-                        std::thread::sleep(std::time::Duration::from_millis(900));
-                        std::process::exit(0);
-                    });
-            }
-            Err(err) => {
-                self.update_state = update::UpdateState::Failed(format!("启动更新失败：{err:#}"));
-                cx.notify();
-            }
-        }
     }
 }
 
@@ -2991,11 +2781,11 @@ fn main() {
                     let title_input = ui::wrapped_input(window, cx, 1, 3, "标题");
                     let artist_input = ui::wrapped_input(window, cx, 1, 3, "歌手");
                     let album_input = ui::wrapped_input(window, cx, 1, 3, "专辑");
-                    let library_index: Option<index::SharedIndex> = {
+                    let opening_index = runtime.spawn_blocking(|| {
                         let _span = profile::span("startup", "open_library_index");
                         index::LibraryIndex::open_default()
                             .map(|index| Arc::new(std::sync::Mutex::new(index)))
-                    };
+                    });
                     let view = cx.new(|cx| {
                         let settings = initial_settings;
                         let dark_mode = settings.appearance.is_dark(matches!(
@@ -3070,6 +2860,7 @@ fn main() {
                             plugin_busy: false,
                             package_import_busy: false,
                             package_ui: packages::ui::PackageUiState::new(window, cx),
+                            market: packages::market_ui::MarketUi::new(window, cx, &settings),
                             plugin_selected_group: None,
                             plugin_selected: None,
                             source_order_selected: HashMap::new(),
@@ -3096,11 +2887,17 @@ fn main() {
 
                             quality_by_song: HashMap::new(),
                             library_paths: Vec::new(),
+                            library_groups: None,
                             library_cache: HashMap::new(),
                             library_cache_order: Default::default(),
                             library_fallback: Vec::new(),
                             library_loading: Default::default(),
                             library_view_generation: 0,
+                            library_view_fetch: Default::default(),
+                            library_query: String::new(),
+                            library_filter_timer: None,
+                            library_opening_drops: Some(Vec::new()),
+                            library_view_scope: Default::default(),
                             library_view_signature: None,
                             library_health_filter: library_health::HealthFilter::All,
                             library_duplicate_paths: Default::default(),
@@ -3123,6 +2920,7 @@ fn main() {
                             workbench_selected_step: None,
                             workbench_selected_assets: Default::default(),
                             workbench_selection_anchor: None,
+                            workbench_file_rows: None,
                             workbench_asset_sort: workbench::WorkbenchAssetSort::Path,
                             workbench_asset_sort_descending: false,
                             workbench_asset_metadata: HashMap::new(),
@@ -3240,13 +3038,14 @@ fn main() {
                             library_filter: cx.new(|cx| {
                                 InputState::new(window, cx).placeholder("筛选标题、歌手或文件名")
                             }),
-                            library_busy: false,
+                            library_busy: true,
+                            library_rescan_pending: false,
                             folder_dialog_open: false,
                             directory_watch: Default::default(),
                             library_scanner: Arc::new(std::sync::Mutex::new(
-                                watcher::Scanner::new(library_index.clone()),
+                                watcher::Scanner::new(None),
                             )),
-                            library_index: library_index.clone(),
+                            library_index: None,
                             matching_busy: false,
                             match_done: 0,
                             match_total: 0,
@@ -3364,9 +3163,7 @@ fn main() {
                             hide_unplayable_search: true,
                             unplayable_songs: Default::default(),
                             dismissed_plugin_warnings: Default::default(),
-                            update_state: update::UpdateState::default(),
-                            update_cancel: Arc::new(AtomicBool::new(false)),
-                            update_announced_version: None,
+                            updater: update::Updater::default(),
                             update_ready_toast_dismissed: None,
                             watch_attempts: HashMap::new(),
                             watch_report: String::new(),
@@ -3377,6 +3174,7 @@ fn main() {
                             toast_started: std::time::Instant::now(),
                             toast_generation: 0,
                             settings_status: String::new(),
+                            pending_view_save: None,
                             pending_appearance_save: None,
                             status: String::new(),
                             settings,
@@ -3412,7 +3210,21 @@ fn main() {
                             &this.library_filter,
                             |this, _, event: &gpui_component::input::InputEvent, cx| {
                                 if matches!(event, gpui_component::input::InputEvent::Change) {
-                                    this.refresh_library_view(cx);
+                                    this.library_view_scope.cancel();
+                                    this.library_filter_timer =
+                                        Some(cx.spawn(async move |this, cx| {
+                                            cx.background_executor()
+                                                .timer(std::time::Duration::from_millis(180))
+                                                .await;
+                                            let _ = this.update(cx, |this, cx| {
+                                                this.commit_library_filter(cx);
+                                            });
+                                        }));
+                                } else if matches!(
+                                    event,
+                                    gpui_component::input::InputEvent::PressEnter { .. }
+                                ) {
+                                    this.commit_library_filter(cx);
                                 }
                                 cx.notify();
                             },
@@ -3455,6 +3267,25 @@ fn main() {
                                 }
                             },
                         ));
+                        for input in [this.market.search.clone(), this.market.address.clone()] {
+                            this._input_subscriptions.push(cx.subscribe_in(
+                                &input,
+                                window,
+                                |this,
+                                 entity,
+                                 event: &gpui_component::input::InputEvent,
+                                 window,
+                                 cx| {
+                                    if matches!(event, gpui_component::input::InputEvent::Change) {
+                                        ui::normalize_wrapped_single_line(entity, window, cx);
+                                        if entity == &this.market.search {
+                                            this.market.page = 0;
+                                        }
+                                        cx.notify();
+                                    }
+                                },
+                            ));
+                        }
                         for input in [
                             this.title_input.clone(),
                             this.artist_input.clone(),
@@ -3540,7 +3371,7 @@ fn main() {
                     }
                     view.update(cx, |this, cx| {
                         this.refresh_audio_output_devices(cx);
-                        this.start_library_watch(cx);
+                        this.finish_library_startup(opening_index, cx);
                         this.start_workbench_automation(cx);
                         this.start_update_scheduler(cx);
                         this.start_package_sync_scheduler(cx);

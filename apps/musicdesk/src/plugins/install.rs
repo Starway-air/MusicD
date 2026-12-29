@@ -53,7 +53,7 @@ pub(crate) async fn import(input: String) -> Result<PluginImport> {
         input.as_bytes()
     }));
     let mut plugins = if input.starts_with("https://") || input.starts_with("http://") {
-        fetch_plugins(&normalize_url(&input), 0).await?
+        fetch_plugins(&normalize_url(&input), &[]).await?
     } else if std::path::Path::new(&input).is_file() {
         let path = std::path::PathBuf::from(&input);
         let size = tokio::fs::metadata(&path).await?.len();
@@ -88,16 +88,25 @@ pub(crate) async fn import(input: String) -> Result<PluginImport> {
             .iter()
             .filter_map(|incoming| {
                 let current = catalog.plugins.iter().find(|p| p.id == incoming.id)?;
-                crate::version::requires_override(&incoming.version, &current.version, true).then(
-                    || {
+                lyrico::code_order(incoming, current)
+                    .map_or_else(
+                        || {
+                            crate::version::requires_override(
+                                &incoming.version,
+                                &current.version,
+                                true,
+                            )
+                        },
+                        |order| !order.is_gt(),
+                    )
+                    .then(|| {
                         format!(
                             "{} {} → {}",
                             current.display_name(),
                             current.version,
                             incoming.version
                         )
-                    },
-                )
+                    })
             })
             .collect::<Vec<_>>();
         if !conflicts.is_empty() {
@@ -198,6 +207,13 @@ pub(crate) fn validate_download_url(url: &reqwest::Url) -> Result<()> {
 }
 
 pub(crate) async fn download_bytes(url: &str, limit: usize) -> Result<Vec<u8>> {
+    Ok(download_with_origin(url, limit).await?.0)
+}
+
+pub(crate) async fn download_with_origin(
+    url: &str,
+    limit: usize,
+) -> Result<(Vec<u8>, reqwest::Url)> {
     let url = reqwest::Url::parse(url)?;
     validate_download_url(&url)?;
     // Redirects are validated per hop to prevent downloads leaving allowed hosts.
@@ -229,17 +245,10 @@ pub(crate) async fn download_bytes(url: &str, limit: usize) -> Result<Vec<u8>> {
         };
         data.extend_from_slice(&chunk)
     }
-    Ok(data)
+    Ok((data, response.url().clone()))
 }
-pub(crate) fn fetch_plugins(
-    url: &str,
-    depth: usize,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<Plugin>>> + Send + '_>> {
-    Box::pin(async move {
-        if depth > 1 {
-            bail!("订阅目录嵌套过深")
-        };
-        let data = match download(url).await {
+async fn fetch_plugins(url: &str, selected: &[String]) -> Result<Vec<Plugin>> {
+    let (data, origin) = match download_with_origin(url, LIMIT).await {
             Ok(data) => data,
             Err(error)
                 if url
@@ -249,46 +258,26 @@ pub(crate) fn fetch_plugins(
                         .and_then(|e| e.status())
                         == Some(reqwest::StatusCode::NOT_FOUND) =>
             {
-                // Upstream documentation advertises catalog.json before its first release.
-                // The published aggregate ZIP is an equivalent subscription fallback.
-                download("https://github.com/Replica0110/Lyrico-Plugins/releases/latest/download/Lyrico-Plugins.zip").await?
+                download_with_origin("https://github.com/Replica0110/Lyrico-Plugins/releases/latest/download/Lyrico-Plugins.zip", LIMIT).await?
             }
             Err(error) => return Err(error),
         };
-        if let Ok(value) = serde_json::from_slice::<Value>(&data)
-            && let Some(entries) = value["plugins"].as_array()
-        {
-            if entries.len() > 32 {
-                bail!("订阅目录最多 32 项")
-            };
-            let mut all = Vec::new();
-            for item in entries {
-                let link = if let Some(link) = item["downloadUrl"].as_str() {
-                    reqwest::Url::parse(link)?
-                } else {
-                    let asset = item["asset"].as_str().context("订阅缺少下载地址")?;
-                    safe_relative(asset)?;
-                    reqwest::Url::parse(url)?.join(asset)?
-                };
-                let bytes = download(link.as_str()).await?;
-                if let Some(hash) = item["sha256"].as_str()
-                    && !hex::encode(Sha256::digest(&bytes)).eq_ignore_ascii_case(hash)
-                {
-                    bail!("插件校验失败，已保留旧版")
-                }
-                let mut plugins = parse(bytes, Some(url.to_string())).await?;
-                for p in &plugins {
-                    if item["id"].as_str() != Some(&p.id) {
-                        bail!("目录与插件身份不一致")
-                    }
-                }
-                all.append(&mut plugins);
-            }
-            Ok(all)
-        } else {
-            parse(data, Some(url.to_string())).await
+    if let Ok(value) =
+        serde_json::from_slice::<Value>(data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&data))
+        && value.get("plugins").is_some()
+    {
+        let mut all = Vec::new();
+        for entry in lyrico::catalog(&value, &origin, selected)? {
+            let bytes = download(entry.url.as_str()).await?;
+            entry.verify_bytes(&bytes)?;
+            let mut plugins = parse(bytes, Some(url.to_string())).await?;
+            entry.verify_plugins(&plugins)?;
+            all.append(&mut plugins);
         }
-    })
+        Ok(all)
+    } else {
+        parse(data, Some(url.to_string())).await
+    }
 }
 pub(crate) async fn parse(data: Vec<u8>, subscription: Option<String>) -> Result<Vec<Plugin>> {
     if let Ok(spec) = serde_json::from_slice::<http_adapter::HttpAdapterSpec>(&data)
@@ -601,8 +590,10 @@ fn unpack(data: Vec<u8>) -> Result<Vec<(Value, String)>> {
         if file.is_dir() {
             continue;
         };
+        ensure!(!file.is_symlink(), "拒绝插件中的符号链接");
         let path = file.enclosed_name().context("插件路径越界")?;
         let name = path.to_string_lossy().replace('\\', "/");
+        safe_relative(&name)?;
         if file.size() > LIMIT as u64 {
             bail!("插件文件过大")
         };
@@ -612,7 +603,7 @@ fn unpack(data: Vec<u8>) -> Result<Vec<(Value, String)>> {
         if total > LIMIT {
             bail!("解压大小超过 16 MB")
         };
-        files.insert(name, b);
+        ensure!(files.insert(name, b).is_none(), "插件 ZIP 包含重复文件");
     }
     files
         .keys()
@@ -632,7 +623,14 @@ pub(crate) fn unpack_lyrico_entries(
     let prefix = name
         .strip_suffix("manifest.json")
         .context("Lyrico 清单路径无效")?;
+    lyrico::validate_manifest(&manifest)?;
+    lyrico::localize(&mut manifest, files, prefix)?;
+    if manifest["scriptType"] == "module" {
+        let snapshot = lyrico::pack(files, prefix, &manifest, script_limit)?;
+        return Ok((manifest, snapshot));
+    }
     let mut script = String::new();
+    let mut included = Vec::new();
     if let Some(dirs) = manifest["includeDirs"].as_array() {
         for dir in dirs {
             let dir = dir.as_str().context("includeDirs")?;
@@ -642,17 +640,28 @@ pub(crate) fn unpack_lyrico_entries(
                 .iter()
                 .filter(|(name, _)| name.starts_with(&include) && name.ends_with(".js"))
             {
+                let relative = &name[prefix.len()..];
+                if !lyrico::owns(files, prefix, relative) || included.contains(&relative) {
+                    continue;
+                }
+                included.push(relative);
                 if data.len() + name.len() + 6 > script_limit.saturating_sub(script.len()) {
                     bail!("Lyrico 合并脚本超过大小上限");
                 }
-                script.push_str(&format!("\n// {name}\n"));
+                script.push_str("\n;\n");
                 script.push_str(std::str::from_utf8(data)?.trim_start_matches('\u{feff}'));
                 script.push('\n');
             }
         }
     }
-    let entry = manifest["entry"].as_str().unwrap_or("source.js");
-    safe_relative(entry)?;
+    if !included.is_empty() {
+        manifest["_musicdesk_includes"] = json!(included);
+    }
+    let entry = lyrico::entry(&manifest)?;
+    ensure!(
+        lyrico::owns(files, prefix, entry),
+        "插件入口不能引用其他插件"
+    );
     let source = files
         .get(&format!("{prefix}{entry}"))
         .context("插件入口不存在")?;
@@ -660,29 +669,13 @@ pub(crate) fn unpack_lyrico_entries(
         bail!("Lyrico 合并脚本超过大小上限");
     }
     script.push_str(std::str::from_utf8(source)?.trim_start_matches('\u{feff}'));
-    let locale = manifest["i18n"]["resources"]["zh-Hans"]
-        .as_str()
-        .or_else(|| manifest["i18n"]["resources"]["en"].as_str());
-    if let Some(locale) = locale {
-        safe_relative(locale)?;
-    }
-    let strings = locale
-        .and_then(|locale| files.get(&format!("{prefix}{locale}")))
-        .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
-        .unwrap_or_else(|| manifest.get("strings").cloned().unwrap_or(json!({})));
-    if let Some(key) = manifest["name"]
-        .as_str()
-        .and_then(|name| name.strip_prefix('@'))
-    {
-        manifest["name"] = strings[key].clone()
-    };
-    manifest["strings"] = strings;
     Ok((manifest, script))
 }
 pub(crate) fn safe_relative(path: &str) -> Result<()> {
     if path.is_empty()
         || path.contains('\\')
-        || path.contains(':')
+        || path.contains([':', '\0'])
+        || path.contains("//")
         || path.starts_with('/')
         || path.split('/').any(|p| p == ".." || p == ".")
     {
@@ -697,22 +690,23 @@ pub(crate) fn make(
     subscription: Option<String>,
 ) -> Result<Plugin> {
     let id = manifest["id"].as_str().context("插件缺少 id")?.to_string();
-    if id.len() > 160
+    if id.is_empty()
+        || id.len() > 160
         || !id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || ".-_".contains(c))
     {
         bail!("插件 ID 不合法")
     };
-    if kind == Kind::Lyrico
-        && (manifest["apiVersion"].as_u64().unwrap_or(1) > 5
-            || manifest["minHostApiVersion"].as_u64().unwrap_or(1) > 4)
-    {
-        bail!("插件需要更高版本的宿主协议")
+    if kind == Kind::Lyrico {
+        lyrico::validate_manifest(&manifest)?;
     }
     let mut config = json!({});
     if let Some(fields) = manifest["configFields"].as_array() {
         for field in fields {
+            if kind == Kind::Lyrico && field["type"] == "markdown" {
+                continue;
+            }
             if let Some(key) = field["key"].as_str() {
                 config[key] = field["defaultValue"].clone()
             }
@@ -725,16 +719,23 @@ pub(crate) fn make(
         name: manifest["name"].as_str().unwrap_or("Lyrico 来源").into(),
         custom_name: None,
         version: manifest["versionName"].as_str().unwrap_or("1").into(),
-        kind,
+        kind: kind.clone(),
         enabled: true,
         capabilities: manifest["capabilities"]
             .as_array()
+            .filter(|a| !a.is_empty())
             .map(|a| {
                 a.iter()
                     .filter_map(|c| c.as_str().map(str::to_string))
                     .collect()
             })
-            .unwrap_or_default(),
+            .unwrap_or_else(|| {
+                if kind == Kind::Lyrico {
+                    vec!["searchSongs".into()]
+                } else {
+                    Vec::new()
+                }
+            }),
         disabled_capabilities: Vec::new(),
         disabled_sub_sources: Vec::new(),
         sources: json!({}),
@@ -1068,7 +1069,7 @@ pub async fn update_selected(ids: Vec<String>) -> Result<usize> {
     let mut updated = 0;
     for url in urls {
         let result = async {
-            let mut plugins = fetch_plugins(&normalize_url(&url), 0).await?;
+            let mut plugins = fetch_plugins(&normalize_url(&url), &ids).await?;
             plugins.retain(|p| ids.contains(&p.id));
             for p in &mut plugins {
                 validate(p).await?;
@@ -1118,7 +1119,13 @@ fn apply_subscription_update(
                 .iter_mut()
                 .find(|old| old.id == p.id && old.subscription.as_deref() == Some(url))
             {
-                let changed = old.script != p.script;
+                let changed = !same_plugin_payload(&p, old);
+                if changed && lyrico::code_order(&p, old).is_some_and(|order| !order.is_gt()) {
+                    old.checked_at = now();
+                    old.last_error =
+                        Some("Lyrico 版本号未提升，已保留当前版本。可重新导入并确认覆盖".into());
+                    continue;
+                }
                 updated += usize::from(changed);
                 p.enabled = old.enabled;
                 p.custom_name = old.custom_name.clone();

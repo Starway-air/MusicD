@@ -84,6 +84,10 @@ jobs:
       - name: Run tests
         run: cargo test --workspace --locked
 
+      - name: Verify Windows update replacement and rollback
+        shell: pwsh
+        run: ./scripts/verify-windows-update.ps1
+
       - name: Build Windows application
         run: cargo build --workspace --release --locked --target x86_64-pc-windows-msvc
 
@@ -99,9 +103,21 @@ jobs:
             OutputDir  = 'dist/windows-x64'
           }
           if (-not [string]::IsNullOrWhiteSpace($ver)) {
-            $argsList.Version = $ver
+            $argsList.Version = $ver.Split('+')[0]
           }
           & 'packaging/windows/package-windows.ps1' @argsList
+
+      - name: Generate verified Windows binary patches
+        if: startsWith(github.ref, 'refs/tags/v') && vars.MUSICDESK_DISABLE_DELTAS != 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cargo build -p musicdesk --locked --release --target x86_64-pc-windows-msvc --example delta_gen
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & 'packaging/windows/build-deltas.ps1' -Generator 'target/x86_64-pc-windows-msvc/release/examples/delta_gen.exe' -OutputDir 'dist/windows-x64' -StageDir $env:RUNNER_TEMP -Tag $env:GITHUB_REF_NAME -Repository $env:GITHUB_REPOSITORY
+          # A missing historical binary is handled by the script.
+          exit 0
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
@@ -177,7 +193,7 @@ jobs:
           fi
           ARGS=(--arch "${{ matrix.arch }}" --binary "target/${{ matrix.target }}/release/musicdesk" --output-dir "dist/macos-${{ matrix.arch }}")
           if [[ -n "$VER" ]]; then
-            ARGS+=(--version "$VER")
+            ARGS+=(--version "${VER%%+*}")
           fi
           bash packaging/macos/package-macos.sh "${ARGS[@]}"
 
@@ -255,8 +271,26 @@ jobs:
           $winSetup = Get-Item -LiteralPath "release-assets/$winSetupName"
           $winSetupSha = (Get-FileHash -LiteralPath $winSetup.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
 
+          $deltaFile = 'release-assets/deltas-windows-x64.json'
+          $deltas = @()
+          if (Test-Path -LiteralPath $deltaFile -PathType Leaf) {
+            $deltas = @(Get-Content -LiteralPath $deltaFile -Raw | ConvertFrom-Json | ForEach-Object { $_ })
+            foreach ($patch in $deltas) {
+              $filename = "MusicDesk-$($patch.from_version)-to-$version-delta.wbd"
+              if ($patch.from_version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+$' -or $patch.url -ne "$baseUrl/$filename") {
+                throw 'Invalid Windows patch metadata'
+              }
+              $file = Get-Item -LiteralPath "release-assets/$filename"
+              if ($patch.target_sha256 -ne $winExeSha -or $patch.size -ne $file.Length -or
+                  $patch.sha256 -ne (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash) {
+                throw "Windows patch verification failed: $filename"
+              }
+            }
+          }
+          Copy-Item -LiteralPath 'market/plugins-index.json' -Destination 'release-assets/plugins-index.json'
+
           $checksumLines = Get-ChildItem -LiteralPath 'release-assets' -File |
-            Where-Object { $_.Name -notin @('musicdesk.exe.sha256', 'SHA256SUMS.txt', 'update-windows-x64.json', 'update-macos-arm64.json', 'update-macos-x86_64.json') } |
+            Where-Object { $_.Name -notin @('deltas-windows-x64.json', 'musicdesk.exe.sha256', 'SHA256SUMS.txt', 'update-windows-x64.json', 'update-macos-arm64.json', 'update-macos-x86_64.json') } |
             Sort-Object Name |
             ForEach-Object {
               $h = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -288,6 +322,7 @@ jobs:
             url          = "$baseUrl/musicdesk.exe"
             size         = $winExe.Length
             sha256       = $winExeSha
+            deltas       = @($deltas)
             installer    = [ordered]@{
               url    = "$baseUrl/$winSetupName"
               size   = $winSetup.Length
@@ -325,6 +360,8 @@ jobs:
             "| macOS Apple Silicon | 便携压缩包 | ``MusicDesk-$version-macos-arm64.zip`` | 解压后直接运行 ``MusicDesk.app``，也是 macOS 应用内更新目标 |",
             "| macOS Intel | DMG 安装包 | ``MusicDesk-$version-macos-x86_64.dmg`` | Intel 芯片 Mac 适用（安装为 ``MusicDesk.app`` 后支持应用内自动更新） |",
             "| macOS Intel | 便携压缩包 | ``MusicDesk-$version-macos-x86_64.zip`` | 解压后直接运行 ``MusicDesk.app``，也是 macOS 应用内更新目标 |",
+            "| Windows x64 | 增量更新 | .wbd（如有） | 应用自动匹配，校验失败时改用完整包，无需手动打开 |",
+            "| 全部平台 | 插件市场 | plugins-index.json | 安装前会校验包大小和 SHA-256 |",
             "| 全部平台 | 校验清单 | ``SHA256SUMS.txt`` | 所有发行包 SHA-256 校验值 |",
             "",
             "> [!NOTE]",
@@ -336,7 +373,7 @@ jobs:
           $bodyFile = Join-Path $env:RUNNER_TEMP 'release-body.md'
           $downloadGuide | Set-Content -Encoding utf8NoBOM $bodyFile
 
-          $uploadFiles = Get-ChildItem -LiteralPath 'release-assets' -File | Select-Object -ExpandProperty FullName
+          $uploadFiles = Get-ChildItem -LiteralPath 'release-assets' -File | Where-Object { $_.Name -ne 'deltas-windows-x64.json' } | Select-Object -ExpandProperty FullName
           gh release upload $tag @uploadFiles --clobber
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

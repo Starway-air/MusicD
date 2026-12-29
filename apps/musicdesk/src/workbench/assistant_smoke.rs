@@ -141,7 +141,7 @@ impl MusicDesk {
                 self.stage_editor(cx)?;
                 ensure!(self.workbench_commit_draft(cx), "草稿保存失败");
                 self.workbench_return_home(cx);
-                self.workbench_state = crate::workbench::load_state();
+                self.replace_workbench_state(crate::workbench::load_state());
                 let id = self
                     .workbench_state
                     .workflows

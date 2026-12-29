@@ -12,7 +12,7 @@ use gpui::{
     size,
 };
 use gpui_component::{
-    input::{InputEvent, InputState, TextInput},
+    input::{InputEvent, InputState},
     scroll::{ScrollHandleOffsetable, Scrollbar},
 };
 use std::{
@@ -777,6 +777,20 @@ impl Focusable for CodeEditorState {
 }
 
 impl CodeEditorState {
+    pub(crate) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find_open = true;
+        let sel = self.selection_range();
+        if let Some(input) = &self.find_input {
+            if !sel.is_empty() && !self.text[sel.clone()].contains('\n') {
+                let q = self.text[sel].to_owned();
+                input.update(cx, |inp, cx| inp.set_value(q, window, cx));
+            }
+            input.update(cx, |inp, cx| inp.focus(window, cx));
+        }
+        self.recompute_find_matches(cx);
+        cx.notify();
+    }
+
     pub fn new(
         language: impl Into<SharedString>,
         window: &mut Window,
@@ -1387,18 +1401,8 @@ impl CodeEditorState {
                     return;
                 }
                 "f" if !self.read_only => {
-                    self.find_open = true;
-                    let sel = self.selection_range();
-                    if let Some(input) = &self.find_input {
-                        if !sel.is_empty() && !self.text[sel.clone()].contains('\n') {
-                            let q = self.text[sel].to_owned();
-                            input.update(cx, |inp, cx| inp.set_value(q, window, cx));
-                        }
-                        input.update(cx, |inp, cx| inp.focus(window, cx));
-                    }
-                    self.recompute_find_matches(cx);
+                    self.open_find(window, cx);
                     cx.stop_propagation();
-                    cx.notify();
                     return;
                 }
                 "/" if !self.read_only => {
@@ -1868,6 +1872,8 @@ impl Render for CodeEditorState {
             root = root.child(
                 div()
                     .flex_none()
+                    .w_full()
+                    .min_w_0()
                     .px_2()
                     .py(px(5.))
                     .bg(ui::tokens::subtle())
@@ -1875,7 +1881,7 @@ impl Render for CodeEditorState {
                     .border_color(ui::tokens::border())
                     .flex()
                     .items_center()
-                    .gap(px(6.))
+                    .gap_1()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_key_down(|event: &KeyDownEvent, _, cx| {
                         if event.keystroke.key.as_str() == "enter" {
@@ -1883,21 +1889,36 @@ impl Render for CodeEditorState {
                         }
                     })
                     .child(ui::icon("search", 12., ui::tokens::text_tertiary()))
-                    .child(div().w(px(210.)).child(TextInput::new(find_input)))
                     .child(
                         div()
-                            .min_w(px(44.))
-                            .text_size(px(11.))
-                            .text_color(ui::tokens::text_secondary())
-                            .child(match_info),
+                            .flex_1()
+                            .min_w_0()
+                            .max_w(px(210.))
+                            .relative()
+                            .children(ui::layout_probe("workbench-find-input"))
+                            .child(ui::compact_input(find_input).w_full()),
                     )
                     .child(
-                        ui::icon_button("code-find-prev", "arrow-up", "上一个匹配").on_click(
-                            cx.listener(|this, _, _, cx| {
+                        ui::overflow_text(
+                            ("code-find-count", entity.entity_id().as_u64() as usize),
+                            match_info,
+                            11.,
+                            FontWeight::NORMAL,
+                            ui::tokens::text_secondary(),
+                            None,
+                            true,
+                        )
+                        .w(px(68.))
+                        .flex_none()
+                        .text_center(),
+                    )
+                    .child(
+                        ui::icon_button("code-find-prev", "arrow-up", "上一个匹配")
+                            .children(ui::layout_probe("workbench-find-prev"))
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.jump_find_match(-1, cx);
                                 cx.notify();
-                            }),
-                        ),
+                            })),
                     )
                     .child(
                         ui::icon_button("code-find-next", "arrow-down", "下一个匹配").on_click(

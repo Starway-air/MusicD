@@ -479,40 +479,13 @@ use crate::ui::OrderDragPreview as WorkbenchDragPreview;
 #[derive(Clone)]
 enum WorkbenchDisplayRow {
     Group(String, String, usize),
-    Asset(PathBuf, String),
+    Asset(usize, String),
 }
 
-fn sticky_workbench_group(
-    rows: &[WorkbenchDisplayRow],
-    scroll_y: f32,
-) -> Option<(String, String, usize, f32)> {
-    if scroll_y <= 0. {
-        return None;
-    }
-    let top_row = (scroll_y / WORKBENCH_GROUP_ROW_HEIGHT).floor() as usize;
-    if matches!(rows.get(top_row), Some(WorkbenchDisplayRow::Group(..))) {
-        return None;
-    }
-    let current_index = rows[..top_row.min(rows.len())]
-        .iter()
-        .rposition(|row| matches!(row, WorkbenchDisplayRow::Group(..)))?;
-    let WorkbenchDisplayRow::Group(key, title, count) = &rows[current_index] else {
-        return None;
-    };
-    let next_group_top =
-        rows.iter()
-            .enumerate()
-            .skip(current_index + 1)
-            .find_map(|(index, row)| {
-                matches!(row, WorkbenchDisplayRow::Group(..))
-                    .then_some(index as f32 * WORKBENCH_GROUP_ROW_HEIGHT)
-            });
-    let offset_y = next_group_top
-        .map(|top| {
-            (top - scroll_y - WORKBENCH_GROUP_ROW_HEIGHT).clamp(-WORKBENCH_GROUP_ROW_HEIGHT, 0.)
-        })
-        .unwrap_or(0.);
-    Some((key.clone(), title.clone(), *count, offset_y))
+pub(crate) struct WorkFileRows {
+    rows: Vec<WorkbenchDisplayRow>,
+    visible: Vec<PathBuf>,
+    headers: Vec<usize>,
 }
 
 pub(crate) struct ActionInputEditor {
@@ -678,6 +651,7 @@ impl crate::MusicDesk {
     }
 
     pub(crate) fn workbench_refresh_asset_metadata(&mut self, cx: &mut Context<Self>) {
+        self.workbench_file_rows = None;
         if self.workbench_metadata_loading {
             self.workbench_metadata_refresh_pending = true;
             return;
@@ -720,6 +694,12 @@ impl crate::MusicDesk {
             let _ = this.update(cx, |this, cx| {
                 if let Ok(metadata) = metadata {
                     this.workbench_asset_metadata.extend(metadata);
+                    if matches!(
+                        this.workbench_asset_sort,
+                        WorkbenchAssetSort::Size | WorkbenchAssetSort::Modified
+                    ) {
+                        this.workbench_file_rows = None;
+                    }
                 }
                 this.workbench_metadata_loading = false;
                 let refresh_pending = std::mem::take(&mut this.workbench_metadata_refresh_pending);
@@ -803,6 +783,11 @@ impl crate::MusicDesk {
         }
     }
 
+    pub(crate) fn replace_workbench_state(&mut self, state: WorkbenchState) {
+        self.workbench_file_rows = None;
+        self.workbench_state = state;
+    }
+
     fn workbench_apply_candidate(
         &mut self,
         mut candidate: WorkbenchState,
@@ -814,7 +799,7 @@ impl crate::MusicDesk {
             self.show_toast(&format!("工作台保存失败：{error}"), true, cx);
             return false;
         }
-        self.workbench_state = candidate;
+        self.replace_workbench_state(candidate);
         true
     }
 
@@ -3662,6 +3647,8 @@ impl crate::MusicDesk {
     }
 
     fn workbench_remove_asset_path(&mut self, path: &PathBuf, cx: &mut Context<Self>) {
+        self.workbench_file_rows = None;
+        self.workbench_asset_metadata.remove(path);
         self.workbench_state.assets.retain(|asset| asset != path);
         self.workbench_selected_assets.remove(path);
         if self.workbench_selection_anchor.as_ref() == Some(path) {
@@ -3813,6 +3800,9 @@ impl crate::MusicDesk {
     }
 
     pub(crate) fn workbench_remove_work_folder(&mut self, folder: &Path, cx: &mut Context<Self>) {
+        self.workbench_file_rows = None;
+        self.workbench_asset_metadata
+            .retain(|asset, _| !asset.starts_with(folder));
         self.workbench_state
             .folders
             .retain(|entry| entry.path != folder);
@@ -3914,9 +3904,11 @@ impl crate::MusicDesk {
         }
         let panel = ui::dialog_panel()
             .id("workbench-folders-panel")
+            .children(ui::layout_probe("workbench-folders-panel"))
             .w(px(560.))
+            .h_full()
             .max_w(px((self.workspace_width - 48.).max(320.)))
-            .max_h(px((self.workspace_height - 48.).max(320.)))
+            .max_h(px((self.workspace_height - 48.).clamp(320., 560.)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(ui::dialog_header(
                 "管理工作文件夹",
@@ -3930,13 +3922,14 @@ impl crate::MusicDesk {
                 ),
             ))
             .child(
-                div().flex_1().min_h_0().overflow_hidden().child(
-                    div()
-                        .size_full()
-                        .pr(px(ui::metrics::SCROLLBAR_GUTTER))
-                        .overflow_y_scrollbar()
-                        .child(list),
-                ),
+                ui::components::scroll_area(
+                    "workbench-folders-scroll",
+                    list.pr(px(20. + ui::metrics::SCROLLBAR_GUTTER))
+                        .relative()
+                        .children(ui::layout_probe("workbench-folders-content")),
+                )
+                .relative()
+                .children(ui::layout_probe("workbench-folders-viewport")),
             )
             .child(ui::dialog_footer(
                 Some(format!(
@@ -9640,10 +9633,9 @@ fn new_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        ActionInput, ActionTarget, CustomAction, ExecutionReport, InputKind, PreviewRow,
-        WorkbenchDisplayRow, Workflow, WorkflowBundle, WorkflowStep, append_run_log, build_plan,
-        directory_target, execute_workflow, new_id, preview_workflow, rename_target, reorder_item,
-        sticky_workbench_group, validate_workflow,
+        ActionInput, ActionTarget, CustomAction, ExecutionReport, InputKind, PreviewRow, Workflow,
+        WorkflowBundle, WorkflowStep, append_run_log, build_plan, directory_target,
+        execute_workflow, new_id, preview_workflow, rename_target, reorder_item, validate_workflow,
     };
     use std::{
         collections::{BTreeMap, HashSet},
@@ -10075,39 +10067,6 @@ mod tests {
         assert_eq!(items, ["a", "b", "c"]);
         assert!(!reorder_item(&mut items, 1, 1));
         assert!(!reorder_item(&mut items, 3, 0));
-    }
-
-    #[test]
-    fn workbench_sticky_group_tracks_and_yields_to_the_next_folder() {
-        let rows = vec![
-            WorkbenchDisplayRow::Group("one".into(), "第一组".into(), 2),
-            WorkbenchDisplayRow::Asset(PathBuf::from("one/a.mp3"), "a.mp3".into()),
-            WorkbenchDisplayRow::Asset(PathBuf::from("one/b.mp3"), "b.mp3".into()),
-            WorkbenchDisplayRow::Group("two".into(), "第二组".into(), 1),
-            WorkbenchDisplayRow::Asset(PathBuf::from("two/c.mp3"), "c.mp3".into()),
-        ];
-        assert_eq!(sticky_workbench_group(&rows, 40.).unwrap().1, "第一组");
-        assert_eq!(sticky_workbench_group(&rows, 80.).unwrap().3, 0.);
-        assert_eq!(sticky_workbench_group(&rows, 90.).unwrap().3, -10.);
-        assert!(sticky_workbench_group(&rows, 120.).is_none());
-        assert_eq!(sticky_workbench_group(&rows, 160.).unwrap().1, "第二组");
-    }
-
-    #[test]
-    fn workbench_sticky_group_is_hidden_while_the_natural_header_is_visible() {
-        let rows = [
-            WorkbenchDisplayRow::Group("manual".into(), "手动导入".into(), 1),
-            WorkbenchDisplayRow::Asset(PathBuf::from("track.mp3"), "manual".into()),
-        ];
-        for offset in [-1., 0., 1., super::WORKBENCH_GROUP_ROW_HEIGHT - 1.] {
-            assert!(sticky_workbench_group(&rows, offset).is_none());
-        }
-        assert_eq!(
-            sticky_workbench_group(&rows, super::WORKBENCH_GROUP_ROW_HEIGHT)
-                .unwrap()
-                .1,
-            "手动导入"
-        );
     }
 
     #[test]

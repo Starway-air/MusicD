@@ -13,10 +13,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 
 fn filter_param(filter: Option<&str>) -> String {
     filter.unwrap_or("").trim().to_lowercase()
+}
+
+fn fts_phrase(query: &str) -> String {
+    format!("\"{}\"", query.replace('"', "\"\""))
 }
 
 fn order_clause(sort: LibrarySort, descending: bool, group_by_folder: bool) -> String {
@@ -156,13 +160,14 @@ impl LibraryIndex {
     }
 
     fn migrate(&self) -> Result<()> {
-        let version: i64 = self
-            .connection
-            .pragma_query_value(None, "user_version", |row| row.get(0))?;
+        let transaction = self.connection.unchecked_transaction()?;
+        let version: i64 =
+            transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if version >= SCHEMA_VERSION {
+            transaction.commit()?;
             return Ok(());
         }
-        self.connection.execute_batch(
+        transaction.execute_batch(
             "CREATE TABLE IF NOT EXISTS tracks (
                 path TEXT PRIMARY KEY,
                 size INTEGER NOT NULL,
@@ -170,24 +175,8 @@ impl LibraryIndex {
                 metadata TEXT NOT NULL,
                 duration INTEGER NOT NULL,
                 writable INTEGER NOT NULL
-            );
-            -- Trigram indexing keeps CJK subtitles searchable, unlike the
-            -- default tokenizer which treats a whole CJK run as one token.
-            CREATE VIRTUAL TABLE IF NOT EXISTS tracks_fts USING fts5(
-                path UNINDEXED,
-                title,
-                artist,
-                album,
-                tokenize = 'trigram'
             );",
         )?;
-        if version == 1 {
-            self.connection.execute_batch(
-                "INSERT INTO tracks_fts (path, title, artist, album)
-                 SELECT path, '', '', '' FROM tracks
-                 WHERE path NOT IN (SELECT path FROM tracks_fts);",
-            )?;
-        }
         if version < 3 {
             // Persist the lowercase sort keys and folder so ORDER BY can use
             // indexes instead of evaluating json_extract for every row.
@@ -200,7 +189,7 @@ impl LibraryIndex {
                 "CASE WHEN length({name}) = length(path) THEN '' \
                  ELSE rtrim(substr(path, 1, length(path) - length({name})), '\\' || '/') END"
             );
-            self.connection.execute_batch(&format!(
+            transaction.execute_batch(&format!(
                 "ALTER TABLE tracks ADD COLUMN title TEXT NOT NULL DEFAULT '';
                  ALTER TABLE tracks ADD COLUMN artist TEXT NOT NULL DEFAULT '';
                  ALTER TABLE tracks ADD COLUMN album TEXT NOT NULL DEFAULT '';
@@ -235,7 +224,7 @@ impl LibraryIndex {
             // `title_key` is the effective sort title (file stem when the tag is
             // empty). Persisting it lets ORDER BY use an index instead of a CASE
             // expression over every row.
-            self.connection.execute_batch(
+            transaction.execute_batch(
                 "ALTER TABLE tracks ADD COLUMN title_key TEXT NOT NULL DEFAULT '';
                  UPDATE tracks SET title_key =
                     CASE WHEN title = '' THEN name_lc ELSE title_lc END;
@@ -244,19 +233,34 @@ impl LibraryIndex {
                     ON tracks(folder, title_key, path);",
             )?;
         }
-        if version < 4 {
-            // Earlier FTS rows had independent rowids, so deleting by the
-            // unindexed `path` column scanned the whole FTS table on every
-            // store (O(n^2) over a scan). Re-key them to the tracks rowid and
-            // maintain them by rowid from now on.
-            self.connection.execute_batch(
-                "DELETE FROM tracks_fts;
-                 INSERT INTO tracks_fts (rowid, path, title, artist, album)
-                 SELECT rowid, path, title, artist, album FROM tracks;",
-            )?;
-        }
-        self.connection
-            .pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        // v5 excluded paths from the tokenizer. Rebuild once from tracks, even
+        // for older indexes whose FTS rowids were independent of tracks.rowid.
+        // Triggers keep each write atomic, including inside a scanner batch.
+        transaction.execute_batch(
+            "DROP TRIGGER IF EXISTS tracks_fts_insert;
+             DROP TRIGGER IF EXISTS tracks_fts_update;
+             DROP TRIGGER IF EXISTS tracks_fts_delete;
+             DROP TABLE IF EXISTS tracks_fts;
+             CREATE VIRTUAL TABLE tracks_fts USING fts5(
+                path, title, artist, album, tokenize = 'trigram'
+             );
+             INSERT INTO tracks_fts (rowid, path, title, artist, album)
+                SELECT rowid, path, title, artist, album FROM tracks;
+             CREATE TRIGGER tracks_fts_insert AFTER INSERT ON tracks BEGIN
+                INSERT INTO tracks_fts (rowid, path, title, artist, album)
+                VALUES (new.rowid, new.path, new.title, new.artist, new.album);
+             END;
+             CREATE TRIGGER tracks_fts_update AFTER UPDATE ON tracks BEGIN
+                DELETE FROM tracks_fts WHERE rowid = old.rowid;
+                INSERT INTO tracks_fts (rowid, path, title, artist, album)
+                VALUES (new.rowid, new.path, new.title, new.artist, new.album);
+             END;
+             CREATE TRIGGER tracks_fts_delete AFTER DELETE ON tracks BEGIN
+                DELETE FROM tracks_fts WHERE rowid = old.rowid;
+             END;",
+        )?;
+        transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        transaction.commit()?;
         Ok(())
     }
 
@@ -347,26 +351,6 @@ impl LibraryIndex {
                 title_key,
             ],
         )?;
-        self.sync_fts(path)?;
-        Ok(())
-    }
-
-    /// Mirrors one track into the trigram index after each upsert.
-    ///
-    /// FTS rows share the tracks rowid; the unindexed `path` column is only for
-    /// joining, so maintenance must not filter on it.
-    fn sync_fts(&self, path: &Path) -> Result<()> {
-        let path_key = path.to_string_lossy();
-        self.connection.execute(
-            "DELETE FROM tracks_fts WHERE rowid IN (SELECT rowid FROM tracks WHERE path = ?1)",
-            params![path_key.as_ref()],
-        )?;
-        self.connection.execute(
-            "INSERT INTO tracks_fts (rowid, path, title, artist, album)
-             SELECT rowid, path, title, artist, album
-             FROM tracks WHERE path = ?1",
-            params![path_key.as_ref()],
-        )?;
         Ok(())
     }
 
@@ -383,18 +367,15 @@ impl LibraryIndex {
         }
         drop(rows);
         drop(statement);
+        let transaction = self.connection.unchecked_transaction()?;
         for path in &stale {
             let path_key = path.to_string_lossy();
-            // FTS first: once the tracks row is gone the rowid subquery is empty.
-            self.connection.execute(
-                "DELETE FROM tracks_fts WHERE rowid IN (SELECT rowid FROM tracks WHERE path = ?1)",
-                params![path_key.as_ref()],
-            )?;
-            self.connection.execute(
+            transaction.execute(
                 "DELETE FROM tracks WHERE path = ?1",
                 params![path_key.as_ref()],
             )?;
         }
+        transaction.commit()?;
         Ok(stale.len())
     }
 
@@ -418,6 +399,20 @@ pub(crate) struct IndexedTrack {
     pub has_cover: bool,
 }
 
+impl IndexedTrack {
+    fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            path: PathBuf::from(row.get::<_, String>(0)?),
+            title: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+            artist: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+            album: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+            duration_seconds: row.get::<_, i64>(4).unwrap_or(0).max(0) as u64,
+            writable: row.get::<_, i64>(5).unwrap_or(0) != 0,
+            has_cover: row.get::<_, i64>(6).unwrap_or(0) != 0,
+        })
+    }
+}
+
 impl LibraryIndex {
     /// One page of tracks ordered by title (then path), for list virtualization.
     ///
@@ -431,123 +426,75 @@ impl LibraryIndex {
              ORDER BY title_lc, path
              LIMIT ?1 OFFSET ?2",
         )?;
-        let rows = statement.query_map(params![limit.max(1) as i64, offset as i64], |row| {
-            Ok(IndexedTrack {
-                path: PathBuf::from(row.get::<_, String>(0)?),
-                title: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
-                artist: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
-                album: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
-                duration_seconds: row.get::<_, i64>(4).unwrap_or(0).max(0) as u64,
-                writable: row.get::<_, i64>(5).unwrap_or(0) != 0,
-                has_cover: row.get::<_, i64>(6).unwrap_or(0) != 0,
-            })
-        })?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        let rows = statement.query_map(
+            params![limit.max(1) as i64, offset as i64],
+            IndexedTrack::from_row,
+        )?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Full-text search over title/artist/album. Tests exercise the trigram
-    /// index and its maintenance; the list itself now queries with `query_paths`.
+    // Only internal projections and sort clauses are interpolated. Keep MATCH
+    // on the outer side of the join so sorting cannot drive a scan of tracks.
+    fn query_tracks<T>(
+        &self,
+        columns: &str,
+        filter: Option<&str>,
+        order: &str,
+        limit: usize,
+        map: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    ) -> Result<Vec<T>> {
+        let filter = filter.unwrap_or_default().trim();
+        let (source, term) = if filter.is_empty() {
+            ("tracks", None)
+        } else if filter.chars().nth(2).is_some() {
+            (
+                "(SELECT rowid AS track_id FROM tracks_fts WHERE tracks_fts MATCH ?1) AS hits
+                 CROSS JOIN tracks ON tracks.rowid = hits.track_id",
+                Some(fts_phrase(filter)),
+            )
+        } else {
+            (
+                "tracks WHERE instr(lower(path), ?1) > 0
+                    OR instr(title_lc, ?1) > 0
+                    OR instr(artist_lc, ?1) > 0
+                    OR instr(album_lc, ?1) > 0",
+                Some(filter.to_lowercase()),
+            )
+        };
+        let sql = format!("SELECT {columns} FROM {source} ORDER BY {order} LIMIT ?");
+        let mut statement = self.connection.prepare(&sql)?;
+        let limit = limit.clamp(1, 1_000_000) as i64;
+        let rows = match term {
+            Some(term) => statement.query_map(params![term, limit], map)?,
+            None => statement.query_map(params![limit], map)?,
+        };
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Full rows for tests and benchmarks, using the same filter as the list.
     #[cfg(test)]
-    #[allow(dead_code)]
-    ///
-    /// Queries shorter than three characters cannot use the trigram index and
-    /// fall back to a LIKE scan.
+    fn matching_tracks(
+        &self,
+        filter: Option<&str>,
+        order: &str,
+        limit: usize,
+    ) -> Result<Vec<IndexedTrack>> {
+        self.query_tracks(
+            "path, title, artist, album, duration, writable,
+             coalesce(json_extract(metadata, '$.has_cover'), 0)",
+            filter,
+            order,
+            limit,
+            IndexedTrack::from_row,
+        )
+    }
+
+    #[cfg(test)]
     pub(crate) fn search(&self, query: &str, limit: usize) -> Result<Vec<IndexedTrack>> {
-        let query = query.trim();
-        if query.is_empty() {
+        if query.trim().is_empty() {
             return Ok(Vec::new());
         }
-        let limit = limit.clamp(1, 5000) as i64;
-        if query.chars().count() >= 3 {
-            let mut statement = self.connection.prepare(
-                "SELECT t.path,
-                        json_extract(t.metadata, '$.title'),
-                        json_extract(t.metadata, '$.artist'),
-                        json_extract(t.metadata, '$.album'),
-                        t.duration
-                 FROM tracks_fts f
-                 JOIN tracks t ON t.path = f.path
-                 WHERE tracks_fts MATCH ?1
-                 ORDER BY lower(json_extract(t.metadata, '$.title')), t.path
-                 LIMIT ?2",
-            )?;
-            let pattern = format!("\"{}\"", query.replace('"', "\"\""));
-            let rows = statement.query_map(params![pattern, limit], |row| {
-                Ok(IndexedTrack {
-                    path: PathBuf::from(row.get::<_, String>(0)?),
-                    title: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
-                    artist: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
-                    album: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
-                    duration_seconds: row.get::<_, i64>(4).unwrap_or(0).max(0) as u64,
-                    writable: row.get::<_, Option<i64>>(5).unwrap_or(Some(0)) != Some(0),
-                    has_cover: row.get::<_, Option<i64>>(6).unwrap_or(Some(0)) != Some(0),
-                })
-            })?;
-            let mut matches = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-            // Filenames are not part of the trigram index, so file-name hits are
-            // merged in with a LIKE pass to keep the old filter semantics.
-            let like = format!("%{}%", query.to_lowercase());
-            let mut statement = self.connection.prepare(
-                "SELECT path,
-                        json_extract(metadata, '$.title'),
-                        json_extract(metadata, '$.artist'),
-                        json_extract(metadata, '$.album'),
-                        duration
-                 FROM tracks
-                 WHERE lower(path) LIKE ?1
-                 ORDER BY lower(json_extract(metadata, '$.title')), path
-                 LIMIT ?2",
-            )?;
-            let rows = statement.query_map(params![like, limit], |row| {
-                Ok(IndexedTrack {
-                    path: PathBuf::from(row.get::<_, String>(0)?),
-                    title: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
-                    artist: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
-                    album: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
-                    duration_seconds: row.get::<_, i64>(4).unwrap_or(0).max(0) as u64,
-                    writable: row.get::<_, Option<i64>>(5).unwrap_or(Some(0)) != Some(0),
-                    has_cover: row.get::<_, Option<i64>>(6).unwrap_or(Some(0)) != Some(0),
-                })
-            })?;
-            for row in rows.collect::<rusqlite::Result<Vec<_>>>()? {
-                if !matches.iter().any(|item| item.path == row.path) {
-                    matches.push(row);
-                }
-            }
-            return Ok(matches);
-        }
-        let like = format!(
-            "%{}%",
-            query
-                .replace('\\', "\\\\")
-                .replace('%', "\\%")
-                .replace('_', "\\_")
-        );
-        let mut statement = self.connection.prepare(
-            "SELECT path,
-                    json_extract(metadata, '$.title'),
-                    json_extract(metadata, '$.artist'),
-                    json_extract(metadata, '$.album'),
-                    duration
-             FROM tracks
-             WHERE path LIKE ?1 ESCAPE '\\'
-                OR json_extract(metadata, '$.title') LIKE ?1 ESCAPE '\\'
-                OR json_extract(metadata, '$.artist') LIKE ?1 ESCAPE '\\'
-             ORDER BY lower(json_extract(metadata, '$.title')), path
-             LIMIT ?2",
-        )?;
-        let rows = statement.query_map(params![like, limit], |row| {
-            Ok(IndexedTrack {
-                path: PathBuf::from(row.get::<_, String>(0)?),
-                title: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
-                artist: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
-                album: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
-                duration_seconds: row.get::<_, i64>(4).unwrap_or(0).max(0) as u64,
-                writable: row.get::<_, i64>(5).unwrap_or(0) != 0,
-                has_cover: row.get::<_, i64>(6).unwrap_or(0) != 0,
-            })
-        })?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        self.matching_tracks(Some(query), "title_lc, path", limit.min(5000))
     }
 
     /// Lightweight, ordered and filtered rows for the whole visible library.
@@ -565,33 +512,7 @@ impl LibraryIndex {
         limit: usize,
     ) -> Result<Vec<IndexedTrack>> {
         let order = order_clause(sort, descending, group_by_folder);
-        let filter = filter_param(filter);
-        let sql = format!(
-            "SELECT path, title, artist, album, duration, writable,
-                    coalesce(json_extract(metadata, '$.has_cover'), 0)
-             FROM tracks
-             WHERE ?1 = ''
-                OR instr(
-                     lower(path || ' ' || title || ' ' || artist || ' ' || album),
-                     ?1
-                   ) > 0
-             ORDER BY {order}
-             LIMIT ?2"
-        );
-        let mut statement = self.connection.prepare(&sql)?;
-        let rows =
-            statement.query_map(params![filter, limit.clamp(1, 1_000_000) as i64], |row| {
-                Ok(IndexedTrack {
-                    path: PathBuf::from(row.get::<_, String>(0)?),
-                    title: row.get::<_, Option<String>>(1)?.unwrap_or_default(),
-                    artist: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
-                    album: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
-                    duration_seconds: row.get::<_, i64>(4).unwrap_or(0).max(0) as u64,
-                    writable: row.get::<_, Option<i64>>(5).unwrap_or(Some(0)) != Some(0),
-                    has_cover: row.get::<_, Option<i64>>(6).unwrap_or(Some(0)) != Some(0),
-                })
-            })?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        self.matching_tracks(filter, &order, limit)
     }
 
     /// Paths only: what the list needs for a large library, without allocating
@@ -605,24 +526,11 @@ impl LibraryIndex {
         limit: usize,
     ) -> Result<Vec<PathBuf>> {
         let order = order_clause(sort, descending, group_by_folder);
-        let filter = filter_param(filter);
-        let sql = format!(
-            "SELECT path FROM tracks
-             WHERE ?1 = ''
-                OR instr(
-                     lower(path || ' ' || title || ' ' || artist || ' ' || album),
-                     ?1
-                   ) > 0
-             ORDER BY {order}
-             LIMIT ?2"
-        );
-        let mut statement = self.connection.prepare(&sql)?;
-        let rows = statement
-            .query_map(params![filter, limit.clamp(1, 1_000_000) as i64], |row| {
-                row.get::<_, String>(0).map(PathBuf::from)
-            })?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        self.query_tracks("path", filter, &order, limit, |row| {
+            row.get::<_, String>(0).map(PathBuf::from)
+        })
     }
+
     #[cfg(test)]
     pub(crate) fn fts_count(&self) -> i64 {
         self.connection
@@ -824,11 +732,91 @@ mod tests {
         let matches = index.search("测试曲目", 10).unwrap();
         assert_eq!(matches.len(), 2, "trigram should match the CJK substring");
         let short = index.search("夜航", 10).unwrap();
-        assert_eq!(short.len(), 2, "two-character queries fall back to LIKE");
+        assert_eq!(short.len(), 2, "two-character queries use literal matching");
         assert!(index.search("不存在的歌", 10).unwrap().is_empty());
         let by_file = index.search("track-0", 10).unwrap();
         assert_eq!(by_file.len(), 1, "file-name hits stay searchable");
         std::fs::remove_file(db).ok();
+    }
+
+    #[test]
+    fn path_list_filter_uses_fts_for_long_queries_and_keeps_filename_hits() {
+        let db = temp_db().with_extension("sqlite");
+        let index = LibraryIndex::open(&db).unwrap();
+        let first = PathBuf::from("D:/Music/Artist/夜航-001.mp3");
+        let second = PathBuf::from("D:/Music/Artist/另一首歌.mp3");
+        index
+            .store(&first, 10, 1, &track(&first, "夜航·测试曲目"))
+            .unwrap();
+        index
+            .store(&second, 10, 2, &track(&second, "另一首歌"))
+            .unwrap();
+
+        let title_hits = index
+            .query_path_list(Some("测试曲目"), LibrarySort::Title, false, false, 10)
+            .unwrap();
+        assert_eq!(title_hits, vec![first.clone()]);
+
+        let filename_hits = index
+            .query_path_list(Some("夜航-001"), LibrarySort::Filename, false, false, 10)
+            .unwrap();
+        assert_eq!(filename_hits, vec![first.clone()]);
+
+        let short_hits = index
+            .query_path_list(Some("夜航"), LibrarySort::Filename, false, false, 10)
+            .unwrap();
+        assert_eq!(short_hits, vec![first]);
+        std::fs::remove_file(db).ok();
+    }
+
+    #[test]
+    fn path_filters_treat_wildcards_and_quotes_as_literals() {
+        let index = LibraryIndex {
+            connection: Connection::open_in_memory().unwrap(),
+        };
+        index.migrate().unwrap();
+        let literal = Path::new(r#"D:\音乐收藏\Mix%Hits\A_B\say"hi.flac"#);
+        let other = Path::new(r"D:\音乐收藏\MixMoreHits\AxB\sayhi.flac");
+        for path in [literal, other] {
+            index.store(path, 1, 1, &track(path, "Title")).unwrap();
+        }
+        for query in ["mix%hits", "A_B", "say\"hi", r"Hits\A_B", "%", "_", "\""] {
+            let paths = index
+                .query_path_list(Some(query), LibrarySort::Filename, false, false, 10)
+                .unwrap();
+            assert_eq!(paths, [literal.to_owned()], "{query:?}");
+            let matches = index.search(query, 10).unwrap();
+            assert_eq!(matches.len(), 1, "{query:?}");
+            assert_eq!(matches[0].path, literal);
+        }
+        assert!(index.search("hi\" OR \"Mix", 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn path_and_tag_hits_share_one_grouped_order_and_limit() {
+        let index = LibraryIndex {
+            connection: Connection::open_in_memory().unwrap(),
+        };
+        index.migrate().unwrap();
+        for (path, title) in [
+            ("B/other.flac", "Zulu 夜航曲"),
+            ("A/夜航曲-1.flac", "Alpha"),
+            ("A/夜航曲-2.flac", "Beta 夜航曲"),
+        ] {
+            let path = Path::new(path);
+            index.store(path, 1, 1, &track(path, title)).unwrap();
+        }
+        let paths = index
+            .query_path_list(Some(" 夜航曲 "), LibrarySort::Title, true, true, 2)
+            .unwrap();
+        assert_eq!(
+            paths,
+            [
+                PathBuf::from("A/夜航曲-2.flac"),
+                PathBuf::from("A/夜航曲-1.flac")
+            ]
+        );
+        assert_eq!(index.search("夜航曲", 2).unwrap().len(), 2);
     }
 
     #[test]
@@ -1008,6 +996,108 @@ mod tests {
         );
         std::fs::remove_file(db).ok();
     }
+    #[test]
+    fn upgrades_v5_paths_and_tags_without_renumbering_tracks() {
+        let db = temp_db().with_extension("v5.sqlite");
+        let path = Path::new("D:/往日收藏/旧文件.flac");
+        {
+            let connection = Connection::open(&db).unwrap();
+            connection
+                .execute_batch(
+                    "CREATE TABLE tracks (
+                    path TEXT PRIMARY KEY, size INTEGER NOT NULL, modified INTEGER NOT NULL,
+                    metadata TEXT NOT NULL, duration INTEGER NOT NULL, writable INTEGER NOT NULL,
+                    title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL,
+                    title_lc TEXT NOT NULL, artist_lc TEXT NOT NULL, album_lc TEXT NOT NULL,
+                    name_lc TEXT NOT NULL, ext_lc TEXT NOT NULL, folder TEXT NOT NULL,
+                    title_key TEXT NOT NULL
+                 );
+                 CREATE VIRTUAL TABLE tracks_fts USING fts5(
+                    path UNINDEXED, title, artist, album, tokenize = 'trigram'
+                 );
+                 PRAGMA user_version = 5;",
+                )
+                .unwrap();
+            let metadata = CachedMetadata::from_metadata(&track(path, "旧标题").metadata);
+            connection.execute(
+                "INSERT INTO tracks (rowid, path, size, modified, metadata, duration, writable,
+                    title, artist, album, title_lc, artist_lc, album_lc, name_lc, ext_lc, folder, title_key)
+                 VALUES (41, ?1, 17, 23, ?2, 213, 1, '旧标题', 'Artist', '', '旧标题', 'artist',
+                         '', '旧文件.flac', 'flac', 'D:/往日收藏', '旧标题')",
+                params![path.to_string_lossy().as_ref(), serde_json::to_string(&metadata).unwrap()],
+            ).unwrap();
+            connection
+                .execute_batch(
+                    "INSERT INTO tracks_fts (rowid, path, title, artist, album)
+                 SELECT rowid, path, title, artist, album FROM tracks;",
+                )
+                .unwrap();
+        }
+        {
+            let index = LibraryIndex::open(&db).unwrap();
+            let version: i64 = index
+                .connection
+                .pragma_query_value(None, "user_version", |row| row.get(0))
+                .unwrap();
+            assert_eq!(version, SCHEMA_VERSION);
+            assert_eq!(index.row_count(), 1);
+            assert_eq!(index.fts_count(), 1);
+            assert_eq!(index.cached(path, 17, 23).unwrap().metadata.title, "旧标题");
+            let rowid: i64 = index
+                .connection
+                .query_row(
+                    "SELECT rowid FROM tracks_fts WHERE tracks_fts MATCH ?1",
+                    [fts_phrase("往日收藏")],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(rowid, 41);
+            for query in ["往日收藏", "旧文件", "旧标题", "ARTIST"] {
+                let hits = index
+                    .query_path_list(Some(query), LibrarySort::Title, false, false, 10)
+                    .unwrap();
+                assert_eq!(hits, [path.to_owned()], "{query:?}");
+            }
+            index.store(path, 18, 24, &track(path, "新标题")).unwrap();
+        }
+        let index = LibraryIndex::open(&db).unwrap();
+        assert!(index.search("旧标题", 10).unwrap().is_empty());
+        assert_eq!(index.search("新标题", 10).unwrap().len(), 1);
+        assert_eq!(index.search("往日收藏", 10).unwrap().len(), 1);
+        assert_eq!(index.prune(&HashSet::new()).unwrap(), 1);
+        assert_eq!(index.fts_count(), 0);
+        drop(index);
+        std::fs::remove_file(db).unwrap();
+    }
+
+    #[test]
+    fn failed_fts_backfill_rolls_back_schema_and_version() {
+        let index = LibraryIndex {
+            connection: Connection::open_in_memory().unwrap(),
+        };
+        // A damaged v5 table lacks album, so the backfill fails after DROP TABLE.
+        index
+            .connection
+            .execute_batch(
+                "CREATE TABLE tracks (path TEXT PRIMARY KEY, title TEXT, artist TEXT);
+             INSERT INTO tracks VALUES ('old.flac', 'Original', 'Artist');
+             CREATE VIRTUAL TABLE tracks_fts USING fts5(
+                path UNINDEXED, title, artist, album, tokenize = 'trigram'
+             );
+             INSERT INTO tracks_fts VALUES ('old.flac', 'Original', 'Artist', '');
+             PRAGMA user_version = 5;",
+            )
+            .unwrap();
+        assert!(index.migrate().is_err());
+        let version: i64 = index
+            .connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 5);
+        assert_eq!(index.row_count(), 1);
+        assert_eq!(index.fts_count(), 1);
+    }
+
     #[test]
     fn unchanged_files_are_restored_and_changed_files_are_not() {
         let db = temp_db().with_extension("sqlite");

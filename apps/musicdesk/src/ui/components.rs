@@ -179,21 +179,21 @@ pub fn icon_button_active(
     tip: impl Into<SharedString> + 'static,
     active: bool,
 ) -> Stateful<Div> {
-    icon_button_frame(id, name, active).tooltip(tooltip_badge(tip))
+    icon_button_frame(div().id(id), name, active).tooltip(tooltip_badge(tip))
 }
 
 pub(crate) fn icon_button_frame(
-    id: impl Into<ElementId>,
+    button: Stateful<Div>,
     name: &'static str,
     active: bool,
 ) -> Stateful<Div> {
     let fg = if active { accent() } else { secondary_ink() };
-    style_icon_button(div().id(id), active).child(icon(name, 15., fg))
+    style_icon_button(button, active).child(icon(name, 15., fg))
 }
 
 fn style_icon_button(button: Stateful<Div>, selected: bool) -> Stateful<Div> {
     button
-        .size(px(28.))
+        .size(px(super::metrics::CONTROL_H_SM))
         .flex_shrink_0()
         .rounded(radius_control())
         .flex()
@@ -292,7 +292,7 @@ pub fn text_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> 
         .id(id)
         .no_drag()
         .flex_none()
-        .h(px(32.))
+        .h(px(super::metrics::CONTROL_H))
         .px(px(12.))
         .flex()
         .items_center()
@@ -320,7 +320,7 @@ pub fn icon_text_button(
         .id(id)
         .no_drag()
         .flex_none()
-        .h(px(32.))
+        .h(px(super::metrics::CONTROL_H))
         .px(px(10.))
         .flex()
         .items_center()
@@ -347,7 +347,7 @@ pub fn control_track() -> Div {
         .flex_shrink_0()
         .items_center()
         .gap(px(2.))
-        .p(px(3.))
+        .p(px(2.))
         .rounded(px(10.))
         .bg(control_bg())
         .border_1()
@@ -365,7 +365,7 @@ pub fn track_segment(
         .items_center()
         .justify_center()
         .flex_shrink_0()
-        .h(px(26.))
+        .h(px(super::metrics::CONTROL_H - 6.))
         // Reserve the stroke on both states so selecting a segment cannot reflow the track.
         .px(px(9.))
         .border_1()
@@ -568,7 +568,7 @@ pub fn icon_button_danger(
 ) -> Stateful<Div> {
     div()
         .id(id)
-        .size(px(28.))
+        .size(px(super::metrics::CONTROL_H_SM))
         .flex_shrink_0()
         .rounded(radius_control())
         .flex()
@@ -832,7 +832,7 @@ fn tabs(
         .relative()
         .flex()
         .w_full()
-        .h(px(34.))
+        .h(px(super::metrics::CONTROL_H))
         .items_center()
         .when(pill, |d| d.rounded(px(9.)).bg(control_bg()));
     if let Some(index) = items.iter().position(|item| item.id == active) {
@@ -848,7 +848,7 @@ fn tabs(
             .left(relative(to * width))
             .when(pill, |d| {
                 d.top(px(2.))
-                    .h(px(30.))
+                    .h(px(super::metrics::CONTROL_H - 4.))
                     .rounded(px(8.))
                     .border_1()
                     .border_color(accent().opacity(0.46))
@@ -1924,16 +1924,17 @@ pub fn icon_button_rich(
     shortcut: Option<&'static str>,
     active: bool,
 ) -> Stateful<Div> {
-    icon_button_frame(id, icon_name, active).tooltip(rich_tooltip(title, detail, shortcut))
+    icon_button_frame(div().id(id), icon_name, active)
+        .tooltip(rich_tooltip(title, detail, shortcut))
 }
 
 /// Attach the opening handler with on_mouse_down to match popover_panel dismissal.
-fn trigger(id: impl Into<ElementId>, open: bool) -> Stateful<Div> {
-    glass_surface(div())
+fn trigger(base: Div, id: impl Into<ElementId>, open: bool) -> Stateful<Div> {
+    glass_surface(base)
         .id(id)
         .flex_shrink_0()
         .bg(control_bg())
-        .h(px(32.))
+        .h(px(super::metrics::CONTROL_H))
         .px(px(10.))
         .flex()
         .items_center()
@@ -1946,24 +1947,24 @@ fn trigger(id: impl Into<ElementId>, open: bool) -> Stateful<Div> {
             d.hover(|s| s.border_color(accent()).bg(control_hover_bg()))
         })
         .active(|s| s.border_color(accent()).bg(selection_fill(0.24)))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 pub fn select_trigger(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     open: bool,
 ) -> Stateful<Div> {
-    select_trigger_with_icon(id, label, None, open)
+    select_trigger_with_icon(div(), id, label, None, open)
 }
 
 pub fn select_trigger_with_icon(
+    base: Div,
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     leading_icon: Option<&'static str>,
     open: bool,
 ) -> Stateful<Div> {
     let label: SharedString = label.into();
-    trigger(id, open)
+    trigger(base, id, open)
         .max_w(px(280.))
         .justify_between()
         .child(
@@ -2202,7 +2203,8 @@ pub fn color_dot_button(
     active: bool,
 ) -> Stateful<Div> {
     let [r, g, b] = rgb;
-    trigger(id, active)
+    trigger(div(), id, active)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(
             div()
                 .flex_shrink_0()
@@ -2518,7 +2520,10 @@ pub fn checkbox_row(
         .id(id)
         .flex()
         .items_center()
-        .p(px(7.))
+        .min_h(px(super::metrics::CONTROL_H))
+        .px(px(7.))
+        .py(px(6.))
+        .line_height(px(18.))
         .gap(px(8.))
         .rounded(radius_control())
         .cursor_pointer()

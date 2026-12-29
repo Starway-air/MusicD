@@ -11,7 +11,7 @@ use super::{
 };
 use gpui::{prelude::*, *};
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::{Selectable, input::TextInput, popup_menu::PopupMenuExt, scroll::Scrollbar};
+use gpui_component::{Selectable, popup_menu::PopupMenuExt, scroll::Scrollbar};
 use std::collections::{HashMap, HashSet};
 
 struct FlowIssue {
@@ -893,6 +893,23 @@ impl crate::MusicDesk {
         view_mode: FlowViewMode,
         cx: &mut Context<Self>,
     ) -> Div {
+        fn measured(name: &'static str, control: impl IntoElement) -> Div {
+            div()
+                .w_full()
+                .min_w_0()
+                .child(control)
+                .children(ui::layout_probe(name))
+        }
+        // Keep field labels aligned even when a long name wraps or a hint appears.
+        // Wrap the two groups together instead of stranding the last toolbar button.
+        let available = self.workspace_width
+            - if self.workbench_chat_open && self.workspace_width >= 1060. {
+                self.workbench_ui.chat_drawer_width + 8.
+            } else {
+                0.
+            };
+        let two_rows = available < 860.;
+        let tight = available < 560.;
         let policy = flow.work_file_policy();
         let flow_id = flow.id.clone();
         div()
@@ -900,289 +917,368 @@ impl crate::MusicDesk {
             .flex_none()
             .flex()
             .flex_wrap()
-            .items_end()
+            .items_start()
             .gap_2()
             .p_3()
             .border_b_1()
             .border_color(ui::tokens::border())
+            .children(ui::layout_probe("flow-properties"))
             .child(
                 div()
-                    .flex_1()
-                    .min_w(px(140.))
                     .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(label("流程名称"))
-                    .child(validation_field(
-                        TextInput::new(&self.workbench_name_input).w_full(),
-                        self.workbench_name_input
-                            .read(cx)
-                            .value()
-                            .trim()
-                            .is_empty()
-                            .then(|| "请输入名称".into()),
-                    )),
-            )
-            .child(
-                div()
-                    .w(px(68.))
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(label("并行线程数"))
-                    .child(validation_field(
-                        TextInput::new(&self.workbench_parallelism_input).w_full(),
-                        (!self
-                            .workbench_parallelism_input
-                            .read(cx)
-                            .value()
-                            .parse::<usize>()
-                            .is_ok_and(|value| (1..=64).contains(&value)))
-                        .then(|| "应为 1–64".into()),
-                    )),
-            )
-            .child(
-                div()
-                    .w(px(90.))
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(label("流程版本"))
-                    .child(TextInput::new(&self.workbench_ui.flow_version_input).w_full()),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(label("对象来源"))
+                    .items_start()
+                    .gap_2()
+                    .min_w_0()
+                    .when(two_rows, |row| row.w_full().flex_none())
+                    .when(!two_rows, |row| row.flex_1().min_w(px(306.)))
                     .child(
-                        ui::SelectButton::new("workbench-flow-files", policy.label())
-                            .min_w(px(136.))
-                            .popup_menu(move |mut menu, _, _| {
-                                for choice in WorkFilePolicy::ALL {
-                                    menu = menu.menu_with_check(
-                                        choice.label(),
-                                        choice == policy,
-                                        Box::new(WorkbenchSetFilePolicy {
-                                            flow_id: flow_id.clone(),
-                                            policy: choice,
-                                        }),
-                                    );
-                                }
-                                menu
-                            }),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(label("流程名称").children(ui::layout_probe("flow-label-name")))
+                            .child(validation_field(
+                                measured(
+                                    "flow-field-name",
+                                    ui::form_input(&self.workbench_name_input).w_full(),
+                                ),
+                                self.workbench_name_input
+                                    .read(cx)
+                                    .value()
+                                    .trim()
+                                    .is_empty()
+                                    .then(|| "请输入名称".into()),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .w(px(68.))
+                            .flex_none()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                label("并行线程数")
+                                    .children(ui::layout_probe("flow-label-threads")),
+                            )
+                            .child(validation_field(
+                                measured(
+                                    "flow-field-threads",
+                                    ui::form_input(&self.workbench_parallelism_input).w_full(),
+                                ),
+                                (!self
+                                    .workbench_parallelism_input
+                                    .read(cx)
+                                    .value()
+                                    .parse::<usize>()
+                                    .is_ok_and(|value| (1..=64).contains(&value)))
+                                .then(|| "应为 1–64".into()),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .w(px(90.))
+                            .flex_none()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                label("流程版本").children(ui::layout_probe("flow-label-version")),
+                            )
+                            .child(measured(
+                                "flow-field-version",
+                                ui::form_input(&self.workbench_ui.flow_version_input).w_full(),
+                            )),
                     ),
             )
-            .child({
-                let trigger = self.workbench_triggers.get(&flow.id);
-                let trigger_label = trigger
-                    .summary_badge()
-                    .unwrap_or_else(|| "仅手动运行".to_owned());
-                let trigger_flow_id = flow.id.clone();
-                let eligibility_err = trigger
-                    .is_active()
-                    .then(|| {
-                        let actions = self.workbench_action_revisions();
-                        super::triggers::check_auto_trigger_eligibility(flow, &actions).err()
-                    })
-                    .flatten();
-                let last_run_hint = (trigger.is_active() && trigger.last_triggered_at > 0)
-                    .then(|| {
-                        chrono::DateTime::from_timestamp(trigger.last_triggered_at as i64, 0).map(
-                            |d| {
-                                format!(
-                                    "上次触发：{}",
-                                    d.with_timezone(&chrono::Local).format("%m/%d %H:%M")
-                                )
-                            },
-                        )
-                    })
-                    .flatten();
-                div()
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(label("自动触发"))
-                    .child(
-                        ui::SelectButton::new("workbench-flow-trigger", trigger_label)
-                            .min_w(px(148.))
-                            .selected(trigger.is_active())
-                            .popup_menu(move |menu, _, _| {
-                                menu.menu_with_check(
-                                    "监视目录新增音频自动运行",
-                                    trigger.on_folder_change,
-                                    Box::new(WorkbenchSetTrigger {
-                                        flow_id: trigger_flow_id.clone(),
-                                        action: WorkbenchTriggerAction::ToggleFolderWatch,
-                                    }),
-                                )
-                                .separator()
-                                .menu_with_check(
-                                    "关闭定时调度",
-                                    !trigger.schedule_enabled,
-                                    Box::new(WorkbenchSetTrigger {
-                                        flow_id: trigger_flow_id.clone(),
-                                        action: WorkbenchTriggerAction::ScheduleOff,
-                                    }),
-                                )
-                                .menu_with_check(
-                                    "每 15 分钟自动运行",
-                                    trigger.schedule_enabled
-                                        && trigger.schedule_daily_time.is_none()
-                                        && trigger.schedule_interval_minutes == 15,
-                                    Box::new(WorkbenchSetTrigger {
-                                        flow_id: trigger_flow_id.clone(),
-                                        action: WorkbenchTriggerAction::ScheduleInterval(15),
-                                    }),
-                                )
-                                .menu_with_check(
-                                    "每 1 小时自动运行",
-                                    trigger.schedule_enabled
-                                        && trigger.schedule_daily_time.is_none()
-                                        && trigger.schedule_interval_minutes == 60,
-                                    Box::new(WorkbenchSetTrigger {
-                                        flow_id: trigger_flow_id.clone(),
-                                        action: WorkbenchTriggerAction::ScheduleInterval(60),
-                                    }),
-                                )
-                                .menu_with_check(
-                                    "每 6 小时自动运行",
-                                    trigger.schedule_enabled
-                                        && trigger.schedule_daily_time.is_none()
-                                        && trigger.schedule_interval_minutes == 360,
-                                    Box::new(WorkbenchSetTrigger {
-                                        flow_id: trigger_flow_id.clone(),
-                                        action: WorkbenchTriggerAction::ScheduleInterval(360),
-                                    }),
-                                )
-                                .menu_with_check(
-                                    "每天 03:00 自动运行",
-                                    trigger.schedule_enabled
-                                        && trigger.schedule_daily_time.as_deref() == Some("03:00"),
-                                    Box::new(WorkbenchSetTrigger {
-                                        flow_id: trigger_flow_id.clone(),
-                                        action: WorkbenchTriggerAction::ScheduleDaily(
-                                            "03:00".into(),
-                                        ),
-                                    }),
-                                )
-                                .menu_with_check(
-                                    "每天 08:00 自动运行",
-                                    trigger.schedule_enabled
-                                        && trigger.schedule_daily_time.as_deref() == Some("08:00"),
-                                    Box::new(WorkbenchSetTrigger {
-                                        flow_id: trigger_flow_id.clone(),
-                                        action: WorkbenchTriggerAction::ScheduleDaily(
-                                            "08:00".into(),
-                                        ),
-                                    }),
-                                )
-                                .menu_with_check(
-                                    "每天 21:00 自动运行",
-                                    trigger.schedule_enabled
-                                        && trigger.schedule_daily_time.as_deref() == Some("21:00"),
-                                    Box::new(WorkbenchSetTrigger {
-                                        flow_id: trigger_flow_id.clone(),
-                                        action: WorkbenchTriggerAction::ScheduleDaily(
-                                            "21:00".into(),
-                                        ),
-                                    }),
-                                )
-                            }),
-                    )
-                    .when_some(eligibility_err, |col, reason| {
-                        col.child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(ui::tokens::danger())
-                                .child(format!("暂无法自动触发：{reason}")),
-                        )
-                    })
-                    .when_some(last_run_hint, |col, hint| {
-                        col.child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(ui::tokens::text_tertiary())
-                                .child(hint),
-                        )
-                    })
-            })
             .child(
                 div()
-                    .flex_none()
                     .flex()
-                    .items_center()
-                    .gap_2()
+                    .flex_wrap()
+                    .items_start()
+                    .gap(px(if tight { 6. } else { 8. }))
+                    .when(two_rows, |row| row.w_full().flex_none())
+                    .when(!two_rows, |row| row.flex_none())
                     .child(
-                        ui::control_track().children(
-                            [
-                                (FlowViewMode::Graph, "流程图"),
-                                (FlowViewMode::List, "列表"),
-                            ]
-                            .into_iter()
-                            .map(|(mode, title)| {
-                                ui::track_segment(
-                                    if mode == FlowViewMode::Graph {
-                                        "flow-mode-graph"
-                                    } else {
-                                        "flow-mode-list"
-                                    },
-                                    title,
-                                    view_mode == mode,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.workbench_ui.flow_view_mode = mode;
-                                        this.workbench_ui.wiring_from = None;
-                                        cx.notify();
-                                    },
-                                ))
-                            }),
-                        ),
-                    )
-                    .when(view_mode == FlowViewMode::Graph, |d| {
-                        let flow_id = flow.id.clone();
-                        let reset_flow_id = flow.id.clone();
-                        let inspector_open = self.workbench_ui.flow_inspector_open;
-                        d.child(
-                            ui::icon_button("flow-auto-wire", "refresh-cw", "自动对接兼容接口")
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.workbench_auto_wire_flow(&flow_id, window, cx);
-                                })),
-                        )
-                        .child(
-                            ui::icon_button("flow-auto-layout", "layout-grid", "自动整理节点位置")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.workbench_reset_flow_layout(&reset_flow_id, cx);
-                                })),
-                        )
-                        .child(
-                            ui::icon_button_active(
-                                "flow-toggle-inspector",
-                                "sliders-horizontal",
-                                if inspector_open {
-                                    "收起属性面板"
-                                } else {
-                                    "展开属性面板"
-                                },
-                                inspector_open,
+                        div()
+                            .w(px(if tight { 128. } else { 132. }))
+                            .flex_none()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                label("对象来源").children(ui::layout_probe("flow-label-source")),
                             )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.workbench_ui.flow_inspector_open =
-                                    !this.workbench_ui.flow_inspector_open;
-                                if this.workbench_ui.flow_inspector_open {
-                                    this.workbench_ui.inspector_anim_seq =
-                                        this.workbench_ui.inspector_anim_seq.wrapping_add(1);
-                                }
-                                cx.notify();
-                            })),
-                        )
-                    }),
+                            .child(measured(
+                                "flow-field-source",
+                                ui::SelectButton::new("workbench-flow-files", policy.label())
+                                    .w_full()
+                                    .popup_menu(move |mut menu, _, _| {
+                                        for choice in WorkFilePolicy::ALL {
+                                            menu = menu.menu_with_check(
+                                                choice.label(),
+                                                choice == policy,
+                                                Box::new(WorkbenchSetFilePolicy {
+                                                    flow_id: flow_id.clone(),
+                                                    policy: choice,
+                                                }),
+                                            );
+                                        }
+                                        menu
+                                    }),
+                            )),
+                    )
+                    .child({
+                        let trigger = self.workbench_triggers.get(&flow.id);
+                        let trigger_label = trigger
+                            .summary_badge()
+                            .unwrap_or_else(|| "仅手动运行".to_owned());
+                        let trigger_flow_id = flow.id.clone();
+                        let eligibility_err = trigger
+                            .is_active()
+                            .then(|| {
+                                let actions = self.workbench_action_revisions();
+                                super::triggers::check_auto_trigger_eligibility(flow, &actions)
+                                    .err()
+                            })
+                            .flatten();
+                        let last_run_hint = (trigger.is_active() && trigger.last_triggered_at > 0)
+                            .then(|| {
+                                chrono::DateTime::from_timestamp(
+                                    trigger.last_triggered_at as i64,
+                                    0,
+                                )
+                                .map(|d| {
+                                    format!(
+                                        "上次触发：{}",
+                                        d.with_timezone(&chrono::Local).format("%m/%d %H:%M")
+                                    )
+                                })
+                            })
+                            .flatten();
+                        div()
+                            .when(two_rows, |field| field.flex_1().min_w(px(120.)))
+                            .when(!two_rows, |field| field.flex_none().w(px(148.)))
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                label("自动触发").children(ui::layout_probe("flow-label-trigger")),
+                            )
+                            .child(measured(
+                                "flow-field-trigger",
+                                ui::SelectButton::new("workbench-flow-trigger", trigger_label)
+                                    .w_full()
+                                    .selected(trigger.is_active())
+                                    .popup_menu(move |menu, _, _| {
+                                        menu.menu_with_check(
+                                            "监视目录新增音频自动运行",
+                                            trigger.on_folder_change,
+                                            Box::new(WorkbenchSetTrigger {
+                                                flow_id: trigger_flow_id.clone(),
+                                                action: WorkbenchTriggerAction::ToggleFolderWatch,
+                                            }),
+                                        )
+                                        .separator()
+                                        .menu_with_check(
+                                            "关闭定时调度",
+                                            !trigger.schedule_enabled,
+                                            Box::new(WorkbenchSetTrigger {
+                                                flow_id: trigger_flow_id.clone(),
+                                                action: WorkbenchTriggerAction::ScheduleOff,
+                                            }),
+                                        )
+                                        .menu_with_check(
+                                            "每 15 分钟自动运行",
+                                            trigger.schedule_enabled
+                                                && trigger.schedule_daily_time.is_none()
+                                                && trigger.schedule_interval_minutes == 15,
+                                            Box::new(WorkbenchSetTrigger {
+                                                flow_id: trigger_flow_id.clone(),
+                                                action: WorkbenchTriggerAction::ScheduleInterval(
+                                                    15,
+                                                ),
+                                            }),
+                                        )
+                                        .menu_with_check(
+                                            "每 1 小时自动运行",
+                                            trigger.schedule_enabled
+                                                && trigger.schedule_daily_time.is_none()
+                                                && trigger.schedule_interval_minutes == 60,
+                                            Box::new(WorkbenchSetTrigger {
+                                                flow_id: trigger_flow_id.clone(),
+                                                action: WorkbenchTriggerAction::ScheduleInterval(
+                                                    60,
+                                                ),
+                                            }),
+                                        )
+                                        .menu_with_check(
+                                            "每 6 小时自动运行",
+                                            trigger.schedule_enabled
+                                                && trigger.schedule_daily_time.is_none()
+                                                && trigger.schedule_interval_minutes == 360,
+                                            Box::new(WorkbenchSetTrigger {
+                                                flow_id: trigger_flow_id.clone(),
+                                                action: WorkbenchTriggerAction::ScheduleInterval(
+                                                    360,
+                                                ),
+                                            }),
+                                        )
+                                        .menu_with_check(
+                                            "每天 03:00 自动运行",
+                                            trigger.schedule_enabled
+                                                && trigger.schedule_daily_time.as_deref()
+                                                    == Some("03:00"),
+                                            Box::new(WorkbenchSetTrigger {
+                                                flow_id: trigger_flow_id.clone(),
+                                                action: WorkbenchTriggerAction::ScheduleDaily(
+                                                    "03:00".into(),
+                                                ),
+                                            }),
+                                        )
+                                        .menu_with_check(
+                                            "每天 08:00 自动运行",
+                                            trigger.schedule_enabled
+                                                && trigger.schedule_daily_time.as_deref()
+                                                    == Some("08:00"),
+                                            Box::new(WorkbenchSetTrigger {
+                                                flow_id: trigger_flow_id.clone(),
+                                                action: WorkbenchTriggerAction::ScheduleDaily(
+                                                    "08:00".into(),
+                                                ),
+                                            }),
+                                        )
+                                        .menu_with_check(
+                                            "每天 21:00 自动运行",
+                                            trigger.schedule_enabled
+                                                && trigger.schedule_daily_time.as_deref()
+                                                    == Some("21:00"),
+                                            Box::new(WorkbenchSetTrigger {
+                                                flow_id: trigger_flow_id.clone(),
+                                                action: WorkbenchTriggerAction::ScheduleDaily(
+                                                    "21:00".into(),
+                                                ),
+                                            }),
+                                        )
+                                    }),
+                            ))
+                            .when_some(eligibility_err, |col, reason| {
+                                col.child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(ui::tokens::danger())
+                                        .child(format!("暂无法自动触发：{reason}")),
+                                )
+                            })
+                            .when_some(last_run_hint, |col, hint| {
+                                col.child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(ui::tokens::text_tertiary())
+                                        .child(hint),
+                                )
+                            })
+                    })
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .mt(px(22.))
+                            .gap(px(if tight { 2. } else { 4. }))
+                            .children(ui::layout_probe("flow-field-actions"))
+                            .child(
+                                ui::control_track()
+                                    .children(ui::layout_probe("flow-field-mode"))
+                                    .children(
+                                        [
+                                            (FlowViewMode::Graph, "流程图"),
+                                            (FlowViewMode::List, "列表"),
+                                        ]
+                                        .into_iter()
+                                        .map(
+                                            |(mode, title)| {
+                                                ui::track_segment(
+                                                    if mode == FlowViewMode::Graph {
+                                                        "flow-mode-graph"
+                                                    } else {
+                                                        "flow-mode-list"
+                                                    },
+                                                    title,
+                                                    view_mode == mode,
+                                                )
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.workbench_ui.flow_view_mode = mode;
+                                                    this.workbench_ui.wiring_from = None;
+                                                    cx.notify();
+                                                }))
+                                            },
+                                        ),
+                                    ),
+                            )
+                            .when(view_mode == FlowViewMode::Graph, |d| {
+                                let flow_id = flow.id.clone();
+                                let reset_flow_id = flow.id.clone();
+                                let inspector_open = self.workbench_ui.flow_inspector_open;
+                                d.child(
+                                    ui::icon_button(
+                                        "flow-auto-wire",
+                                        "refresh-cw",
+                                        "自动对接兼容接口",
+                                    )
+                                    .size(px(ui::metrics::CONTROL_H))
+                                    .children(ui::layout_probe("flow-field-wire"))
+                                    .on_click(cx.listener(
+                                        move |this, _, window, cx| {
+                                            this.workbench_auto_wire_flow(&flow_id, window, cx);
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    ui::icon_button(
+                                        "flow-auto-layout",
+                                        "layout-grid",
+                                        "自动整理节点位置",
+                                    )
+                                    .size(px(ui::metrics::CONTROL_H))
+                                    .children(ui::layout_probe("flow-field-layout"))
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.workbench_reset_flow_layout(&reset_flow_id, cx);
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    ui::icon_button_active(
+                                        "flow-toggle-inspector",
+                                        "sliders-horizontal",
+                                        if inspector_open {
+                                            "收起属性面板"
+                                        } else {
+                                            "展开属性面板"
+                                        },
+                                        inspector_open,
+                                    )
+                                    .size(px(ui::metrics::CONTROL_H))
+                                    .children(ui::layout_probe("flow-field-inspector"))
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.workbench_ui.flow_inspector_open =
+                                                !this.workbench_ui.flow_inspector_open;
+                                            if this.workbench_ui.flow_inspector_open {
+                                                this.workbench_ui.inspector_anim_seq = this
+                                                    .workbench_ui
+                                                    .inspector_anim_seq
+                                                    .wrapping_add(1);
+                                            }
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                            }),
+                    ),
             )
     }
 
@@ -1959,7 +2055,13 @@ impl crate::MusicDesk {
                                 cx,
                             )),
                     )
-                    .child(label("提示：拖动节点标题可自由移动位置；拖动空白画布可平移；点击绿色输出点连线")),
+                    .child(
+                        div().min_w_0().flex_1().overflow_hidden().child(ui::overflow_text(
+                            "flow-graph-hint",
+                            if compact { "拖动节点标题移动，点绿点连线" } else { "拖动标题移动节点，拖动画布平移，点击绿色输出点连线" },
+                            12., FontWeight::NORMAL, crate::workspace::muted(), None, true,
+                        ))
+                    ),
             )
             .into_any_element()
     }
@@ -2355,13 +2457,13 @@ impl crate::MusicDesk {
                                         div()
                                             .flex()
                                             .flex_wrap()
-                                            .items_center()
+                                            .items_start()
                                             .gap_2()
                                             .child(
-                                                TextInput::new(&input.id).flex_1().min_w(px(90.)),
+                                                ui::form_input(&input.id).flex_1().min_w(px(90.)),
                                             )
                                             .child(
-                                                TextInput::new(&input.label)
+                                                ui::form_input(&input.label)
                                                     .flex_1()
                                                     .min_w(px(90.)),
                                             )
@@ -2422,7 +2524,7 @@ impl crate::MusicDesk {
                                     )
                                     .when(
                                         matches!(kind, InputKind::Choice | InputKind::MultiChoice),
-                                        |d| d.child(TextInput::new(&input.choices).w_full()),
+                                        |d| d.child(ui::form_input(&input.choices).w_full()),
                                     )
                                     .child(label("默认值"))
                                     .child(Self::render_input_default(
@@ -2432,7 +2534,7 @@ impl crate::MusicDesk {
                                         cx,
                                     ))
                                     .child(label("输入提示"))
-                                    .child(TextInput::new(&input.placeholder).w_full())
+                                    .child(ui::form_input(&input.placeholder).w_full())
                                     .into_any_element()
                             },
                         )),
@@ -2668,7 +2770,7 @@ impl crate::MusicDesk {
                                     ))),
                             )
                             .child(div().w(px(92.)).flex_none().child(validation_field(
-                                TextInput::new(&self.workbench_ui.step_parallelism_input).w_full(),
+                                ui::form_input(&self.workbench_ui.step_parallelism_input).w_full(),
                                 step_p_err,
                             )))
                             .into_any_element(),
@@ -3111,9 +3213,9 @@ impl crate::MusicDesk {
                         _ => ui::field(
                             field
                                 .as_ref()
-                                .map(|field| TextInput::new(field).w_full())
+                                .map(|field| ui::form_input(field).w_full())
                                 .unwrap_or_else(|| {
-                                    TextInput::new(&self.workbench_parameter_input).w_full()
+                                    ui::form_input(&self.workbench_parameter_input).w_full()
                                 }),
                         )
                         .flex_1()
@@ -3458,7 +3560,7 @@ impl crate::MusicDesk {
                                     .gap(px(10.))
                                     .child(
                                         div().flex_1().min_w(px(220.)).child(
-                                            TextInput::new(&self.workbench_ui.action_picker_query)
+                                            ui::form_input(&self.workbench_ui.action_picker_query)
                                                 .w_full()
                                                 .prefix(ui::icon(
                                                     "search",

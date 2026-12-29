@@ -3,7 +3,6 @@ use gpui_component::scroll::ScrollableElement;
 
 use crate::{MusicDesk, Page, overlays::Overlay, preferences::SettingsPage, ui};
 use gpui::{prelude::*, *};
-use gpui_component::input::TextInput;
 use std::path::PathBuf;
 
 #[derive(Clone)]
@@ -255,25 +254,38 @@ impl MusicDesk {
                     .child(
                         div()
                             .w_full()
+                            .flex_none()
+                            .min_w_0()
                             .px_3()
                             .py_2()
                             .border_b_1()
                             .border_color(ui::tokens::border_soft())
                             .flex()
                             .items_center()
-                            .gap_2()
-                            .child(ui::icon("search", 15., ui::tokens::text_secondary()))
+                            .gap(px(8.))
                             .child(
-                                TextInput::new(&self.command_palette_input)
+                                div()
+                                    .relative()
                                     .flex_1()
-                                    .min_w_0(),
+                                    .min_w_0()
+                                    .children(ui::layout_probe("palette-query"))
+                                    .child(
+                                        ui::form_input(&self.command_palette_input)
+                                            .prefix(ui::icon(
+                                                "search",
+                                                16.,
+                                                ui::tokens::text_secondary(),
+                                            ))
+                                            .w_full(),
+                                    ),
                             )
                             .child(
-                                ui::icon_button("palette-close", "x", "关闭 (Esc)").on_click(
-                                    cx.listener(|this, _, _, cx| {
+                                ui::icon_button("palette-close", "x", "关闭 (Esc)")
+                                    .size(px(ui::metrics::CONTROL_H))
+                                    .children(ui::layout_probe("palette-close"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
                                         this.close_overlay(Overlay::CommandPalette, cx);
-                                    }),
-                                ),
+                                    })),
                             ),
                     )
                     .child(
@@ -281,9 +293,12 @@ impl MusicDesk {
                             .id("command-palette-list")
                             .flex_1()
                             .min_h_0()
+                            .min_w_0()
+                            .w_full()
                             .max_h(px(390.))
                             .overflow_y_scrollbar()
                             .p_2()
+                            .pr(px(ui::metrics::SCROLLBAR_GUTTER))
                             .flex()
                             .flex_col()
                             .gap(px(2.))
@@ -303,6 +318,8 @@ impl MusicDesk {
                                 div()
                                     .id(("palette-item", idx))
                                     .w_full()
+                                    .flex_none()
+                                    .min_w_0()
                                     .px_2()
                                     .py(px(7.))
                                     .rounded(px(ui::metrics::RADIUS_CONTROL))

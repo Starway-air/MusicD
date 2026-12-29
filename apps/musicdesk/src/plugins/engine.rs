@@ -10,15 +10,22 @@ use std::{
     io::{Read, Write},
     time::{Duration, Instant},
 };
+type Cache = std::rc::Rc<std::cell::RefCell<lyrico_cache::State>>;
+
+#[cfg(test)]
 pub fn execute(request: Request) -> Result<Value> {
+    execute_cached(request, Default::default())
+}
+
+pub(super) fn execute_cached(request: Request, cache: Cache) -> Result<Value> {
     let plugin_id = request.plugin.id.clone();
     let action = request.method.clone();
     let _span = crate::profile::span_with_detail("plugin", "invoke", move || {
         format!("plugin={plugin_id};action={action}")
     });
-    execute_with_limit(request, Duration::from_secs(30))
+    execute_with_limit(request, Duration::from_secs(30), cache)
 }
-fn execute_with_limit(request: Request, limit: Duration) -> Result<Value> {
+fn execute_with_limit(mut request: Request, limit: Duration, cache: Cache) -> Result<Value> {
     if request.plugin.kind == Kind::NativeRust {
         let artifact_path = request.plugin.manifest["artifactPath"]
             .as_str()
@@ -41,6 +48,13 @@ fn execute_with_limit(request: Request, limit: Duration) -> Result<Value> {
     let end = Instant::now() + limit;
     let inspect = request.method == "inspect";
     runtime.set_interrupt_handler(Some(Box::new(move || Instant::now() > end)));
+    let is_lyrico = request.plugin.kind == Kind::Lyrico;
+    if is_lyrico {
+        lyrico::normalize_config(&request.plugin, &mut request.argument);
+    }
+    let module = lyrico::is_module(&request.plugin)
+        .then(|| lyrico::Entry::load(&runtime, &request.plugin))
+        .transpose()?;
     let context = JsContext::full(&runtime)?;
     context.with(|ctx| -> Result<()> {
         ctx.globals().set("__host", Function::new(ctx.clone(), move |input: String| -> String {
@@ -48,10 +62,19 @@ fn execute_with_limit(request: Request, limit: Duration) -> Result<Value> {
                 let v: Value = serde_json::from_str(&input)?;
                 let op = v["op"].as_str().unwrap_or_default();
                 let args = v["args"].as_array().context("args")?;
-                if op == "http" {
+                if op == "http" || (is_lyrico && op == "lyricoHttp") {
                     let remaining = end.saturating_duration_since(Instant::now());
                     let maximum = if inspect { Duration::from_secs(5) } else { Duration::from_secs(20) };
-                    http(args, remaining.min(maximum))
+                    http(args, remaining.min(maximum), op == "lyricoHttp")
+                } else if is_lyrico && op == "lyricoCache" {
+                    Ok(cache.borrow_mut().call(args,lyrico_cache::now_ms()))
+                } else if is_lyrico && op == "sleep" {
+                    let delay = Duration::from_millis(args.first().and_then(Value::as_u64).context("delay")?);
+                    if delay > end.saturating_duration_since(Instant::now()) {
+                        bail!("Plugin delay exceeds deadline");
+                    }
+                    std::thread::sleep(delay);
+                    Ok(Value::Null)
                 } else {
                     dispatch(op, args)
                 }
@@ -66,7 +89,13 @@ fn execute_with_limit(request: Request, limit: Duration) -> Result<Value> {
             "__info":{
                 "name":request.plugin.name, "version":request.plugin.version,
                 "moduleId":request.plugin.manifest["foliumModuleId"],
-                "rawScript":request.plugin.script, "author":request.plugin.manifest["author"],
+                "rawScript":if module.is_some() { "" } else { &request.plugin.script },
+                "author":request.plugin.manifest["author"],
+                "isModule":module.is_some(), "hostApi":lyrico::HOST_API, "pluginApi":lyrico::API,
+                "appVersion":env!("CARGO_PKG_VERSION"),
+                "locale":request.plugin.manifest["_musicdesk_locale"],
+                "includes":request.plugin.manifest["_musicdesk_includes"],
+                "capabilities":request.plugin.capabilities,
                 "description":request.plugin.manifest["description"], "homepage":request.plugin.manifest["homepage"]
             },
             "__kind":request.plugin.kind, "__method":request.method, "__arg":request.argument
@@ -77,6 +106,9 @@ fn execute_with_limit(request: Request, limit: Duration) -> Result<Value> {
             "globalThis.__foliumDeclaredSources={declared_sources};"
         ))?;
         ctx.eval::<(), _>(include_str!("host.js"))?;
+        if let Some(module) = module {
+            return module.evaluate(&ctx, &request.plugin, &request.method);
+        }
         let script = request.plugin.script.trim_start_matches('\u{feff}');
         let script = if request.plugin.kind == Kind::FoliumSource {
             folium_client_script(script)?
@@ -644,7 +676,7 @@ fn aes_ecb(input: &[u8], key: &[u8], encrypt: bool) -> Result<Vec<u8>> {
     }
     Ok(out)
 }
-fn http(a: &[Value], maximum: Duration) -> Result<Value> {
+fn http(a: &[Value], maximum: Duration, lyrico: bool) -> Result<Value> {
     let method_val = a.first().unwrap_or(&Value::Null);
     let url_val = a.get(1).unwrap_or(&Value::Null);
     let body_val = a.get(2).unwrap_or(&Value::Null);
@@ -669,7 +701,10 @@ fn http(a: &[Value], maximum: Duration) -> Result<Value> {
     .min(maximum);
     // Redirect policy is controlled per plugin invocation.
     let client = reqwest::blocking::Client::builder()
-        .connect_timeout(Duration::from_secs(8).min(timeout))
+        .connect_timeout(
+            Duration::from_millis(options["connectTimeoutMs"].as_u64().unwrap_or(8000).max(1))
+                .min(timeout),
+        )
         .redirect(if options["followRedirects"] == false {
             reqwest::redirect::Policy::none()
         } else {
@@ -702,8 +737,12 @@ fn http(a: &[Value], maximum: Duration) -> Result<Value> {
             concat!("MusicDesk/", env!("CARGO_PKG_VERSION")),
         );
     }
+    let binary = a.get(4).and_then(Value::as_bool).unwrap_or(false);
     if !method_str.eq_ignore_ascii_case("GET") {
-        let body = if let Some(b) = options["bodyBase64"].as_str() {
+        let body = if let Some(b) = options["bodyBase64"]
+            .as_str()
+            .filter(|b| !lyrico || !b.is_empty())
+        {
             STANDARD.decode(b)?
         } else if options["bodyBytes"].is_array() {
             bytes(&options["bodyBytes"])
@@ -713,23 +752,54 @@ fn http(a: &[Value], maximum: Duration) -> Result<Value> {
             text(body_val).as_bytes().to_vec()
         };
         request = request.body(body);
-        if !has_content_type && let Some(content) = options["contentType"].as_str() {
-            request = request.header("Content-Type", content)
+        if !has_content_type {
+            if let Some(content) = options["contentType"].as_str() {
+                request = request.header("Content-Type", content)
+            } else if lyrico {
+                let is_bytes = options["bodyBase64"]
+                    .as_str()
+                    .is_some_and(|b| !b.is_empty())
+                    || options["bodyBytes"].is_array()
+                    || body_val.is_array();
+                request = request.header(
+                    "Content-Type",
+                    if is_bytes {
+                        "application/octet-stream"
+                    } else {
+                        "application/json; charset=utf-8"
+                    },
+                );
+            }
         }
     }
     let response = request.send()?;
     let status = response.status();
     let status_message = status.canonical_reason().unwrap_or_default();
     let status = status.as_u16();
-    let headers: serde_json::Map<String, Value> = response
-        .headers()
-        .iter()
-        .filter_map(|(k, v)| v.to_str().ok().map(|v| (k.to_string(), json!(v))))
-        .collect();
+    let mut headers = serde_json::Map::new();
+    for name in response.headers().keys() {
+        let mut values = response
+            .headers()
+            .get_all(name)
+            .iter()
+            .filter_map(|v| v.to_str().ok());
+        if lyrico {
+            headers.insert(name.to_string(), json!(values.collect::<Vec<_>>()));
+        } else if let Some(value) = values.next_back() {
+            headers.insert(name.to_string(), json!(value));
+        }
+    }
     let mut body = Vec::new();
     response.take(8 * 1024 * 1024 + 1).read_to_end(&mut body)?;
     if body.len() > 8 * 1024 * 1024 {
         bail!("HTTP response too large")
+    }
+    if lyrico {
+        return Ok(
+            json!({"code":status,"message":status_message,"headers":headers,
+            "body":if binary {String::new()} else {String::from_utf8_lossy(&body).into_owned()},
+            "bodyBase64":if binary {STANDARD.encode(&body)} else {String::new()}}),
+        );
     }
     Ok(
         json!({"statusCode":status,"statusMessage":status_message,"status":status,"code":status,"message":"","headers":headers,"body":String::from_utf8_lossy(&body),"bodyBase64":STANDARD.encode(&body)}),
@@ -938,7 +1008,8 @@ pub(super) mod tests {
         assert!(
             execute_with_limit(
                 request("while(true){}"),
-                std::time::Duration::from_millis(40)
+                std::time::Duration::from_millis(40),
+                Default::default(),
             )
             .is_err()
         );

@@ -2,7 +2,6 @@
 use crate::workspace::{MatchScope, empty, label};
 use crate::*;
 use gpui::{prelude::*, *};
-use gpui_component::input::TextInput;
 use gpui_component::scroll::ScrollableElement;
 use library::MetadataField;
 fn border() -> Rgba {
@@ -331,7 +330,7 @@ impl MusicDesk {
                 .w_full()
                 .max_w(px(720.))
                 .h(px(if self.compact_layout { 420. } else { 560. }))
-                .max_h(px(640.))
+                .max_h(relative(1.))
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                     if !this.match_source_menu_open {
                         this.dismiss_top_layer(cx);
@@ -348,11 +347,13 @@ impl MusicDesk {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(6.))
+                            .gap(px(8.))
+                            .relative()
                             .children(ui::layout_probe("match-source-filter"))
                             .child(self.match_source_filter_button(cx))
                             .child(
                                 ui::icon_button("close-match-dialog", "x", "关闭候选窗口")
+                                    .size(px(ui::metrics::CONTROL_H))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.candidate_scope.cancel();
                                         this.candidate_searching = false;
@@ -599,11 +600,16 @@ impl MusicDesk {
                     .items_center()
                     .gap(px(8.))
                     .child(
-                        div().flex_1().min_w_0().child(
-                            TextInput::new(&self.match_query)
-                                .h(px(34.))
-                                .prefix(ui::icon("search", 15., ui::tokens::text_secondary())),
-                        ),
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .children(ui::layout_probe("match-query-input"))
+                            .child(ui::form_input(&self.match_query).w_full().prefix(ui::icon(
+                                "search",
+                                15.,
+                                ui::tokens::text_secondary(),
+                            ))),
                     )
                     .child(
                         ui::icon_button_primary(
@@ -612,7 +618,9 @@ impl MusicDesk {
                             "搜索匹配候选",
                             true,
                         )
-                        .size(px(34.))
+                        .size(px(ui::metrics::CONTROL_H))
+                        .relative()
+                        .children(ui::layout_probe("match-query-button"))
                         .on_click(cx.listener(|this, _, _, cx| this.find_candidates(cx))),
                     ),
             )
@@ -644,13 +652,14 @@ impl MusicDesk {
     }
     fn tag_input(&self, index: usize, input: &Entity<crate::WrappedInputState>) -> Div {
         div()
-            .flex_1()
+            .w_full()
+            .flex_none()
             .min_w_0()
             .flex()
             .flex_col()
             .gap(px(5.))
             .child(label(MetadataField::LABELS[index]))
-            .child(TextInput::new(input).w_full().min_h(px(34.)))
+            .child(ui::form_input(input).w_full())
     }
     fn tag_draft(&self, cx: &mut Context<Self>) -> Div {
         let cover = div()
@@ -658,7 +667,7 @@ impl MusicDesk {
             .children(ui::layout_probe("editor-cover"))
             .flex_1()
             .min_w_0()
-            .h(px(390.))
+            .min_h(px(390.))
             .rounded(px(ui::metrics::RADIUS_CARD))
             .overflow_hidden()
             .bg(card())
@@ -754,29 +763,23 @@ impl MusicDesk {
                     .flex_col()
                     .gap(px(20.))
                     .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .gap(px(20.))
-                            .items_start()
-                            .child(cover)
-                            .child(
-                                div()
-                                    .relative()
-                                    .children(ui::layout_probe("editor-identity"))
-                                    .flex_1()
-                                    .min_w_0()
-                                    .h(px(390.))
-                                    .flex()
-                                    .flex_col()
-                                    .justify_between()
-                                    .child(self.tag_input(0, &self.title_input))
-                                    .child(self.tag_input(1, &self.artist_input))
-                                    .child(self.tag_input(2, &self.album_input))
-                                    .child(self.tag_input(6, &self.extra_tag_inputs[2]))
-                                    .child(self.tag_input(4, &self.extra_tag_inputs[0]))
-                                    .child(self.tag_input(7, &self.extra_tag_inputs[3])),
-                            ),
+                        div().w_full().flex().gap(px(16.)).child(cover).child(
+                            div()
+                                .relative()
+                                .children(ui::layout_probe("editor-identity"))
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(12.))
+                                .justify_between()
+                                .child(self.tag_input(0, &self.title_input))
+                                .child(self.tag_input(1, &self.artist_input))
+                                .child(self.tag_input(2, &self.album_input))
+                                .child(self.tag_input(6, &self.extra_tag_inputs[2]))
+                                .child(self.tag_input(4, &self.extra_tag_inputs[0]))
+                                .child(self.tag_input(7, &self.extra_tag_inputs[3])),
+                        ),
                     )
                     .child(
                         div().flex().flex_wrap().gap_4().children(

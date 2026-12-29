@@ -571,12 +571,12 @@ impl MusicDesk {
                             .any(|folder| folder.path == path)
                         {
                             this.settings.library_folders.push(settings::LibraryFolder {
-                                path: path.clone(),
+                                path,
                                 auto_scan: true,
                                 auto_match: this.settings.auto_tag_new_files,
                             });
                         }
-                        this.settings.library_directory = Some(path);
+                        this.settings.sync_library_folder_fields();
                         this.selected_paths.clear();
                         this.selected_library_path = None;
                         this.editor_open = false;
@@ -591,6 +591,32 @@ impl MusicDesk {
         })
         .detach();
     }
+    /// Opening an older index can rebuild the entire FTS table. Keep the
+    /// window responsive and defer file drops until both consumers share it.
+    pub(crate) fn finish_library_startup(
+        &mut self,
+        opening: tokio::task::JoinHandle<Option<crate::index::SharedIndex>>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let index = opening.await.unwrap_or_default();
+            let _ = this.update(cx, |this, cx| {
+                this.library_scanner = std::sync::Arc::new(std::sync::Mutex::new(
+                    watcher::Scanner::new(index.clone()),
+                ));
+                this.library_index = index;
+                this.library_busy = false;
+                let pending = this.library_opening_drops.take().unwrap_or_default();
+                this.start_library_watch(cx);
+                if !pending.is_empty() {
+                    this.library_import_external(pending, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Fills the library from the SQLite page cache while the real scan runs, so
     /// a cold start does not show an empty library. Only the path list and the
     /// first cached page stay in memory; the scan replaces them.
@@ -598,6 +624,12 @@ impl MusicDesk {
         let Some(index) = self.library_index.clone() else {
             return;
         };
+        if !self.library_query.is_empty() || self.library_filter_timer.is_some() {
+            self.refresh_library_view(cx);
+            return;
+        }
+        let ticket = self.library_view_scope.ticket();
+        let generation = self.library_view_generation;
         let sort = self.settings.library_sort;
         let descending = self.settings.library_sort_descending;
         let grouped = self.settings.library_group_by_folder;
@@ -617,14 +649,18 @@ impl MusicDesk {
                 return;
             }
             let _ = this.update(cx, |this, cx| {
-                if !this.library_paths.is_empty() || !this.library_fallback.is_empty() {
+                if generation != this.library_view_generation
+                    || !this.library_view_scope.is_current(ticket)
+                    || !this.library_paths.is_empty()
+                    || !this.library_fallback.is_empty()
+                {
                     return;
                 }
-                this.library_paths = paths;
+                this.set_library_paths(paths);
                 for row in page {
                     this.insert_library_cache(indexed_track_from_row(row));
                 }
-                this.library_view_signature = Some(this.current_library_view_signature(cx));
+                this.library_view_signature = Some(this.current_library_view_signature());
                 this.status = "显示上次扫描的曲库缓存，正在重新扫描…".into();
                 cx.notify();
             });
@@ -633,8 +669,12 @@ impl MusicDesk {
     }
     pub(crate) fn scan_library(&mut self, cx: &mut Context<Self>) {
         if self.library_busy || self.matching_busy {
+            // Folder edits can arrive while the old directory snapshot is in use.
+            // Coalesce them and scan the latest set once the worker is free.
+            self.library_rescan_pending = true;
             return;
         }
+        self.library_rescan_pending = false;
         let directories = self
             .settings
             .library_folders
@@ -643,7 +683,10 @@ impl MusicDesk {
             .collect::<Vec<_>>();
         if directories.is_empty() {
             self.library_fallback.clear();
-            self.library_paths.clear();
+            self.library_view_scope.cancel();
+            self.library_view_fetch = library_workspace::ViewFetch::Idle;
+            self.library_view_generation = self.library_view_generation.wrapping_add(1);
+            self.set_library_paths(Vec::new());
             self.library_cache.clear();
             self.library_cache_order.clear();
             self.library_loading.clear();
@@ -652,7 +695,7 @@ impl MusicDesk {
             self.editor_open = false;
             self.lyric_editor_open = false;
             self.stop_lyric_playback();
-            self.library_view_signature = None;
+            self.library_view_signature = Some(self.current_library_view_signature());
             let index = self.library_index.clone();
             self.runtime.spawn_blocking(move || {
                 crate::index::prune_missing(index.as_ref(), &std::collections::HashSet::new());
@@ -672,6 +715,10 @@ impl MusicDesk {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.library_busy = false;
+                if this.library_rescan_pending {
+                    this.scan_library(cx);
+                    return;
+                }
                 match result {
                     Ok(Ok((tracks, stable_paths))) => {
                         let alive: std::collections::HashSet<_> =
@@ -725,7 +772,7 @@ impl MusicDesk {
                             this.invalidate_library_view();
                             this.refresh_library_view(cx);
                         } else {
-                            this.set_library_tracks(tracks, cx);
+                            this.set_library_tracks(tracks);
                         }
                         if !pending.is_empty() {
                             this.run_auto_match(pending, true, cx);
@@ -747,7 +794,9 @@ impl MusicDesk {
         #[cfg(not(debug_assertions))]
         let fixture = false;
         if !fixture {
-            self.hydrate_library_from_index(cx);
+            if !self.settings.library_folders.is_empty() {
+                self.hydrate_library_from_index(cx);
+            }
             self.scan_library(cx);
         }
         cx.spawn(async move |this, cx| {
@@ -760,7 +809,7 @@ impl MusicDesk {
                         && !this.library_busy
                         && !this.matching_busy
                         && !this.editor_open
-                        && {
+                        && (this.library_rescan_pending || {
                             let active = this
                                 .settings
                                 .library_folders
@@ -775,7 +824,7 @@ impl MusicDesk {
                                     .or_default()
                                     .poll(Some(path), true)
                             })
-                        }
+                        })
                     {
                         this.scan_library(cx);
                     }
@@ -1048,10 +1097,31 @@ impl MusicDesk {
         };
         let scope = self.match_scope;
         let sort_settings = settings.clone();
+        let lyric_target = (scope == workspace::MatchScope::Single(3)).then(|| {
+            let (title, artist) = matching::identity(&track);
+            crate::domain::Song {
+                provider_id: "local",
+                platform: "local",
+                source_name: "本地曲库",
+                id: String::new(),
+                title,
+                artist,
+                album: track.metadata.album.clone(),
+                cover_url: None,
+                duration_seconds: Some(track.duration_seconds),
+            }
+        });
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let task = self.runtime.spawn(async move {
             let provider = ChkszProvider::new(key)?;
-            matching::search_candidates_stream(&provider, &keyword, &settings, Some(tx)).await
+            matching::search_candidates_for_song(
+                &provider,
+                &keyword,
+                &settings,
+                Some(tx),
+                lyric_target.as_ref(),
+            )
+            .await
         });
         cx.spawn(async move |this, cx| {
             while let Some(rows) = rx.recv().await {

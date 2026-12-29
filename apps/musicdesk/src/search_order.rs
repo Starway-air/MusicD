@@ -21,21 +21,20 @@ fn normalized(text: &str) -> String {
         .collect()
 }
 fn relevance(song: &Song, query: &str) -> f64 {
-    let title = normalized(&song.title);
-    let artist = normalized(&song.artist);
-    let query = normalized(query);
     if query.is_empty() {
         return 0.;
     }
+    let title = normalized(&song.title);
+    let artist = normalized(&song.artist);
     let combined = format!("{title}{artist}");
-    let mut score = crate::matching::similarity(&query, &combined)
-        .max(crate::matching::similarity(&query, &title))
-        .max(crate::matching::similarity(&query, &artist));
+    let mut score = crate::matching::similarity(query, &combined)
+        .max(crate::matching::similarity(query, &title))
+        .max(crate::matching::similarity(query, &artist));
     if title == query {
         score += 1.;
-    } else if title.contains(&query) {
+    } else if title.contains(query) {
         score += 0.4;
-    } else if combined.contains(&query) || artist.contains(&query) {
+    } else if combined.contains(query) || artist.contains(query) {
         score += 0.2;
     }
     score
@@ -71,6 +70,11 @@ fn ordered_indices_with_policy(
 ) -> Vec<usize> {
     let enabled = sources.enabled_array();
     let order = normalized_order(sources.order());
+    let query = if mode == SearchSort::Relevance {
+        normalized(query)
+    } else {
+        String::new()
+    };
     let mut rows: Vec<_> = songs
         .iter()
         .enumerate()
@@ -93,27 +97,28 @@ fn ordered_indices_with_policy(
                 None => order.iter().position(|item| *item == platform),
             }
             .unwrap_or(usize::MAX);
-            Some((index, relevance(song, query), rank))
+            let text = match mode {
+                SearchSort::Title => normalized(&song.title),
+                SearchSort::Artist => normalized(&song.artist),
+                _ => String::new(),
+            };
+            let score = if mode == SearchSort::Relevance {
+                relevance(song, &query)
+            } else {
+                0.
+            };
+            Some((index, score, text, rank))
         })
         .collect();
-    rows.sort_by(
-        |&(left, left_score, left_rank), &(right, right_score, right_rank)| {
-            let primary = match mode {
-                SearchSort::Source => std::cmp::Ordering::Equal,
-                SearchSort::Relevance => right_score.total_cmp(&left_score),
-                SearchSort::Title => {
-                    normalized(&songs[left].title).cmp(&normalized(&songs[right].title))
-                }
-                SearchSort::Artist => {
-                    normalized(&songs[left].artist).cmp(&normalized(&songs[right].artist))
-                }
-            };
-            primary
-                .then(left_rank.cmp(&right_rank))
-                .then(left.cmp(&right))
-        },
-    );
-    rows.into_iter().map(|(index, _, _)| index).collect()
+    rows.sort_unstable_by(|left, right| {
+        right
+            .1
+            .total_cmp(&left.1)
+            .then_with(|| left.2.cmp(&right.2))
+            .then(left.3.cmp(&right.3))
+            .then(left.0.cmp(&right.0))
+    });
+    rows.into_iter().map(|(index, ..)| index).collect()
 }
 #[cfg(test)]
 mod tests {
@@ -135,6 +140,29 @@ mod tests {
             cover_url: None,
         }
     }
+    #[test]
+    fn text_sort_uses_source_then_original_order_for_identical_keys() {
+        let mut songs = [
+            song("qq", "b!"),
+            song("netease", "B"),
+            song("qq", "A"),
+            song("qq", "b"),
+        ];
+        songs[2].artist = "Zed".into();
+        let sort = |mode| {
+            ordered_indices(
+                &songs,
+                &sources([true; 3], [0, 1, 2]),
+                &crate::source_filter::SourceFilter::default(),
+                mode,
+                "b",
+            )
+        };
+        assert_eq!(sort(SearchSort::Title), [2, 1, 0, 3]);
+        assert_eq!(sort(SearchSort::Artist), [1, 0, 3, 2]);
+        assert_eq!(sort(SearchSort::Source), [1, 0, 2, 3]);
+    }
+
     #[test]
     fn source_order_is_stable_and_disabled_sources_are_hidden() {
         let songs = [

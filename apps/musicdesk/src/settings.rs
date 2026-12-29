@@ -133,6 +133,8 @@ pub struct AppSettings {
     pub plugin_match_capability: Option<String>,
     pub close_to_tray: bool,
     pub auto_update: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_market_url: Option<String>,
     pub download_concurrency: usize,
     pub match_concurrency: usize,
     pub download_connections: usize,
@@ -205,6 +207,7 @@ impl Default for AppSettings {
             ai_default_model: None,
             close_to_tray: false,
             auto_update: true,
+            plugin_market_url: None,
             download_concurrency: 4,
             match_concurrency: 6,
             download_connections: 4,
@@ -273,6 +276,15 @@ fn default_canvas_opacity() -> u8 {
 }
 
 impl AppSettings {
+    /// Keep the legacy fields in sync before they're used as import defaults.
+    pub(crate) fn sync_library_folder_fields(&mut self) {
+        self.library_directory = self
+            .library_folders
+            .first()
+            .map(|folder| folder.path.clone());
+        self.auto_tag_new_files = self.library_folders.iter().any(|folder| folder.auto_match);
+    }
+
     pub fn sync_visuals(&self, active: Option<crate::backdrop::BackdropStrategy>) {
         crate::ui::tokens::set_theme_preset(self.theme_preset);
         let scope = if self.effective_backdrop().is_translucent() {
@@ -333,10 +345,33 @@ pub fn sidebar_width(requested: f32, window_width: f32) -> f32 {
     }
 }
 
-pub fn settings_path() -> PathBuf {
+/// Unit tests must never load the user's installed plugins or accounts.
+/// Debug UI probes can still opt into a specific isolated directory.
+pub(crate) fn test_data_directory() -> Option<PathBuf> {
     #[cfg(debug_assertions)]
-    if let Some(directory) = std::env::var_os("MUSICDESK_TEST_DATA_DIR") {
-        return PathBuf::from(directory).join("settings.json");
+    if let Some(directory) = std::env::var_os("MUSICDESK_TEST_DATA_DIR").filter(|d| !d.is_empty()) {
+        return Some(PathBuf::from(directory));
+    }
+    if cfg!(test) {
+        static TEST_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        return Some(
+            TEST_ROOT
+                .get_or_init(|| {
+                    std::env::temp_dir().join(format!(
+                        "musicdesk-tests-{}-{:016x}",
+                        std::process::id(),
+                        rand::random::<u64>()
+                    ))
+                })
+                .clone(),
+        );
+    }
+    None
+}
+
+pub fn settings_path() -> PathBuf {
+    if let Some(directory) = test_data_directory() {
+        return directory.join("settings.json");
     }
     ProjectDirs::from("com", "MusicDesk", "MusicDesk")
         .map(|dirs| dirs.config_dir().join("settings.json"))
@@ -385,10 +420,7 @@ pub fn load_settings() -> AppSettings {
     settings
         .library_folders
         .retain(|folder| seen.insert(folder.path.clone()));
-    settings.library_directory = settings
-        .library_folders
-        .first()
-        .map(|folder| folder.path.clone());
+    settings.sync_library_folder_fields();
     settings
 }
 
@@ -480,27 +512,56 @@ fn migrate_legacy_sources(value: &mut serde_json::Value) {
         DEFAULT_LYRIC_ENABLED,
     );
 }
+// UI preferences can be saved off-thread. Reserve their order on the UI
+// thread so a late worker can never overwrite a newer save or the exit flush.
+#[derive(Default)]
+struct SaveOrder {
+    latest: std::sync::atomic::AtomicU64,
+    writer: std::sync::Mutex<()>,
+}
+
+impl SaveOrder {
+    fn reserve(&self) -> u64 {
+        self.latest
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            .wrapping_add(1)
+    }
+
+    fn write(&self, ticket: u64, write: impl FnOnce() -> Result<()>) -> Result<()> {
+        let _writer = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+        if self.latest.load(std::sync::atomic::Ordering::SeqCst) != ticket {
+            return Ok(());
+        }
+        write()
+    }
+}
+
+static SAVES: std::sync::LazyLock<SaveOrder> = std::sync::LazyLock::new(SaveOrder::default);
+
+pub(crate) fn pending_view_save(
+    settings: AppSettings,
+) -> impl FnOnce() -> Result<()> + Send + 'static {
+    let ticket = SAVES.reserve();
+    move || SAVES.write(ticket, || write_settings(&settings))
+}
+
 pub fn save_settings(settings: &AppSettings) -> Result<()> {
+    SAVES.write(SAVES.reserve(), || write_settings(settings))
+}
+
+fn write_settings(settings: &AppSettings) -> Result<()> {
     let path = settings_path();
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
     let mut compatible = settings.clone();
-    compatible.library_directory = compatible
-        .library_folders
-        .first()
-        .map(|folder| folder.path.clone());
-    compatible.auto_tag_new_files = compatible
-        .library_folders
-        .iter()
-        .any(|folder| folder.auto_match);
+    compatible.sync_library_folder_fields();
     crate::atomic_file::write_atomic(&path, &serde_json::to_vec_pretty(&compatible)?)?;
     Ok(())
 }
 
 pub fn load_api_key() -> Option<String> {
-    #[cfg(debug_assertions)]
-    if std::env::var_os("MUSICDESK_TEST_DATA_DIR").is_some() {
+    if test_data_directory().is_some() {
         return None;
     }
     keyring::Entry::new(CREDENTIAL_SERVICE, CREDENTIAL_ACCOUNT)
@@ -511,6 +572,57 @@ pub fn load_api_key() -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn removing_a_folder_updates_the_next_import_defaults() {
+        let mut settings = super::AppSettings {
+            library_folders: vec![
+                super::LibraryFolder {
+                    path: "first".into(),
+                    auto_match: true,
+                    ..Default::default()
+                },
+                super::LibraryFolder {
+                    path: "second".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        settings.sync_library_folder_fields();
+        assert!(settings.auto_tag_new_files);
+        settings.library_folders.remove(0);
+        settings.sync_library_folder_fields();
+        assert!(!settings.auto_tag_new_files);
+        assert_eq!(
+            settings.library_directory.as_deref(),
+            Some(std::path::Path::new("second"))
+        );
+        settings.library_folders.clear();
+        settings.sync_library_folder_fields();
+        assert!(settings.library_directory.is_none());
+    }
+
+    #[test]
+    fn a_late_view_save_cannot_overwrite_an_exit_save() {
+        let order = super::SaveOrder::default();
+        let first = order.reserve();
+        let exit = order.reserve();
+        let mut writes = Vec::new();
+        order
+            .write(exit, || {
+                writes.push(exit);
+                Ok(())
+            })
+            .unwrap();
+        order
+            .write(first, || {
+                writes.push(first);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(writes, [exit]);
+    }
+
     use super::*;
 
     #[test]
@@ -637,8 +749,7 @@ mod tests {
 }
 
 pub fn load_lrcshare_key() -> Option<String> {
-    #[cfg(debug_assertions)]
-    if std::env::var_os("MUSICDESK_TEST_DATA_DIR").is_some() {
+    if test_data_directory().is_some() {
         return None;
     }
     keyring::Entry::new("MusicDesk", "lrcshare")
@@ -648,6 +759,9 @@ pub fn load_lrcshare_key() -> Option<String> {
         .filter(|s| !s.trim().is_empty())
 }
 pub fn save_lrcshare_key(key: &str) -> Result<()> {
+    if test_data_directory().is_some() {
+        anyhow::bail!("隔离验收不写入个人凭据");
+    }
     let entry = keyring::Entry::new("MusicDesk", "lrcshare")?;
     if key.trim().is_empty() {
         let _ = entry.delete_credential();

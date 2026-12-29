@@ -4,6 +4,8 @@ pub(crate) mod builtin_registry;
 mod engine;
 pub(crate) mod http_adapter;
 pub(crate) mod install;
+pub(crate) mod lyrico;
+mod lyrico_cache;
 pub(crate) mod native;
 pub(crate) mod ui;
 use anyhow::{Context, Result, bail};
@@ -431,6 +433,23 @@ pub(crate) fn enabled_plugins(capability: &str) -> Vec<Plugin> {
         .cloned()
         .collect()
 }
+pub(crate) fn market_versions() -> Vec<(String, String, String, bool)> {
+    store()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .plugins
+        .iter()
+        .map(|p| {
+            (
+                p.id.clone(),
+                p.group_key(),
+                p.version.clone(),
+                p.subscription.is_some(),
+            )
+        })
+        .collect()
+}
+
 pub fn catalog() -> Catalog {
     store().lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
@@ -441,6 +460,25 @@ pub fn builtin_source_summaries() -> Vec<Value> {
         .map(builtin_registry::descriptor_json)
         .collect()
 }
+fn summary_manifest(plugin: &Plugin) -> Value {
+    // Localized labels are already in the manifest. Leave the potentially large
+    // runtime dictionaries and include lists in the execution/export catalog.
+    if plugin.kind == Kind::Lyrico
+        && let Some(manifest) = plugin.manifest.as_object()
+    {
+        return Value::Object(
+            manifest
+                .iter()
+                .filter(|(key, _)| {
+                    !matches!(key.as_str(), "strings" | "i18n" | "_musicdesk_includes")
+                })
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+        );
+    }
+    plugin.manifest.clone()
+}
+
 /// UI reads descriptors without copying up to 32 MiB of executable script each frame.
 pub fn summaries() -> Catalog {
     let c = store().lock().unwrap_or_else(|e| e.into_inner());
@@ -465,7 +503,7 @@ pub fn summaries() -> Catalog {
                 disabled_sub_sources: p.disabled_sub_sources.clone(),
                 sources: p.sources.clone(),
                 config: p.config.clone(),
-                manifest: p.manifest.clone(),
+                manifest: summary_manifest(p),
                 script: String::new(),
                 subscription: p.subscription.clone(),
                 auto_update: p.auto_update,
@@ -704,9 +742,19 @@ pub struct Request {
     pub argument: Value,
 }
 #[derive(Serialize, Deserialize)]
+struct WorkerRequest {
+    #[serde(flatten)]
+    request: Request,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cache: Option<lyrico_cache::State>,
+}
+
+#[derive(Serialize, Deserialize)]
 pub struct Response {
     pub value: Option<Value>,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cache: Option<lyrico_cache::State>,
 }
 pub fn host_main() -> Result<()> {
     use std::io::{Read, Write};
@@ -714,16 +762,19 @@ pub fn host_main() -> Result<()> {
     std::io::stdin()
         .take(20 * 1024 * 1024)
         .read_to_end(&mut data)?;
-    let request: Request = serde_json::from_slice(&data)?;
-    let result = engine::execute(request);
-    let response = match result {
+    let input: WorkerRequest = serde_json::from_slice(&data)?;
+    let share_cache = input.cache.is_some() && input.request.plugin.kind == Kind::Lyrico;
+    let cache = std::rc::Rc::new(std::cell::RefCell::new(input.cache.unwrap_or_default()));
+    let response = match engine::execute_cached(input.request, cache.clone()) {
         Ok(value) => Response {
             value: Some(value),
             error: None,
+            cache: share_cache.then(|| cache.take()),
         },
         Err(error) => Response {
             value: None,
             error: Some(diagnostic(&error)),
+            cache: None,
         },
     };
     std::io::stdout().write_all(&serde_json::to_vec(&response)?)?;
@@ -747,12 +798,18 @@ fn invoke_sync(plugin: Plugin, method: &str, argument: Value) -> Result<Value> {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000);
     }
-    let mut child = command.spawn()?;
-    let input = serde_json::to_vec(&Request {
+    let request = Request {
         plugin,
         method: method.into(),
         argument,
+    };
+    let session = lyrico_cache::Session::start(&request);
+    let input = serde_json::to_vec(&WorkerRequest {
+        request,
+        cache: session.as_ref().map(lyrico_cache::Session::snapshot),
     })?;
+    anyhow::ensure!(input.len() <= 20 * 1024 * 1024, "插件请求过大");
+    let mut child = command.spawn()?;
     child
         .stdin
         .take()
@@ -791,17 +848,35 @@ fn invoke_sync(plugin: Plugin, method: &str, argument: Value) -> Result<Value> {
         bail!("插件输出过大");
     }
     let response: Response = serde_json::from_slice(&bytes)?;
-    response
-        .value
-        .context(response.error.unwrap_or_else(|| "插件无返回值".into()))
+    // JSON null is a valid "no matches" result for Lyrico API 1–3. Serde
+    // deserializes Some(Value::Null) as None on the other side of the pipe.
+    if let Some(error) = response.error {
+        bail!("{error}");
+    }
+    if let (Some(session), Some(cache)) = (session, response.cache) {
+        session.finish(cache);
+    }
+    Ok(response.value.unwrap_or(Value::Null))
 }
 #[cfg(test)]
 fn invoke_sync(plugin: Plugin, method: &str, argument: Value) -> Result<Value> {
-    engine::execute(Request {
+    let request = Request {
         plugin,
         method: method.into(),
         argument,
-    })
+    };
+    let session = lyrico_cache::Session::start(&request);
+    let cache = std::rc::Rc::new(std::cell::RefCell::new(
+        session
+            .as_ref()
+            .map(lyrico_cache::Session::snapshot)
+            .unwrap_or_default(),
+    ));
+    let value = engine::execute_cached(request, cache.clone())?;
+    if let Some(session) = session {
+        session.finish(cache.take())
+    }
+    Ok(value)
 }
 
 pub async fn invoke(plugin: Plugin, method: &str, argument: Value) -> Result<Value> {
@@ -955,8 +1030,7 @@ pub use bridge::{
 };
 
 pub(crate) fn credential_entry(id: &str) -> keyring::Result<keyring::Entry> {
-    #[cfg(debug_assertions)]
-    if let Some(directory) = std::env::var_os("MUSICDESK_TEST_DATA_DIR") {
+    if let Some(directory) = crate::settings::test_data_directory() {
         use sha2::{Digest, Sha256};
         let scope = hex::encode(Sha256::digest(directory.to_string_lossy().as_bytes()));
         return keyring::Entry::new("MusicDesk.Plugins.Test", &format!("{}:{id}", &scope[..16]));
@@ -1001,8 +1075,12 @@ pub fn save_plugin_config(id: &str, config: &Value) -> Result<()> {
 }
 
 pub fn config_for(plugin: &Plugin) -> Value {
-    let mut config = plugin.config.as_object().cloned().unwrap_or_default();
-    if let Some(saved) = credential_entry(&plugin.id)
+    merged_config(&plugin.id, &plugin.config)
+}
+
+fn merged_config(id: &str, defaults: &Value) -> Value {
+    let mut config = defaults.as_object().cloned().unwrap_or_default();
+    if let Some(saved) = credential_entry(id)
         .ok()
         .and_then(|entry| entry.get_password().ok())
         .and_then(|s| serde_json::from_str::<Value>(&s).ok())

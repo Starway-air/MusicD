@@ -58,6 +58,7 @@ pub fn window_controls(window: &Window) -> Option<Div> {
             .h(px(HEADER_H))
             .flex()
             .items_center()
+            .children(super::layout_probe("window-controls"))
             .child(caption_button(
                 "window-minimize",
                 WindowControlArea::Min,

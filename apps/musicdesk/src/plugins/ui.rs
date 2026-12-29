@@ -3,8 +3,14 @@ use crate::ui;
 use crate::{preferences::SettingsPage, *};
 use anyhow::{Context as _, Result, bail};
 use gpui::{prelude::*, *};
-use gpui_component::input::TextInput;
+use gpui_component::{
+    input::{InputEvent, TextInput},
+    popup_menu::{PopupMenuExt, PopupMenuItem},
+    text::TextView,
+};
 use serde_json::Value;
+
+mod lyrico_form;
 
 #[derive(Clone, Debug)]
 pub(crate) struct SourceContextMenu {
@@ -45,32 +51,96 @@ fn config_field_text(value: &Value) -> String {
 impl MusicDesk {
     pub(crate) fn load_plugin_config_inputs(
         &mut self,
-        manifest: &Value,
-        config: Value,
+        plugin: &super::Plugin,
+        mut config: Value,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let manifest = &plugin.manifest;
+        let lyrico = plugin.kind == super::Kind::Lyrico;
+        if lyrico {
+            lyrico_form::prepare(manifest, &mut config);
+        }
         self.plugin_field_inputs = config_fields(manifest)
+            .filter(|(_, field)| !lyrico || field["type"] != "markdown")
             .map(|(key, field)| {
                 let secret = config_field_secret(field);
-                let title = config_field_title(key, field).to_owned();
-                let val = config_field_text(&config[key]);
-                let input = if secret {
-                    crate::PluginConfigInput::Single(cx.new(|cx| {
-                        InputState::new(window, cx)
-                            .placeholder(title)
-                            .masked(true)
-                            .default_value(val)
-                    }))
+                let title = if lyrico {
+                    lyrico_form::title(key, field)
                 } else {
-                    let entity = ui::wrapped_input(window, cx, 1, 3, title);
-                    entity.update(cx, |state, cx| state.set_value(val, window, cx));
+                    config_field_title(key, field)
+                }
+                .to_owned();
+                let input = if secret {
+                    let entity =
+                        cx.new(|cx| InputState::new(window, cx).placeholder(title).masked(true));
+                    if lyrico {
+                        cx.subscribe(&entity, |_, _, event: &InputEvent, cx| {
+                            if matches!(event, InputEvent::Change) {
+                                cx.notify();
+                            }
+                        })
+                        .detach();
+                    }
+                    crate::PluginConfigInput::Single(entity)
+                } else {
+                    let multiline = lyrico && field["type"] == "textarea";
+                    let (min, max) = if multiline { (3, 10) } else { (1, 3) };
+                    let entity = ui::wrapped_input(window, cx, min, max, title);
+                    if lyrico {
+                        cx.subscribe_in(
+                            &entity,
+                            window,
+                            move |_, input, event: &InputEvent, window, cx| {
+                                if matches!(event, InputEvent::Change) {
+                                    if !multiline {
+                                        ui::normalize_wrapped_single_line(input, window, cx);
+                                    }
+                                    cx.notify();
+                                }
+                            },
+                        )
+                        .detach();
+                    }
                     crate::PluginConfigInput::Textarea(entity)
                 };
                 (key.to_owned(), input)
             })
             .collect();
         self.plugin_secret_visible.clear();
+        // Each editor owns its subscriptions. Reopening a plugin drops the old listeners.
+        self.plugin_config = ui::wrapped_input(window, cx, 4, 20, "{}");
+        if lyrico {
+            let mut defaults = serde_json::json!({});
+            lyrico_form::prepare(manifest, &mut defaults);
+            cx.subscribe_in(
+                &self.plugin_config,
+                window,
+                move |this, input, event: &InputEvent, window, cx| {
+                    if !matches!(event, InputEvent::Change) || input != &this.plugin_config {
+                        return;
+                    }
+                    let Ok(Value::Object(mut raw)) = serde_json::from_str(&input.read(cx).value())
+                    else {
+                        return;
+                    };
+                    // Keep local form edits ahead of JSON, but let valid JSON drive untouched controls
+                    // and their dependencies immediately, even when a key is reset to its default.
+                    for (key, field) in &this.plugin_field_inputs {
+                        let next = raw
+                            .entry(key.as_str())
+                            .or_insert_with(|| defaults[key].clone());
+                        let previous = &this.plugin_config_baseline[key];
+                        if next != previous && field.value(cx) == config_field_text(previous) {
+                            field.set_value(config_field_text(next), window, cx);
+                        }
+                    }
+                    this.plugin_config_baseline = Value::Object(raw);
+                    cx.notify();
+                },
+            )
+            .detach();
+        }
         self.update_plugin_config_baseline(config, window, cx);
     }
 
@@ -89,7 +159,8 @@ impl MusicDesk {
         self.plugin_config_baseline = config;
     }
 
-    fn collect_plugin_config(&self, manifest: &Value, cx: &Context<Self>) -> Result<Value> {
+    fn collect_plugin_config(&self, plugin: &super::Plugin, cx: &Context<Self>) -> Result<Value> {
+        let manifest = &plugin.manifest;
         let raw = self.plugin_config.read(cx).value();
         let mut config: Value = serde_json::from_str(&raw).map_err(|error| {
             anyhow::anyhow!(
@@ -101,6 +172,13 @@ impl MusicDesk {
         let Some(values) = config.as_object_mut() else {
             bail!("高级 JSON 参数必须是对象");
         };
+        if plugin.kind == super::Kind::Lyrico {
+            return lyrico_form::collect(manifest, config, &self.plugin_config_baseline, |key| {
+                self.plugin_field_inputs
+                    .get(key)
+                    .map(|input| input.value(cx))
+            });
+        }
         for (key, field) in config_fields(manifest) {
             let baseline = &self.plugin_config_baseline[key];
             let title = config_field_title(key, field);
@@ -153,34 +231,167 @@ impl MusicDesk {
         Ok(config)
     }
 
-    fn render_plugin_config(&self, plugin: &super::Plugin, cx: &mut Context<Self>) -> Div {
-        let all_fields: Vec<_> = config_fields(&plugin.manifest).collect();
-        let has_fields = !all_fields.is_empty();
-        let mut general_rows: Vec<AnyElement> = Vec::new();
-        let mut advanced_rows: Vec<AnyElement> = Vec::new();
-        let mut adv_customized = 0usize;
-
-        for (key, field) in all_fields {
-            let Some(input) = self.plugin_field_inputs.get(key) else {
-                continue;
-            };
-            let visible = self.plugin_secret_visible.contains(key);
-            let toggle_key = key.to_owned();
-            let title = config_field_title(key, field);
-            let required = field["required"].as_bool().unwrap_or(false);
-            let has_default = !field["defaultValue"].is_null()
-                && !field["defaultValue"]
-                    .as_str()
-                    .is_some_and(|s| s.trim().is_empty());
-            let is_advanced =
-                field["advanced"].as_bool().unwrap_or(false) && (!required || has_default);
-            if is_advanced {
-                let current = input.value(cx);
-                let default_text = config_field_text(&field["defaultValue"]);
-                if current.as_str() != default_text {
-                    adv_customized += 1;
-                }
+    fn render_lyrico_dropdown(
+        &self,
+        plugin_id: &str,
+        key: &str,
+        field: &Value,
+        current: String,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut choices = Vec::new();
+        let mut selected = None;
+        for (value, label, summary) in lyrico_form::options(field) {
+            if value == current {
+                selected = Some(label.to_owned());
             }
+            let caption = match summary {
+                Some(summary) => format!("{label} · {summary}"),
+                None => label.to_owned(),
+            };
+            choices.push((value.to_owned(), caption));
+        }
+        if choices.is_empty() {
+            return crate::workspace::label("暂无可用选项").into_any_element();
+        }
+        if !field["required"].as_bool().unwrap_or(false)
+            && !choices.iter().any(|(value, _)| value.is_empty())
+        {
+            choices.insert(0, (String::new(), "不选择".into()));
+        }
+        let label = selected.unwrap_or_else(|| {
+            if current.is_empty() {
+                "请选择"
+            } else {
+                "选项已失效"
+            }
+            .to_owned()
+        });
+        let handle = cx.weak_entity();
+        let key = key.to_owned();
+        let plugin_id = plugin_id.to_owned();
+        ui::SelectButton::new(
+            SharedString::from(format!("plugin-dropdown:{plugin_id}:{key}")),
+            label,
+        )
+        .min_w_0()
+        .max_w(px(220.))
+        .popup_menu(move |mut menu, _, _| {
+            menu = menu.max_h(px(320.)).scrollable(true);
+            for (value, caption) in &choices {
+                let handle = handle.clone();
+                let key = key.clone();
+                let plugin_id = plugin_id.clone();
+                let value = value.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(caption.clone())
+                        .checked(value == current)
+                        .on_click(move |_, window, cx| {
+                            let _ = handle.update(cx, |this, cx| {
+                                if this.plugin_selected.as_ref() == Some(&plugin_id)
+                                    && let Some(input) = this.plugin_field_inputs.get(&key)
+                                {
+                                    input.set_value(value.clone(), window, cx);
+                                    cx.notify();
+                                }
+                            });
+                        }),
+                );
+            }
+            menu
+        })
+        .into_any_element()
+    }
+
+    fn render_plugin_text_input(
+        &self,
+        plugin_id: &str,
+        key: &str,
+        input: &crate::PluginConfigInput,
+        secret: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        div()
+            .flex()
+            .min_w_0()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .when(secret, |d| {
+                        d.children(ui::layout_probe(format!("plugin-secret-input:{key}")))
+                    })
+                    .child(input.render()),
+            )
+            .when(secret, |row| {
+                let visible = self.plugin_secret_visible.contains(key);
+                let key = key.to_owned();
+                row.child(
+                    ui::icon_button_active(
+                        SharedString::from(format!("plugin-secret:{plugin_id}:{key}")),
+                        if visible { "eye-off" } else { "eye" },
+                        if visible {
+                            "隐藏明文"
+                        } else {
+                            "显示明文"
+                        },
+                        visible,
+                    )
+                    .size(px(ui::metrics::CONTROL_H))
+                    .children(ui::layout_probe(format!("plugin-secret-toggle:{key}")))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let masked = this.plugin_secret_visible.remove(&key);
+                        if !masked {
+                            this.plugin_secret_visible.insert(key.clone());
+                        }
+                        if let Some(input) = this.plugin_field_inputs.get(&key) {
+                            input.set_masked(masked, window, cx);
+                        }
+                        cx.notify();
+                    })),
+                )
+            })
+    }
+
+    fn render_lyrico_groups(
+        &self,
+        plugin: &super::Plugin,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let mut groups: Vec<(&str, Vec<AnyElement>)> = Vec::new();
+        let mut group_index = std::collections::HashMap::new();
+        for (key, field) in config_fields(&plugin.manifest) {
+            if !lyrico_form::visible(field, |name| {
+                self.plugin_field_inputs
+                    .get(name)
+                    .map(|input| input.value(cx))
+            }) {
+                continue;
+            }
+            let kind = field["type"].as_str().unwrap_or_default();
+            let title = lyrico_form::title(key, field);
+            let required = kind != "markdown" && field["required"].as_bool().unwrap_or(false);
+            let heading = div()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    crate::workspace::label(if required {
+                        format!("{title} *")
+                    } else {
+                        title.to_owned()
+                    })
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(ui::tokens::text()),
+                )
+                .when_some(lyrico_form::text(&field["summary"]), |d, summary| {
+                    d.child(crate::workspace::label(summary.to_owned()))
+                });
             let row = div()
                 .id(SharedString::from(format!(
                     "plugin-field:{}:{key}",
@@ -189,60 +400,131 @@ impl MusicDesk {
                 .w_full()
                 .min_w_0()
                 .flex()
-                .flex_col()
-                .gap_1()
-                .child(crate::workspace::label(if required {
-                    format!("{title} *")
-                } else {
-                    title.to_owned()
-                }))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(div().flex_1().min_w_0().child(input.render()))
-                        .when(config_field_secret(field), |d| {
-                            d.child(
-                                ui::icon_button_active(
-                                    SharedString::from(format!(
-                                        "plugin-secret:{}:{key}",
-                                        plugin.id
-                                    )),
-                                    if visible { "eye-off" } else { "eye" },
-                                    if visible {
-                                        "隐藏明文"
-                                    } else {
-                                        "显示明文"
-                                    },
-                                    visible,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| {
-                                        let masked =
-                                            if this.plugin_secret_visible.remove(&toggle_key) {
-                                                true
-                                            } else {
-                                                this.plugin_secret_visible
-                                                    .insert(toggle_key.clone());
-                                                false
-                                            };
-                                        if let Some(input) =
-                                            this.plugin_field_inputs.get(&toggle_key)
-                                        {
-                                            input.set_masked(masked, window, cx);
-                                        }
-                                        cx.notify();
-                                    },
-                                )),
+                .p_3();
+            let row = if kind == "markdown" {
+                let body = field["defaultValue"].as_str().unwrap_or_default();
+                row.flex_col()
+                    .gap_1()
+                    .child(heading)
+                    .when(!body.is_empty(), |d| {
+                        // Manifest help is static. Never open links or load plugin-supplied images.
+                        d.child(
+                            TextView::markdown(
+                                SharedString::from(format!("plugin-help:{}:{key}", plugin.id)),
+                                body.to_owned(),
                             )
-                        }),
-                )
-                .into_any_element();
-            if is_advanced {
-                advanced_rows.push(row);
+                            .selectable(true)
+                            .link(|_, _| None)
+                            .image_source(|_| ImageSource::from("icons/image.svg")),
+                        )
+                    })
             } else {
-                general_rows.push(row);
+                let Some(input) = self.plugin_field_inputs.get(key) else {
+                    continue;
+                };
+                let secret = config_field_secret(field);
+                if !secret && matches!(kind, "switch" | "dropdown") {
+                    let current = input.value(cx);
+                    let control = if kind == "switch" {
+                        let enabled = current == "true";
+                        let key = key.to_owned();
+                        ui::switch(
+                            SharedString::from(format!("plugin-switch:{}:{key}", plugin.id)),
+                            enabled,
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if let Some(input) = this.plugin_field_inputs.get(&key) {
+                                input.set_value((!enabled).to_string(), window, cx);
+                                cx.notify();
+                            }
+                        }))
+                        .into_any_element()
+                    } else {
+                        self.render_lyrico_dropdown(&plugin.id, key, field, current, cx)
+                    };
+                    row.items_center()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(heading.flex_1().min_w(px(120.)))
+                        .child(
+                            div()
+                                .relative()
+                                .ml_auto()
+                                .max_w_full()
+                                .children(ui::layout_probe(format!("plugin-option:{key}")))
+                                .child(control),
+                        )
+                } else {
+                    row.flex_col()
+                        .gap_1()
+                        .child(heading)
+                        .child(self.render_plugin_text_input(&plugin.id, key, input, secret, cx))
+                }
+            };
+            let group = lyrico_form::text(&field["group"]).unwrap_or("基础");
+            let index = *group_index.entry(group).or_insert_with(|| {
+                groups.push((group, Vec::new()));
+                groups.len() - 1
+            });
+            groups[index].1.push(row.into_any_element());
+        }
+        groups
+            .into_iter()
+            .map(|(name, rows)| ui::components::group(Some(name), rows).into_any_element())
+            .collect()
+    }
+
+    fn render_plugin_config(&self, plugin: &super::Plugin, cx: &mut Context<Self>) -> Div {
+        let has_fields = config_fields(&plugin.manifest).next().is_some();
+        let mut general_rows = Vec::new();
+        let mut advanced_rows = Vec::new();
+        let mut adv_customized = 0usize;
+        if plugin.kind == super::Kind::Lyrico {
+            general_rows = self.render_lyrico_groups(plugin, cx);
+        } else {
+            for (key, field) in config_fields(&plugin.manifest) {
+                let Some(input) = self.plugin_field_inputs.get(key) else {
+                    continue;
+                };
+                let title = config_field_title(key, field);
+                let required = field["required"].as_bool().unwrap_or(false);
+                let has_default = !field["defaultValue"].is_null()
+                    && !field["defaultValue"]
+                        .as_str()
+                        .is_some_and(|s| s.trim().is_empty());
+                let is_advanced =
+                    field["advanced"].as_bool().unwrap_or(false) && (!required || has_default);
+                let row = div()
+                    .id(SharedString::from(format!(
+                        "plugin-field:{}:{key}",
+                        plugin.id
+                    )))
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(crate::workspace::label(if required {
+                        format!("{title} *")
+                    } else {
+                        title.to_owned()
+                    }))
+                    .child(self.render_plugin_text_input(
+                        &plugin.id,
+                        key,
+                        input,
+                        config_field_secret(field),
+                        cx,
+                    ))
+                    .into_any_element();
+                if is_advanced {
+                    if input.value(cx) != config_field_text(&field["defaultValue"]) {
+                        adv_customized += 1;
+                    }
+                    advanced_rows.push(row);
+                } else {
+                    general_rows.push(row);
+                }
             }
         }
 
@@ -386,6 +668,7 @@ impl MusicDesk {
                             "refresh-cw",
                             "更新此来源",
                         )
+                        .size(px(ui::metrics::CONTROL_H))
                         .when(!self.plugin_busy, |d| {
                             d.on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
@@ -437,10 +720,74 @@ impl MusicDesk {
             this.plugin_subscription.update(cx, |s, cx| {
                 s.set_value(p.subscription.clone().unwrap_or_default(), window, cx)
             });
-            this.load_plugin_config_inputs(&p.manifest, super::config_for(&p), window, cx);
+            let config = super::config_for(&p);
+            this.load_plugin_config_inputs(&p, config, window, cx);
             this.plugin_show_raw_json = config_fields(&p.manifest).next().is_none();
             this.navigate_settings(SettingsPage::PluginDetails, cx);
         }))
+    }
+
+    fn render_plugin_subscription_address(
+        &self,
+        plugin_id: String,
+        suggested_url: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use crate::packages::{self, PluginSubscriptionChange};
+        let save = ui::icon_button("plugin-subscription-save", "save", "保存订阅地址")
+            .size(px(ui::metrics::CONTROL_H))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                ui::normalize_wrapped_single_line(&this.plugin_subscription, window, cx);
+                let address = this.plugin_subscription.read(cx).value().trim().to_owned();
+                this.settings_status = packages::set_plugin_subscription(
+                    &plugin_id,
+                    PluginSubscriptionChange::Address(address),
+                )
+                .map(|_| "订阅地址已更新".into())
+                .unwrap_or_else(|error| super::diagnostic(&error));
+                cx.notify();
+            }));
+        let address = div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(ui::form_input(&self.plugin_subscription)),
+            )
+            .child(save);
+        let suggestion =
+            suggested_url.filter(|_| self.plugin_subscription.read(cx).value().trim().is_empty());
+        ui::row(
+            "订阅地址",
+            None,
+            div()
+                .w(px((self.workspace_width * 0.5).clamp(140., 340.)))
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(address)
+                .when_some(suggestion, |d, url| {
+                    d.child(
+                        ui::button("plugin-use-update-url", "使用插件更新地址")
+                            .self_end()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.plugin_subscription.update(cx, |input, cx| {
+                                    input.set_value(url.clone(), window, cx);
+                                });
+                                this.settings_status =
+                                    "地址已填入，点击地址旁的保存按钮后生效".into();
+                                cx.notify();
+                            })),
+                    )
+                }),
+        )
+        .into_any_element()
     }
 
     pub(crate) fn render_plugin_details(&self, cx: &mut Context<Self>) -> Div {
@@ -457,11 +804,23 @@ impl MusicDesk {
         let rename_id = id.clone();
         let reset_name_id = id.clone();
         let original_name = p.name.clone();
-        let shared_subscription = p
-            .subscription
-            .as_ref()
-            .and_then(|_| packages::shared_plugin_subscription_owner(&id));
-        let has_subscription = p.subscription.is_some() && shared_subscription.is_none();
+        let suggested_url = if p.kind == super::Kind::Lyrico
+            && p.subscription
+                .as_deref()
+                .is_none_or(|url| url.trim().is_empty())
+        {
+            lyrico_form::update_url(&p.manifest).map(str::to_owned)
+        } else {
+            None
+        };
+        let shared_subscription = if p.subscription.is_some() || suggested_url.is_some() {
+            packages::shared_plugin_subscription_owner(&id)
+        } else {
+            None
+        };
+        let has_subscription =
+            p.subscription.is_some() && suggested_url.is_none() && shared_subscription.is_none();
+        let can_fill_url = suggested_url.is_some() && shared_subscription.is_none();
         let auto = id.clone();
         let auto_update = p.auto_update;
         let remove = p.clone();
@@ -714,7 +1073,7 @@ impl MusicDesk {
                                 div()
                                     .flex_1()
                                     .min_w(px(82.))
-                                    .child(TextInput::new(&self.plugin_rename)),
+                                    .child(ui::form_input(&self.plugin_rename)),
                             )
                             .child(
                                 ui::icon_button_primary(
@@ -723,8 +1082,10 @@ impl MusicDesk {
                                     "保存插件显示名称",
                                     true,
                                 )
+                                .size(px(ui::metrics::CONTROL_H))
                                 .on_click(cx.listener(
-                                    move |this, _, _, cx| {
+                                    move |this, _, window, cx| {
+                                        ui::normalize_wrapped_single_line(&this.plugin_rename, window, cx);
                                         let next =
                                             this.plugin_rename.read(cx).value().trim().to_owned();
                                         this.settings_status =
@@ -741,6 +1102,7 @@ impl MusicDesk {
                                     "refresh-cw",
                                     "恢复插件原名",
                                 )
+                                .size(px(ui::metrics::CONTROL_H))
                                 .on_click(cx.listener(
                                     move |this, _, window, cx| {
                                         this.plugin_rename.update(cx, |s, cx| {
@@ -805,10 +1167,10 @@ impl MusicDesk {
                     })),
                 )
             })
-            .when(has_subscription, |d| {
-                d.child(ui::group(
-                    Some("订阅更新"),
-                    vec![
+            .when(has_subscription || can_fill_url, |d| {
+                let mut rows = Vec::new();
+                if has_subscription {
+                    rows.push(
                         ui::row(
                             "自动检查更新",
                             Some("按订阅地址获取插件更新".into()),
@@ -825,73 +1187,31 @@ impl MusicDesk {
                             )),
                         )
                         .into_any_element(),
-                        ui::row(
-                            "订阅地址",
-                            None,
-                            div()
-                                .w(px((self.workspace_width * 0.5).clamp(140., 340.)))
-                                .min_w_0()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .child(TextInput::new(&self.plugin_subscription)),
-                                )
-                                .child(
-                                    ui::icon_button(
-                                        "plugin-subscription-save",
-                                        "save",
-                                        "保存订阅地址",
-                                    )
-                                    .on_click(cx.listener({
-                                        let subscription_id = id.clone();
-                                        move |this, _, window, cx| {
-                                            ui::normalize_wrapped_single_line(
-                                                &this.plugin_subscription,
-                                                window,
-                                                cx,
-                                            );
-                                            let value = this
-                                                .plugin_subscription
-                                                .read(cx)
-                                                .value()
-                                                .trim()
-                                                .to_owned();
-                                            this.settings_status =
-                                                packages::set_plugin_subscription(
-                                                    &subscription_id,
-                                                    PluginSubscriptionChange::Address(value),
-                                                )
-                                                .map(|_| "订阅地址已更新".into())
-                                                .unwrap_or_else(|error| super::diagnostic(&error));
-                                            cx.notify();
-                                        }
-                                    })),
-                                ),
-                        )
-                        .into_any_element(),
+                    );
+                }
+                rows.push(self.render_plugin_subscription_address(id.clone(), suggested_url, cx));
+                if has_subscription {
+                    rows.push(
                         ui::row(
                             "检查间隔（小时）",
                             Some("1–8760 小时；程序运行时检查".into()),
-                            div()
-                                .w(px(100.))
-                                .child(TextInput::new(&self.plugin_interval)),
+                            div().w(px(100.)).child(ui::form_input(&self.plugin_interval)),
                         )
                         .into_any_element(),
-                    ],
-                ))
+                    );
+                }
+                d.child(ui::group(Some("订阅更新"), rows))
             })
             .child(self.render_plugin_config(&p, cx))
             .child(
                 div()
                     .flex()
+                    .items_center()
                     .justify_end()
                     .gap_2()
                     .child(
                         ui::icon_button("remove-plugin", "trash-2", "移除来源与已保存参数")
+                            .size(px(ui::metrics::CONTROL_H))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.request_plugin_delete(&remove, cx);
                             })),
@@ -902,7 +1222,7 @@ impl MusicDesk {
                             .children(ui::layout_probe("plugin-config-save"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let result = (|| -> Result<Value> {
-                                    let config = this.collect_plugin_config(&p.manifest, cx)?;
+                                    let config = this.collect_plugin_config(&p, cx)?;
                                     let hours = if has_subscription {
                                         let hours = this
                                             .plugin_interval
@@ -1450,6 +1770,10 @@ impl MusicDesk {
                 let down = order.clone();
                 let toggle = key.clone();
                 let controls = div()
+                    .relative()
+                    .when(position < 2, |d| {
+                        d.children(ui::layout_probe(format!("source-controls-{position}")))
+                    })
                     .flex_none()
                     .flex()
                     .items_center()
@@ -1461,7 +1785,12 @@ impl MusicDesk {
                             "arrow-up",
                             "提高优先级",
                         )
-                        .when(position == 0, |d| d.opacity(0.25).cursor_default())
+                        .size(px(ui::metrics::CONTROL_H))
+                        .when(position == 0, |d| {
+                            d.children(ui::layout_probe("source-move-up"))
+                                .opacity(0.25)
+                                .cursor_default()
+                        })
                         .when(position > 0, |d| {
                             d.on_click(cx.listener(move |this, _, _, cx| {
                                 let mut next = up.clone();
@@ -1476,6 +1805,10 @@ impl MusicDesk {
                             "arrow-down",
                             "降低优先级",
                         )
+                        .size(px(ui::metrics::CONTROL_H))
+                        .when(position == 0, |d| {
+                            d.children(ui::layout_probe("source-move-down"))
+                        })
                         .when(position + 1 == order.len(), |d| {
                             d.opacity(0.25).cursor_default()
                         })
@@ -1488,73 +1821,82 @@ impl MusicDesk {
                         }),
                     )
                     .child(
-                        div().pl(px(4.)).child(
-                            ui::switch(
-                                ElementId::Name(format!("source-{cap}-{key}-on").into()),
-                                enabled,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    if let Some(i) = builtin {
-                                        match cap {
-                                            "musicUrl" => {
-                                                this.toggle_source(i, cx);
-                                                return;
-                                            }
-                                            "getLyrics" => this.settings.lyric_sources.toggle(i),
-                                            "searchCovers" => {
-                                                let key = format!("searchCovers:{toggle}");
-                                                if change(|c| {
-                                                    if c.disabled_sources.contains(&key) {
-                                                        c.disabled_sources.retain(|v| v != &key);
-                                                    } else {
-                                                        c.disabled_sources.push(key);
-                                                    }
-                                                })
-                                                .is_err()
-                                                {
-                                                    this.settings_status = "保存失败".into();
+                        div()
+                            .relative()
+                            .pl(px(4.))
+                            .when(position == 0, |d| {
+                                d.children(ui::layout_probe("source-enable"))
+                            })
+                            .child(
+                                ui::switch(
+                                    ElementId::Name(format!("source-{cap}-{key}-on").into()),
+                                    enabled,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        if let Some(i) = builtin {
+                                            match cap {
+                                                "musicUrl" => {
+                                                    this.toggle_source(i, cx);
+                                                    return;
                                                 }
-                                                cx.notify();
-                                                return;
+                                                "getLyrics" => {
+                                                    this.settings.lyric_sources.toggle(i)
+                                                }
+                                                "searchCovers" => {
+                                                    let key = format!("searchCovers:{toggle}");
+                                                    if change(|c| {
+                                                        if c.disabled_sources.contains(&key) {
+                                                            c.disabled_sources
+                                                                .retain(|v| v != &key);
+                                                        } else {
+                                                            c.disabled_sources.push(key);
+                                                        }
+                                                    })
+                                                    .is_err()
+                                                    {
+                                                        this.settings_status = "保存失败".into();
+                                                    }
+                                                    cx.notify();
+                                                    return;
+                                                }
+                                                _ => this.settings.tag_sources.toggle(i),
                                             }
-                                            _ => this.settings.tag_sources.toggle(i),
-                                        }
-                                        this.persist_preferences(cx);
-                                    } else if let Some((pid, code)) =
-                                        super::split_sub_source_key(&toggle)
-                                    {
-                                        let pid = pid.to_owned();
-                                        let code = code.to_owned();
-                                        if change(|c| {
-                                            if let Some(p) =
-                                                c.plugins.iter_mut().find(|p| p.id == pid)
-                                            {
-                                                p.toggle_sub_source(&code);
-                                            }
-                                        })
-                                        .is_err()
+                                            this.persist_preferences(cx);
+                                        } else if let Some((pid, code)) =
+                                            super::split_sub_source_key(&toggle)
                                         {
-                                            this.settings_status = "保存失败".into();
-                                        }
-                                        cx.notify();
-                                    } else {
-                                        if change(|c| {
-                                            if let Some(p) =
-                                                c.plugins.iter_mut().find(|p| p.id == toggle)
+                                            let pid = pid.to_owned();
+                                            let code = code.to_owned();
+                                            if change(|c| {
+                                                if let Some(p) =
+                                                    c.plugins.iter_mut().find(|p| p.id == pid)
+                                                {
+                                                    p.toggle_sub_source(&code);
+                                                }
+                                            })
+                                            .is_err()
                                             {
-                                                p.toggle_source(cap);
+                                                this.settings_status = "保存失败".into();
                                             }
-                                        })
-                                        .is_err()
-                                        {
-                                            this.settings_status = "保存失败".into();
+                                            cx.notify();
+                                        } else {
+                                            if change(|c| {
+                                                if let Some(p) =
+                                                    c.plugins.iter_mut().find(|p| p.id == toggle)
+                                                {
+                                                    p.toggle_source(cap);
+                                                }
+                                            })
+                                            .is_err()
+                                            {
+                                                this.settings_status = "保存失败".into();
+                                            }
+                                            cx.notify();
                                         }
-                                        cx.notify();
-                                    }
-                                },
-                            )),
-                        ),
+                                    },
+                                )),
+                            ),
                     );
                 div()
                     .id(ElementId::Name(format!("source-row-{cap}-{key}").into()))

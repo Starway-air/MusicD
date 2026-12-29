@@ -6,7 +6,7 @@ use super::{
 use crate::{MusicDesk, Page, overlays::Overlay, plugins, preferences::SettingsPage, ui};
 use gpui::{prelude::*, *};
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::{StyledExt, input::TextInput, scroll::ScrollbarAxis};
+use gpui_component::{StyledExt, scroll::ScrollbarAxis};
 
 pub(crate) struct PackageUiState {
     pub(crate) import_input: Entity<crate::WrappedInputState>,
@@ -726,6 +726,7 @@ impl MusicDesk {
     }
 
     pub(crate) fn open_unified_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.market.cancel_download();
         if !self.package_import_busy {
             self.package_ui.clear_import_stage();
             self.package_ui
@@ -911,7 +912,7 @@ impl MusicDesk {
                 match result {
                     Ok((outcome, workbench)) => {
                         if workbench.generation >= this.workbench_state.generation {
-                            this.workbench_state = workbench;
+                            this.replace_workbench_state(workbench);
                         }
                         let message = if outcome.installed_plugins
                             + outcome.installed_actions
@@ -1073,7 +1074,7 @@ impl MusicDesk {
                 match result {
                     Ok(Ok(summary)) => {
                         if summary.updated_items > 0 {
-                            this.workbench_state = crate::workbench::load_state();
+                            this.replace_workbench_state(crate::workbench::load_state());
                         }
                         let mut message = format!(
                             "检查了 {} 个订阅包，更新 {} 项",
@@ -1131,7 +1132,7 @@ impl MusicDesk {
                 match result {
                     Ok(Ok(sync)) => {
                         if sync.updated_actions > 0 || sync.updated_workflows > 0 {
-                            this.workbench_state = crate::workbench::load_state();
+                            this.replace_workbench_state(crate::workbench::load_state());
                         }
                         if let Some(error) = sync.error {
                             let message = format!("更新失败，已保留旧版：{error}");
@@ -1431,7 +1432,7 @@ impl MusicDesk {
                                 .child("订阅链接或脚本 / JSON 内容"),
                         )
                         .child(
-                            TextInput::new(&self.package_ui.import_input).w_full().min_w_0(),
+                            ui::form_input(&self.package_ui.import_input).w_full().min_w_0(),
                         ),
                 )
                 .when(busy, |d| {
@@ -2370,12 +2371,14 @@ impl MusicDesk {
                                     "导入扩展包 / 订阅",
                                     true,
                                 )
+                                .children(ui::layout_probe("packages-import"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.open_unified_import(window, cx);
                                 })),
                             )
                             .child(
-                                Self::bulk_export_button("packages-bulk-export", cx),
+                                Self::bulk_export_button("packages-bulk-export", cx)
+                                    .children(ui::layout_probe("packages-export")),
                             )
                             .child(
                                 ui::icon_button(
@@ -2387,6 +2390,7 @@ impl MusicDesk {
                                         "检查全部订阅更新"
                                     },
                                 )
+                                .children(ui::layout_probe("packages-sync"))
                                 .when(!busy && sub_count > 0, |d| {
                                     d.on_click(cx.listener(|this, _, _, cx| {
                                         this.trigger_sync_all_packages(cx);
@@ -2522,17 +2526,17 @@ impl MusicDesk {
                 .border_color(ui::tokens::accent_line())
                 .bg(ui::tokens::card())
                 .flex()
-                .items_center()
+                .items_start()
                 .gap(px(8.))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(TextInput::new(&self.plugin_package_rename_input).min_h(px(32.))),
+                        .child(ui::form_input(&self.plugin_package_rename_input)),
                 )
                 .child(
                     ui::icon_button_primary(("pkg-rename-save", index), "check", "保存名称", true)
-                        .size(px(32.))
+                        .size(px(ui::metrics::CONTROL_H))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             let _ = ui::normalize_wrapped_single_line(
                                 &this.plugin_package_rename_input,
@@ -2565,7 +2569,7 @@ impl MusicDesk {
                 )
                 .child(
                     ui::icon_button(("pkg-rename-cancel", index), "x", "取消重命名")
-                        .size(px(32.))
+                        .size(px(ui::metrics::CONTROL_H))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.plugin_editing_package = None;
                             cx.notify();
@@ -2731,63 +2735,68 @@ impl MusicDesk {
         let export_key = key.clone();
         let uninstall_key = key.clone();
 
-        let mut basic_rows: Vec<AnyElement> =
-            vec![
-                ui::row(
-                    "显示名称",
-                    Some("自定义显示名称，留空恢复默认".into()),
-                    div()
-                        .w(px((self.workspace_width * 0.4).clamp(150., 300.)))
-                        .min_w_0()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(div().flex_1().min_w(px(85.)).child(
-                            TextInput::new(&self.plugin_package_rename_input).min_h(px(30.)),
-                        ))
-                        .child(
-                            ui::icon_button_primary(
-                                "pkg-detail-rename-save",
-                                "check",
-                                "保存名称",
-                                true,
-                            )
-                            .size(px(30.))
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| {
-                                    let _ = ui::normalize_wrapped_single_line(
-                                        &this.plugin_package_rename_input,
-                                        window,
-                                        cx,
-                                    );
-                                    let next = this
-                                        .plugin_package_rename_input
-                                        .read(cx)
-                                        .value()
-                                        .trim()
-                                        .to_string();
-                                    match super::rename_package_unified(&rename_key, &next) {
-                                        Ok(()) => {
-                                            let msg = if next.is_empty() {
-                                                "已恢复默认名称".into()
-                                            } else {
-                                                format!("已重命名为「{next}」")
-                                            };
-                                            this.settings_status = msg.clone();
-                                            this.show_toast(&msg, false, cx);
-                                        }
-                                        Err(err) => {
-                                            this.settings_status = format!("重命名失败：{err:#}");
-                                        }
+        let mut basic_rows: Vec<AnyElement> = vec![
+            ui::row(
+                "显示名称",
+                Some("自定义显示名称，留空恢复默认".into()),
+                div()
+                    .w(px((self.workspace_width * 0.4).clamp(150., 300.)))
+                    .min_w_0()
+                    .flex()
+                    .flex_wrap()
+                    .items_start()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(85.))
+                            .relative()
+                            .children(ui::layout_probe("package-rename-input"))
+                            .child(ui::form_input(&self.plugin_package_rename_input)),
+                    )
+                    .child(
+                        ui::icon_button_primary(
+                            "pkg-detail-rename-save",
+                            "check",
+                            "保存名称",
+                            true,
+                        )
+                        .size(px(ui::metrics::CONTROL_H))
+                        .children(ui::layout_probe("package-rename-save"))
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                let _ = ui::normalize_wrapped_single_line(
+                                    &this.plugin_package_rename_input,
+                                    window,
+                                    cx,
+                                );
+                                let next = this
+                                    .plugin_package_rename_input
+                                    .read(cx)
+                                    .value()
+                                    .trim()
+                                    .to_string();
+                                match super::rename_package_unified(&rename_key, &next) {
+                                    Ok(()) => {
+                                        let msg = if next.is_empty() {
+                                            "已恢复默认名称".into()
+                                        } else {
+                                            format!("已重命名为「{next}」")
+                                        };
+                                        this.settings_status = msg.clone();
+                                        this.show_toast(&msg, false, cx);
                                     }
-                                    cx.notify();
-                                },
-                            )),
-                        ),
-                )
-                .into_any_element(),
-            ];
+                                    Err(err) => {
+                                        this.settings_status = format!("重命名失败：{err:#}");
+                                    }
+                                }
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            )
+            .into_any_element(),
+        ];
 
         if has_plugins {
             basic_rows.push(
@@ -3011,10 +3020,11 @@ impl MusicDesk {
                         .child(
                             div()
                                 .w(px(80.))
-                                .child(TextInput::new(&self.plugin_interval)),
+                                .child(ui::form_input(&self.plugin_interval)),
                         )
                         .child(
                             ui::icon_button("pkg-detail-save-interval", "save", "保存更新间隔")
+                                .size(px(ui::metrics::CONTROL_H))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     match this
                                         .plugin_interval

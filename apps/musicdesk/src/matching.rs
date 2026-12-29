@@ -265,6 +265,16 @@ pub async fn search_candidates_stream(
     settings: &AppSettings,
     updates: Option<tokio::sync::mpsc::UnboundedSender<Vec<Song>>>,
 ) -> Result<Vec<Song>> {
+    search_candidates_for_song(provider, keyword, settings, updates, None).await
+}
+
+pub(crate) async fn search_candidates_for_song(
+    provider: &ChkszProvider,
+    keyword: &str,
+    settings: &AppSettings,
+    updates: Option<tokio::sync::mpsc::UnboundedSender<Vec<Song>>>,
+    target: Option<&Song>,
+) -> Result<Vec<Song>> {
     let keyword = normalize_candidate_query(keyword);
     let keyword = keyword.as_str();
     let mut scoped = settings.clone();
@@ -303,7 +313,8 @@ pub async fn search_candidates_stream(
         },
         async {
             if updates.is_some() {
-                crate::plugins::bridge::search_tags_stream(keyword, cap, updates.clone()).await
+                crate::plugins::bridge::search_tags_for_song(keyword, cap, updates.clone(), target)
+                    .await
             } else {
                 crate::plugins::search_tags(keyword, cap).await
             }

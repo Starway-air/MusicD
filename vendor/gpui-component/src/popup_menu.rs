@@ -1,5 +1,8 @@
-use crate::{menu::PopupMenu, popover::Popover, Selectable};
-use gpui::{Anchor, Context, ElementId, InteractiveElement, IntoElement, Styled, Window};
+use crate::{Selectable, menu::PopupMenu, popover::Popover};
+use gpui::{
+    Anchor, Context, DismissEvent, ElementId, Focusable, InteractiveElement, IntoElement, Styled,
+    Window,
+};
 
 pub use crate::menu::PopupMenuItem;
 
@@ -21,6 +24,7 @@ pub trait PopupMenuExt: Styled + Selectable + InteractiveElement + IntoElement +
         let state_id: ElementId = format!("popup-menu:{id:?}").into();
         Popover::new(state_id.clone())
             .appearance(false)
+            .overlay_closable(false)
             .trigger(self)
             .trigger_style(style)
             .anchor(anchor)
@@ -31,10 +35,27 @@ pub trait PopupMenuExt: Styled + Selectable + InteractiveElement + IntoElement +
                 match state.read(cx).clone() {
                     Some(menu) => menu,
                     None => {
-                        let menu = PopupMenu::build(window, cx, |menu, window, cx| {
-                            f(menu, window, cx)
-                        });
+                        let menu =
+                            PopupMenu::build(window, cx, |menu, window, cx| f(menu, window, cx));
                         state.update(cx, |current, _| *current = Some(menu.clone()));
+                        menu.focus_handle(cx).focus(window, cx);
+                        // PopupMenu owns outside-click and keyboard dismissal. Its
+                        // items capture the current selection, so reuse only while open.
+                        let popover = cx.entity().downgrade();
+                        let state = state.downgrade();
+                        window
+                            .subscribe(&menu, cx, move |sender, _: &DismissEvent, window, cx| {
+                                let closed = state
+                                    .update(cx, |current, _| {
+                                        current.take_if(|active| *active == sender).is_some()
+                                    })
+                                    .unwrap_or(false);
+                                if closed {
+                                    _ = popover
+                                        .update(cx, |popover, cx| popover.dismiss(window, cx));
+                                }
+                            })
+                            .detach();
                         menu
                     }
                 }

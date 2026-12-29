@@ -2,7 +2,7 @@
 use crate::workspace::{label, line, surface};
 use crate::*;
 use gpui::{prelude::*, *};
-use gpui_component::input::TextInput;
+use gpui_component::scroll::ScrollableElement;
 /// Small caps-style section label used inside tool dialogs.
 fn calibration_section(text: &'static str) -> gpui::Div {
     gpui::div()
@@ -123,6 +123,8 @@ impl MusicDesk {
     pub(crate) fn render_lyric_structure(&self, cx: &mut Context<Self>) -> AnyElement {
         let entries = ttml_editor::entries(&self.lyric_document.render(lyrics::Output::Ttml))
             .unwrap_or_default();
+        let narrow = self.workspace_width < 640.;
+        let indent = if narrow { 8 } else { 14 };
         let entity = cx.entity();
         let list = uniform_list("ttml-tree", entries.len(), move |range, _, cx| {
             entity.update(cx, |this, cx| {
@@ -147,7 +149,7 @@ impl MusicDesk {
                             .w_full()
                             .min_w_0()
                             .h(px(40.))
-                            .pl(px(10. + (e.depth.min(7) * 14) as f32))
+                            .pl(px(10. + (e.depth.min(7) * indent) as f32))
                             .pr(px(12.))
                             .flex()
                             .items_center()
@@ -195,7 +197,7 @@ impl MusicDesk {
                             .child(
                                 div()
                                     .flex_none()
-                                    .max_w(px(150.))
+                                    .max_w(px(if narrow { 80. } else { 150. }))
                                     .truncate()
                                     .text_size(px(11.))
                                     .line_height(px(16.))
@@ -217,6 +219,7 @@ impl MusicDesk {
                                                 label(e.fields[7].clone())
                                                     .w_full()
                                                     .text_center()
+                                                    .truncate()
                                                     .text_size(px(11.)),
                                             )
                                         })
@@ -234,6 +237,7 @@ impl MusicDesk {
                                                     label(e.fields[7].clone())
                                                         .w_full()
                                                         .text_center()
+                                                        .truncate()
                                                         .text_size(px(11.)),
                                                 )
                                             },
@@ -310,104 +314,107 @@ impl MusicDesk {
         let group = entry.as_ref().is_some_and(|e| e.kind == "div");
         let content = div()
             .id("ttml-controls")
-            .w(px((self.workspace_width - 48.).max(320.)))
+            .w_full()
             .min_w_0()
+            .pr(px(ui::metrics::SCROLLBAR_GUTTER))
             .py(px(8.))
             .flex()
             .flex_col()
             .gap(px(10.))
             .child(
                 div()
+                    .relative()
+                    .children(ui::layout_probe("ttml-toolbar"))
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(px(8.))
-                    .pr(px(10.))
                     .child(label("结构操作"))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(2.))
+                            .p(px(2.))
+                            .rounded(px(10.))
+                            .bg(ui::tokens::subtle())
+                            .children(
+                                [
+                                    (
+                                        "ttml-wrap",
+                                        "folder-open",
+                                        "创建分组",
+                                        ttml_editor::Action::Wrap,
+                                    ),
+                                    (
+                                        "ttml-ungroup",
+                                        "minus",
+                                        "解除分组",
+                                        ttml_editor::Action::Ungroup,
+                                    ),
+                                    (
+                                        "ttml-prev",
+                                        "arrow-up",
+                                        "同级上移",
+                                        ttml_editor::Action::Previous,
+                                    ),
+                                    (
+                                        "ttml-next",
+                                        "arrow-down",
+                                        "同级下移",
+                                        ttml_editor::Action::Next,
+                                    ),
+                                    (
+                                        "ttml-indent",
+                                        "skip-forward",
+                                        "移入前一个分组",
+                                        ttml_editor::Action::Indent,
+                                    ),
+                                    (
+                                        "ttml-outdent",
+                                        "skip-back",
+                                        "移出当前分组",
+                                        ttml_editor::Action::Outdent,
+                                    ),
+                                    (
+                                        "ttml-ruby",
+                                        "whole-word",
+                                        "为所选句或词添加注音，然后选择新增的注音容器编辑",
+                                        ttml_editor::Action::Ruby,
+                                    ),
+                                    (
+                                        "ttml-unruby",
+                                        "trash-2",
+                                        "移除注音，保留原字",
+                                        ttml_editor::Action::RemoveRuby,
+                                    ),
+                                ]
+                                .into_iter()
+                                .filter(|(id, _, _, _)| match *id {
+                                    "ttml-ungroup" => group,
+                                    "ttml-unruby" => ruby,
+                                    "ttml-ruby" => !ruby && !group,
+                                    _ => true,
+                                })
+                                .map(
+                                    |(id, icon, title, action)| {
+                                        ui::icon_button(id, icon, title).on_click(cx.listener(
+                                            move |this, _, window, cx| {
+                                                this.lyric_structure_action(action, window, cx)
+                                            },
+                                        ))
+                                    },
+                                ),
+                            ),
+                    )
                     .child(div().flex_1())
                     .child(
-                        ui::icon_button("ttml-apply", "check", "应用字段修改").on_click(
-                            cx.listener(|this, _, window, cx| {
+                        ui::icon_button("ttml-apply", "check", "应用字段修改")
+                            .size(px(ui::metrics::CONTROL_H))
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 this.flush_lyric_structure(window, cx);
-                            }),
-                        ),
+                            })),
                     ),
-            )
-            .child(
-                div().flex().child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap(px(2.))
-                        .p(px(2.))
-                        .rounded(px(10.))
-                        .bg(ui::tokens::subtle())
-                        .children(
-                            [
-                                (
-                                    "ttml-wrap",
-                                    "folder-open",
-                                    "创建分组",
-                                    ttml_editor::Action::Wrap,
-                                ),
-                                (
-                                    "ttml-ungroup",
-                                    "minus",
-                                    "解除分组",
-                                    ttml_editor::Action::Ungroup,
-                                ),
-                                (
-                                    "ttml-prev",
-                                    "arrow-up",
-                                    "同级上移",
-                                    ttml_editor::Action::Previous,
-                                ),
-                                (
-                                    "ttml-next",
-                                    "arrow-down",
-                                    "同级下移",
-                                    ttml_editor::Action::Next,
-                                ),
-                                (
-                                    "ttml-indent",
-                                    "skip-forward",
-                                    "移入前一个分组",
-                                    ttml_editor::Action::Indent,
-                                ),
-                                (
-                                    "ttml-outdent",
-                                    "skip-back",
-                                    "移出当前分组",
-                                    ttml_editor::Action::Outdent,
-                                ),
-                                (
-                                    "ttml-ruby",
-                                    "whole-word",
-                                    "为所选句或词添加注音，然后选择新增的注音容器编辑",
-                                    ttml_editor::Action::Ruby,
-                                ),
-                                (
-                                    "ttml-unruby",
-                                    "trash-2",
-                                    "移除注音，保留原字",
-                                    ttml_editor::Action::RemoveRuby,
-                                ),
-                            ]
-                            .into_iter()
-                            .filter(|(id, _, _, _)| match *id {
-                                "ttml-ungroup" => group,
-                                "ttml-unruby" => ruby,
-                                "ttml-ruby" => !ruby && !group,
-                                _ => true,
-                            })
-                            .map(|(id, icon, title, action)| {
-                                ui::icon_button(id, icon, title).on_click(cx.listener(
-                                    move |this, _, window, cx| {
-                                        this.lyric_structure_action(action, window, cx)
-                                    },
-                                ))
-                            }),
-                        ),
-                ),
             )
             .child(
                 div().flex().flex_wrap().gap(px(12.)).children(
@@ -429,12 +436,7 @@ impl MusicDesk {
                                 .flex_col()
                                 .gap(px(4.))
                                 .child(label(ttml_editor::LABELS[i]))
-                                .child(
-                                    ui::field(
-                                        TextInput::new(&self.lyric_structure_inputs[i]).w_full(),
-                                    )
-                                    .w_full(),
-                                )
+                                .child(ui::form_input(&self.lyric_structure_inputs[i]).w_full())
                         }),
                 ),
             )
@@ -446,6 +448,9 @@ impl MusicDesk {
         div()
             .mx_4()
             .flex_none()
+            .relative()
+            .min_w_0()
+            .overflow_hidden()
             .h(px(if self.workspace_height < 650. {
                 130.
             } else {
@@ -585,9 +590,10 @@ impl MusicDesk {
             .map(|sink| sink.get_pos().as_millis() as u64)
             .unwrap_or(0);
         let beat = position.saturating_sub(500) * c.bpm as u64 / 60000;
-        div()
-            .id("calibration-view")
-            .size_full()
+        let content = div()
+            .w_full()
+            .min_w_0()
+            .flex_none()
             .px(px(20.))
             .py(px(16.))
             .flex()
@@ -668,8 +674,11 @@ impl MusicDesk {
             })
             .child(
                 div()
+                    .relative()
+                    .children(ui::layout_probe("calibration-actions"))
                     .flex()
                     .flex_wrap()
+                    .items_center()
                     .gap_2()
                     .child(
                         if running {
@@ -736,7 +745,20 @@ impl MusicDesk {
             .child(label(format!(
                 "单轮最长 {:.1} 秒 · 更换输出设备或蓝牙模式后请重新校准",
                 c.duration_ms() as f64 / 1000.
-            )))
+            )));
+        div()
+            .id("calibration-view")
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .child(
+                div()
+                    .id("calibration-scroll")
+                    .size_full()
+                    .overflow_y_scrollbar()
+                    .child(content),
+            )
     }
     pub(crate) fn close_lyric_calibration(&mut self, cx: &mut Context<Self>) {
         self.cancel_lyric_calibration();
@@ -751,7 +773,8 @@ impl MusicDesk {
                 .children(ui::layout_probe("calibration-dialog"))
                 .w_full()
                 .max_w(px(600.))
-                .max_h(px(560.))
+                .h_full()
+                .max_h(px(480.))
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| this.dismiss_top_layer(cx)))
                 .child(ui::dialog_header(
                     "校准打轴按键延迟",

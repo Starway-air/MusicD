@@ -1,12 +1,14 @@
 //! Library views share selection, commands and virtualized cover loading.
-use crate::workspace::{MatchScope, label, line, muted};
+use crate::workspace::{LIBRARY_TOOL_SIZE, MatchScope, label, line, muted};
 use crate::*;
 use gpui::{prelude::*, *};
-use gpui_component::scroll::ScrollableElement;
-use gpui_component::{input::TextInput, scroll::ScrollHandleOffsetable};
+use gpui_component::scroll::{ScrollHandleOffsetable, ScrollableElement};
 use std::path::PathBuf;
 
 const LIBRARY_GROUP_ROW_HEIGHT: f32 = 80.;
+const LIBRARY_ROW_PAD: f32 = 12.;
+const LIBRARY_ROW_GAP: f32 = 12.;
+const LIBRARY_ROW_COVER: f32 = 42.;
 
 #[derive(Clone, PartialEq, serde::Deserialize, Action)]
 #[action(no_json)]
@@ -22,47 +24,85 @@ pub(crate) struct LibraryMenu {
     pub selected: usize,
 }
 
-#[derive(Clone)]
-enum LibraryDisplayRow {
-    Folder(PathBuf, usize),
-    Tracks(Vec<usize>),
+enum LibraryDisplayRow<'a> {
+    Folder(&'a PathBuf, usize),
+    Tracks(std::ops::Range<usize>),
 }
 
-#[derive(Clone, Debug, PartialEq)]
-struct StickyLibraryFolder {
+struct FolderRows {
+    start: usize,
     path: PathBuf,
-    count: usize,
-    offset_y: f32,
+    tracks: Vec<usize>,
 }
 
-fn sticky_library_folder(rows: &[LibraryDisplayRow], scroll_y: f32) -> Option<StickyLibraryFolder> {
-    let top_row = (scroll_y.max(0.) / LIBRARY_GROUP_ROW_HEIGHT).floor() as usize;
-    let current_index = if matches!(rows.get(top_row), Some(LibraryDisplayRow::Folder(_, _))) {
-        top_row
-    } else {
-        rows[..top_row.min(rows.len())]
-            .iter()
-            .rposition(|row| matches!(row, LibraryDisplayRow::Folder(_, _)))?
-    };
-    let LibraryDisplayRow::Folder(path, count) = &rows[current_index] else {
-        return None;
-    };
-    let next_folder_top =
-        rows.iter()
-            .enumerate()
-            .skip(current_index + 1)
-            .find_map(|(index, row)| {
-                matches!(row, LibraryDisplayRow::Folder(_, _))
-                    .then_some(index as f32 * LIBRARY_GROUP_ROW_HEIGHT)
+#[derive(Default)]
+pub(crate) struct LibraryGroups {
+    folders: Vec<FolderRows>,
+    len: usize,
+}
+
+impl LibraryGroups {
+    fn build(paths: &[PathBuf], collapsed: &std::collections::HashSet<PathBuf>) -> Self {
+        // A grouping toggle can be rendered before the sorted SQL results arrive.
+        // Preserve the current order within each folder even for interleaved input.
+        let mut by_folder = std::collections::BTreeMap::<_, Vec<usize>>::new();
+        for (index, path) in paths.iter().enumerate() {
+            by_folder
+                .entry(path.parent().unwrap_or_else(|| std::path::Path::new("")))
+                .or_default()
+                .push(index);
+        }
+        let mut rows = Self::default();
+        for (path, tracks) in by_folder {
+            let start = rows.len;
+            rows.len += 1;
+            if !collapsed.contains(path) {
+                rows.len += tracks.len();
+            }
+            rows.folders.push(FolderRows {
+                start,
+                path: path.to_owned(),
+                tracks,
             });
-    let offset_y = next_folder_top
-        .map(|top| (top - scroll_y - LIBRARY_GROUP_ROW_HEIGHT).clamp(-LIBRARY_GROUP_ROW_HEIGHT, 0.))
-        .unwrap_or(0.);
-    Some(StickyLibraryFolder {
-        path: path.clone(),
-        count: *count,
-        offset_y,
-    })
+        }
+        rows
+    }
+
+    fn folder_at(&self, row: usize) -> Option<usize> {
+        self.folders
+            .partition_point(|folder| folder.start <= row)
+            .checked_sub(1)
+    }
+
+    fn group_range(&self, row: usize) -> Option<std::ops::Range<usize>> {
+        if row >= self.len {
+            return None;
+        }
+        let index = self.folder_at(row)?;
+        let start = self.folders[index].start;
+        let end = self
+            .folders
+            .get(index + 1)
+            .map_or(self.len, |next| next.start);
+        Some(start..end)
+    }
+
+    fn row(&self, row: usize) -> Option<LibraryDisplayRow<'_>> {
+        if row >= self.len {
+            return None;
+        }
+        let folder = &self.folders[self.folder_at(row)?];
+        if row == folder.start {
+            return Some(LibraryDisplayRow::Folder(&folder.path, folder.tracks.len()));
+        }
+        let index = folder.tracks[row - folder.start - 1];
+        Some(LibraryDisplayRow::Tracks(index..index + 1))
+    }
+}
+
+fn track_range(row: usize, columns: usize, count: usize) -> std::ops::Range<usize> {
+    let start = row.saturating_mul(columns).min(count);
+    start..start.saturating_add(columns).min(count)
 }
 
 fn timestamp(millis: u64) -> String {
@@ -92,6 +132,16 @@ const LIBRARY_CACHE_LIMIT: usize = 600;
 /// Paths loaded per background page request. A page is deliberately larger than
 /// a screen so normal scrolling does not keep showing placeholders.
 pub(crate) const LIBRARY_PAGE_SIZE: usize = 200;
+
+/// Treat Ctrl+A during an asynchronous filter as a request for the incoming
+/// rows. It must never select the previous, potentially unfiltered, library.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum ViewFetch {
+    #[default]
+    Idle,
+    Loading,
+    SelectAll,
+}
 
 /// What the visible path list was computed from. When any of these changes the
 /// list is rebuilt (SQL when the index is available, in-memory otherwise).
@@ -130,23 +180,37 @@ pub(crate) fn trim_library_cache_map(
     keep: Option<&std::path::Path>,
     limit: usize,
 ) {
-    if cache.len() <= limit {
-        return;
-    }
-    let excess = cache.len() - limit;
-    let mut removed = 0;
-    let mut retained = std::collections::VecDeque::with_capacity(order.len());
-    while let Some(path) = order.pop_front() {
-        if removed < excess && Some(path.as_path()) != keep {
-            cache.remove(&path);
-            removed += 1;
+    let mut protected = None;
+    while cache.len() > limit {
+        let Some(path) = order.pop_front() else { break };
+        if Some(path.as_path()) == keep {
+            protected = Some(path);
         } else {
-            retained.push_back(path);
+            cache.remove(&path);
         }
     }
-    *order = retained;
+    if let Some(path) = protected {
+        order.push_front(path);
+    }
 }
 impl MusicDesk {
+    pub(crate) fn set_library_paths(&mut self, paths: Vec<PathBuf>) {
+        self.library_paths = paths;
+        self.library_groups = None;
+    }
+
+    fn toggle_library_folder(&mut self, path: &PathBuf, row: usize) {
+        self.scrollers.library_motion.hold_group(
+            &self.scrollers.library,
+            row,
+            LIBRARY_GROUP_ROW_HEIGHT,
+        );
+        if !self.library_collapsed_folders.remove(path) {
+            self.library_collapsed_folders.insert(path.clone());
+        }
+        self.library_groups = None;
+    }
+
     /// Resolves one list row, either from the loaded page window or from the
     /// index-unavailable fallback.
     pub(crate) fn library_track(&self, path: &std::path::Path) -> Option<&library::LibraryTrack> {
@@ -173,7 +237,7 @@ impl MusicDesk {
     /// Replaces the whole in-memory library. Used by the debug fixtures and by
     /// scans when the SQLite index is unavailable; fills the path list, the
     /// page cache and the fallback summaries.
-    pub(crate) fn set_library_tracks(&mut self, tracks: Vec<library::LibraryTrack>, cx: &App) {
+    pub(crate) fn set_library_tracks(&mut self, tracks: Vec<library::LibraryTrack>) {
         self.library_fallback = tracks;
         self.library_cache.clear();
         self.library_cache_order.clear();
@@ -187,13 +251,23 @@ impl MusicDesk {
         for track in seeded {
             self.insert_library_cache(track);
         }
-        self.rebuild_fallback_view(cx);
-        self.library_view_signature = Some(self.current_library_view_signature(cx));
+        self.rebuild_fallback_view();
+        self.library_view_signature = Some(self.current_library_view_signature());
     }
 
-    pub(crate) fn current_library_view_signature(&self, cx: &App) -> LibraryViewSignature {
+    pub(crate) fn commit_library_filter(&mut self, cx: &mut Context<Self>) {
+        let query = self.library_filter.read(cx).value().trim().to_lowercase();
+        // A pending timer may have cancelled an in-flight query even when
+        // typing and erasing restored the original text.
+        if self.library_filter_timer.take().is_some() || query != self.library_query {
+            self.library_query = query;
+            self.refresh_library_view(cx);
+        }
+    }
+
+    pub(crate) fn current_library_view_signature(&self) -> LibraryViewSignature {
         LibraryViewSignature {
-            query: self.library_filter.read(cx).value().trim().to_lowercase(),
+            query: self.library_query.clone(),
             sort: self.settings.library_sort,
             descending: self.settings.library_sort_descending,
             grouped: self.settings.library_group_by_folder,
@@ -225,11 +299,11 @@ impl MusicDesk {
         );
     }
 
-    fn rebuild_fallback_view(&mut self, cx: &App) {
-        let query = self.library_filter.read(cx).value().to_lowercase();
+    fn rebuild_fallback_view(&mut self) {
+        let query = self.library_query.as_str();
         let health = self.library_health_filter;
-        let all_refs: Vec<&library::LibraryTrack> = self.library_fallback.iter().collect();
         let (dup_groups, dup_set) = if health == crate::library_health::HealthFilter::Duplicates {
+            let all_refs: Vec<&library::LibraryTrack> = self.library_fallback.iter().collect();
             let groups = crate::library_health::find_duplicate_groups(&all_refs);
             let set = crate::library_health::duplicate_path_set(&groups);
             (groups, set)
@@ -250,7 +324,7 @@ impl MusicDesk {
                         track.path.display()
                     )
                     .to_lowercase()
-                    .contains(&query);
+                    .contains(query);
                 text_ok && crate::library_health::matches_health_filter(track, health, &dup_set)
             })
             .map(|(index, _)| index)
@@ -271,10 +345,11 @@ impl MusicDesk {
                     .cmp(&self.library_fallback[*right].path.parent())
             });
         }
-        self.library_paths = indices
+        let paths = indices
             .into_iter()
             .map(|index| self.library_fallback[index].path.clone())
             .collect();
+        self.set_library_paths(paths);
     }
 
     /// Syncs the visible path list with the filter/sort/group controls.
@@ -283,42 +358,46 @@ impl MusicDesk {
     /// blocking worker; the UI thread only receives the path list. Without an
     /// index the (much smaller) fallback summaries are filtered in memory.
     pub(crate) fn ensure_library_view(&mut self, cx: &mut Context<Self>) {
-        let signature = self.current_library_view_signature(cx);
+        let signature = self.current_library_view_signature();
         if self.library_view_signature.as_ref() == Some(&signature) {
             return;
         }
-        self.library_view_signature = Some(signature);
         self.refresh_library_view(cx);
     }
 
     pub(crate) fn refresh_library_view(&mut self, cx: &mut Context<Self>) {
-        let signature = self.current_library_view_signature(cx);
+        if self.library_filter_timer.is_some() {
+            return;
+        }
+        let signature = self.current_library_view_signature();
         self.library_view_signature = Some(signature.clone());
+        let (view_ticket, view_cancel) = self.library_view_scope.begin();
         self.library_view_generation = self.library_view_generation.wrapping_add(1);
         let generation = self.library_view_generation;
         if !self.library_fallback.is_empty() || self.library_index.is_none() {
-            self.rebuild_fallback_view(cx);
-            let paths = self
-                .library_paths
-                .iter()
-                .take(LIBRARY_PAGE_SIZE)
-                .cloned()
-                .collect();
-            self.request_library_page_paths(paths, cx);
+            self.library_view_fetch = ViewFetch::Idle;
+            self.rebuild_fallback_view();
             cx.notify();
             return;
         }
         let Some(index) = self.library_index.clone() else {
             return;
         };
-        let filter = (!signature.query.is_empty()).then(|| signature.query.clone());
+        self.library_view_fetch = ViewFetch::Loading;
+        let filter = (!signature.query.is_empty()).then_some(signature.query);
         let sort = signature.sort;
         let descending = signature.descending;
         let grouped = signature.grouped;
         let health = signature.health;
         let task = self.runtime.spawn_blocking(move || {
+            if view_cancel.cancelled() {
+                return None;
+            }
             let paths = {
                 let index = index.lock().ok()?;
+                if view_cancel.cancelled() {
+                    return None;
+                }
                 index
                     .query_path_list(filter.as_deref(), sort, descending, grouped, 1_000_000)
                     .ok()?
@@ -326,10 +405,13 @@ impl MusicDesk {
             if health == crate::library_health::HealthFilter::All {
                 return Some((paths, Vec::new(), std::collections::HashSet::new()));
             }
-            let loaded: Vec<library::LibraryTrack> = paths
-                .into_iter()
-                .map(|path| load_library_summary(Some(index.clone()), path))
-                .collect();
+            let mut loaded = Vec::with_capacity(paths.len());
+            for path in paths {
+                if view_cancel.cancelled() {
+                    return None;
+                }
+                loaded.push(load_library_summary(Some(index.clone()), path));
+            }
             let refs: Vec<&library::LibraryTrack> = loaded.iter().collect();
             let (groups, dup_set) = if health == crate::library_health::HealthFilter::Duplicates {
                 let g = crate::library_health::find_duplicate_groups(&refs);
@@ -348,35 +430,58 @@ impl MusicDesk {
             Some((filtered, groups, dup_set))
         });
         cx.spawn(async move |this, cx| {
-            let Ok(Some((paths, groups, dup_set))) = task.await else {
-                return;
-            };
+            let result = task.await;
             let _ = this.update(cx, |this, cx| {
-                if this.library_view_generation != generation {
+                if this.library_view_generation != generation
+                    || !this.library_view_scope.is_current(view_ticket)
+                {
                     return;
                 }
-                this.library_paths = paths;
+                let pending = std::mem::take(&mut this.library_view_fetch);
+                let Ok(Some((paths, groups, dup_set))) = result else {
+                    this.show_toast("曲库索引查询失败，请重新筛选或扫描曲库", true, cx);
+                    return;
+                };
+                this.set_library_paths(paths);
+                if pending == ViewFetch::SelectAll
+                    && this.page == Page::Library
+                    && !this.editor_open
+                    && !this.lyric_editor_open
+                    && !this.matching_busy
+                    && this.selected_paths.is_empty()
+                {
+                    this.selected_paths
+                        .extend(this.library_paths.iter().cloned());
+                }
                 this.library_duplicate_groups = groups;
                 this.library_duplicate_paths = dup_set;
-                let paths = this
-                    .library_paths
-                    .iter()
-                    .take(LIBRARY_PAGE_SIZE)
-                    .cloned()
-                    .collect();
-                this.request_library_page_paths(paths, cx);
+                this.request_library_indices(
+                    0..LIBRARY_PAGE_SIZE.min(this.library_paths.len()),
+                    cx,
+                );
                 cx.notify();
             });
         })
         .detach();
     }
 
-    fn request_library_page(&mut self, start: usize, end: usize, cx: &mut Context<Self>) {
-        let end = end.min(self.library_paths.len());
-        if start >= end {
+    fn request_library_indices(
+        &mut self,
+        indices: impl Iterator<Item = usize>,
+        cx: &mut Context<Self>,
+    ) {
+        // The fallback already owns all summaries. Never search it for every
+        // row in the prefetch window on every frame.
+        if !self.library_fallback.is_empty() {
             return;
         }
-        let paths = self.library_paths[start..end].to_vec();
+        let paths = indices
+            .filter_map(|i| self.library_paths.get(i))
+            .filter(|path| {
+                !self.library_cache.contains_key(*path) && !self.library_loading.contains(*path)
+            })
+            .cloned()
+            .collect();
         self.request_library_page_paths(paths, cx);
     }
 
@@ -486,8 +591,14 @@ impl MusicDesk {
             cx.propagate();
             return;
         }
+        self.commit_library_filter(cx);
         self.ensure_library_view(cx);
-        self.selected_paths = self.library_paths.iter().cloned().collect();
+        if self.library_view_fetch == ViewFetch::Idle {
+            self.selected_paths = self.library_paths.iter().cloned().collect();
+        } else {
+            self.selected_paths.clear();
+            self.library_view_fetch = ViewFetch::SelectAll;
+        }
         cx.notify();
     }
     pub(crate) fn library_command(
@@ -557,7 +668,7 @@ impl MusicDesk {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let path = self.library_paths[index].clone();
-        let Some(track) = self.library_track(&path).cloned() else {
+        let Some(track) = self.library_track(&path) else {
             return self.library_placeholder(index, card_width);
         };
         let selected = self.selected_paths.contains(&track.path);
@@ -588,14 +699,19 @@ impl MusicDesk {
             .to_uppercase();
         let details = format!("{title}\n{artist}\n{album}");
         let width = card_width.unwrap_or(60.);
+        let (duration_seconds, modified_time, created_time) = (
+            track.duration_seconds,
+            track.modified_time,
+            track.created_time,
+        );
         let cover = self.thumbnail_at(
-            format!("local:{}:{}", path.display(), track.modified_time),
+            format!("local:{}:{}", path.display(), modified_time),
             Some(path.clone()),
             None,
             if card_width.is_some() {
                 width - 20.
             } else {
-                42.
+                LIBRARY_ROW_COVER
             },
             cx,
         );
@@ -689,15 +805,15 @@ impl MusicDesk {
             item = item
                 .h(px(64.))
                 .w_full()
-                .px_3()
+                .px(px(LIBRARY_ROW_PAD))
                 .rounded(px(9.))
                 .flex()
                 .items_center()
-                .gap_3()
+                .gap(px(LIBRARY_ROW_GAP))
                 .child(
                     div()
                         .id(("library-row-audition", index))
-                        .size(px(28.))
+                        .size(px(ui::metrics::CONTROL_H_SM))
                         .flex_none()
                         .rounded(px(ui::metrics::RADIUS_CONTROL))
                         .bg(if playing_this {
@@ -762,22 +878,18 @@ impl MusicDesk {
                     d.child(
                         label(format!(
                             "{}:{:02}",
-                            track.duration_seconds / 60,
-                            track.duration_seconds % 60
+                            duration_seconds / 60,
+                            duration_seconds % 60
                         ))
                         .w(px(48.))
                         .flex_none(),
                     )
                 })
                 .when(self.workspace_width >= 780., |d| {
-                    d.child(
-                        label(timestamp(track.modified_time))
-                            .w(px(118.))
-                            .flex_none(),
-                    )
+                    d.child(label(timestamp(modified_time)).w(px(118.)).flex_none())
                 })
                 .when(self.workspace_width >= 960., |d| {
-                    d.child(label(timestamp(track.created_time)).w(px(118.)).flex_none())
+                    d.child(label(timestamp(created_time)).w(px(118.)).flex_none())
                 })
                 .child(label(format).w(px(48.)).flex_none());
         }
@@ -797,23 +909,7 @@ impl MusicDesk {
             cx.listener({
                 let drag_item = path.clone();
                 move |this, event: &MouseDownEvent, _, _| {
-                    let drag_paths = if this.selected_paths.contains(&drag_item)
-                        && !this.selected_paths.is_empty()
-                    {
-                        let mut ordered: Vec<PathBuf> = this
-                            .library_paths
-                            .iter()
-                            .filter(|p| this.selected_paths.contains(*p))
-                            .cloned()
-                            .collect();
-                        if ordered.is_empty() {
-                            ordered.push(drag_item.clone());
-                        }
-                        ordered
-                    } else {
-                        vec![drag_item.clone()]
-                    };
-                    this.library_drag_origin = Some((event.position, drag_paths));
+                    this.library_drag_origin = Some((event.position, drag_item.clone()));
                     this.library_drag_active = false;
                 }
             }),
@@ -1066,10 +1162,10 @@ impl MusicDesk {
             ));
         }
         self.ensure_library_view(cx);
-        let indices: Vec<usize> = (0..self.library_paths.len()).collect();
-        let count = indices.len();
+        let count = self.library_paths.len();
         let grouped = self.settings.library_group_by_folder;
         let grid = self.settings.library_grid && !grouped;
+        let row_left = if grouped { 52. } else { ui::metrics::GUTTER };
         let (columns, card_width) = if grid {
             grid_geometry(self.workspace_width, self.workspace_height)
         } else {
@@ -1082,82 +1178,54 @@ impl MusicDesk {
         } else {
             68.
         };
-        let display_rows = if grouped {
-            let mut groups = std::collections::BTreeMap::<PathBuf, Vec<usize>>::new();
-            for index in &indices {
-                let folder = self.library_paths[*index]
-                    .parent()
-                    .unwrap_or_else(|| std::path::Path::new(""))
-                    .to_path_buf();
-                groups.entry(folder).or_default().push(*index);
-            }
-            let mut rows = Vec::new();
-            for (folder, tracks) in groups {
-                rows.push(LibraryDisplayRow::Folder(folder.clone(), tracks.len()));
-                if !self.library_collapsed_folders.contains(&folder) {
-                    rows.extend(
-                        tracks
-                            .into_iter()
-                            .map(|index| LibraryDisplayRow::Tracks(vec![index])),
-                    );
-                }
-            }
-            rows
-        } else {
-            indices
-                .chunks(columns)
-                .map(|chunk| LibraryDisplayRow::Tracks(chunk.to_vec()))
-                .collect()
-        };
-        let row_count = display_rows.len();
+        let groups = grouped.then(|| {
+            self.library_groups
+                .get_or_insert_with(|| {
+                    std::sync::Arc::new(LibraryGroups::build(
+                        &self.library_paths,
+                        &self.library_collapsed_folders,
+                    ))
+                })
+                .clone()
+        });
+        let row_count = groups
+            .as_ref()
+            .map_or_else(|| count.div_ceil(columns), |groups| groups.len);
         let scroll_y = -f32::from(ScrollHandleOffsetable::offset(&self.scrollers.library).y);
-        // Load a page around the visible window instead of the whole library.
-        let first_visible = (scroll_y.max(0.) / row_height).floor() as usize;
+        // A filter or collapse can shrink the list before the scroll handle catches up.
+        let first_visible =
+            ((scroll_y.max(0.) / row_height) as usize).min(row_count.saturating_sub(1));
         let visible_rows = (self.workspace_height.max(100.) / row_height).ceil() as usize + 2;
-        if grouped {
-            let pad = LIBRARY_PAGE_SIZE / 4;
-            let row_start = first_visible.saturating_sub(pad);
-            let row_end = (first_visible + visible_rows + pad).min(display_rows.len());
-            let mut visible_paths = Vec::new();
-            for row in &display_rows[row_start..row_end] {
-                if let LibraryDisplayRow::Tracks(row_tracks) = row {
-                    for &idx in row_tracks {
-                        if let Some(path) = self.library_paths.get(idx) {
-                            visible_paths.push(path.clone());
-                        }
-                    }
-                }
-            }
-            self.request_library_page_paths(visible_paths, cx);
+        let pad = LIBRARY_PAGE_SIZE / 4;
+        if let Some(groups) = &groups {
+            let rows = first_visible.saturating_sub(pad)
+                ..(first_visible + visible_rows + pad).min(row_count);
+            self.request_library_indices(
+                rows.filter_map(|row| match groups.row(row)? {
+                    LibraryDisplayRow::Tracks(range) => Some(range.start),
+                    LibraryDisplayRow::Folder(..) => None,
+                }),
+                cx,
+            );
         } else {
-            let mut first_path = None;
-            let mut last_path = 0;
-            for row in display_rows
-                .iter()
-                .skip(first_visible)
-                .take(visible_rows.max(1))
-            {
-                if let LibraryDisplayRow::Tracks(row_tracks) = row {
-                    first_path.get_or_insert(row_tracks[0]);
-                    last_path = *row_tracks.last().unwrap();
-                }
-            }
-            if let Some(first) = first_path {
-                let start = first.saturating_sub(LIBRARY_PAGE_SIZE / 4);
-                let end = (start + LIBRARY_PAGE_SIZE)
-                    .min(self.library_paths.len())
-                    .max(last_path + 1);
-                self.request_library_page(start, end, cx);
-            }
+            let start = (first_visible * columns).saturating_sub(pad);
+            let end = (start + LIBRARY_PAGE_SIZE).max((first_visible + visible_rows) * columns);
+            self.request_library_indices(start..end.min(count), cx);
         }
-        let sticky_folder = grouped
-            .then(|| sticky_library_folder(&display_rows, scroll_y))
-            .flatten();
         let view = cx.entity().downgrade();
         let list = uniform_list("library-tracks", row_count, move |range, _, cx| {
             view.update(cx, |this, cx| {
-                range
-                    .map(|row| match &display_rows[row] {
+                let group = groups
+                    .as_ref()
+                    .and_then(|rows| rows.group_range(range.start));
+                let y = -f32::from(ScrollHandleOffsetable::offset(&this.scrollers.library).y);
+                ui::grouped_rows(range, group, y, row_height, |row, pinned| {
+                    match groups
+                        .as_ref()
+                        .and_then(|rows| rows.row(row))
+                        .unwrap_or_else(|| {
+                            LibraryDisplayRow::Tracks(track_range(row, columns, count))
+                        }) {
                         LibraryDisplayRow::Folder(folder, folder_count) => {
                             let path = folder.clone();
                             let collapsed = this.library_collapsed_folders.contains(folder);
@@ -1167,12 +1235,12 @@ impl MusicDesk {
                                 .unwrap_or_else(|| folder.display().to_string());
                             div()
                                 .id(("library-folder-group", row))
+                                .when(pinned, |d| {
+                                    d.children(ui::layout_probe("library-sticky-folder-group"))
+                                })
+                                .cursor_pointer()
                                 .w_full()
-                                .h(px(if grouped {
-                                    LIBRARY_GROUP_ROW_HEIGHT
-                                } else {
-                                    68.
-                                }))
+                                .h(px(LIBRARY_GROUP_ROW_HEIGHT))
                                 .px(px(24.))
                                 .flex()
                                 .items_center()
@@ -1198,9 +1266,7 @@ impl MusicDesk {
                                 )
                                 .child(label(format!("{} 首", folder_count)))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    if !this.library_collapsed_folders.remove(&path) {
-                                        this.library_collapsed_folders.insert(path.clone());
-                                    }
+                                    this.toggle_library_folder(&path, row);
                                     cx.notify();
                                 }))
                                 .into_any_element()
@@ -1208,8 +1274,8 @@ impl MusicDesk {
                         LibraryDisplayRow::Tracks(row_tracks) => {
                             let mut line = div()
                                 .w_full()
-                                .pl(px(if grouped { 52. } else { 24. }))
-                                .pr(px(24.))
+                                .pl(px(row_left))
+                                .pr(px(ui::metrics::GUTTER))
                                 .pb(px(if grid { 16. } else { 4. }))
                                 .h(px(if grid {
                                     card_width + 116.
@@ -1222,9 +1288,9 @@ impl MusicDesk {
                                 .gap(px(16.))
                                 .when(grouped, |d| d.items_center())
                                 .when(grid, |d| d.justify_center());
-                            for index in row_tracks {
+                            for index in row_tracks.clone() {
                                 line = line.child(this.library_item(
-                                    *index,
+                                    index,
                                     grid.then_some(card_width),
                                     cx,
                                 ));
@@ -1236,74 +1302,20 @@ impl MusicDesk {
                             }
                             line.into_any_element()
                         }
-                    })
-                    .collect()
+                    }
+                })
             })
             .unwrap_or_default()
         })
         .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::FitList)
         .size_full()
         .track_scroll(&self.scrollers.library);
-        let sticky_overlay: Option<AnyElement> = sticky_folder.map(|sticky| {
-            let collapsed = self.library_collapsed_folders.contains(&sticky.path);
-            let toggle_folder = sticky.path.clone();
-            let name = sticky
-                .path
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_else(|| sticky.path.display().to_string());
-            div()
-                .id("library-sticky-folder-group")
-                .children(ui::layout_probe("library-sticky-folder-group"))
-                .absolute()
-                .top(px(sticky.offset_y))
-                .left_0()
-                .right_0()
-                .h(px(LIBRARY_GROUP_ROW_HEIGHT))
-                .px(px(24.))
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .border_b_1()
-                .border_color(line())
-                .bg(ui::tokens::raised())
-                .child(ui::icon(
-                    if collapsed {
-                        "chevron-right"
-                    } else {
-                        "arrow-down"
-                    },
-                    14.,
-                    muted(),
-                ))
-                .child(ui::icon("folder", 16., ui::tokens::accent()))
-                .child(
-                    div()
-                        .flex_1()
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(name),
-                )
-                .child(label(format!("{} 首", sticky.count)))
-                .cursor_pointer()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        if !this.library_collapsed_folders.remove(&toggle_folder) {
-                            this.library_collapsed_folders.insert(toggle_folder.clone());
-                        }
-                        cx.notify();
-                    }),
-                )
-                .into_any_element()
-        });
         let list = ui::list_viewport(
             &self.scrollers.library_motion,
             &self.scrollers.library_bar,
             &self.scrollers.library,
             Some("library-list"),
-            sticky_overlay,
+            None,
             list.into_any_element(),
         );
         let header_actions: Vec<AnyElement> = vec![
@@ -1341,12 +1353,22 @@ impl MusicDesk {
                         return;
                     }
                     if !this.library_drag_active
-                        && let Some((origin, paths)) = this.library_drag_origin.as_ref()
+                        && let Some((origin, pressed)) = this.library_drag_origin.as_ref()
                     {
                         let dx = f32::from(event.position.x - origin.x);
                         let dy = f32::from(event.position.y - origin.y);
                         if dx * dx + dy * dy >= 49.0 {
-                            let paths = paths.clone();
+                            let paths = if this.selected_paths.len() > 1
+                                && this.selected_paths.contains(pressed)
+                            {
+                                this.library_paths
+                                    .iter()
+                                    .filter(|path| this.selected_paths.contains(*path))
+                                    .cloned()
+                                    .collect()
+                            } else {
+                                vec![pressed.clone()]
+                            };
                             this.library_drag_origin = None;
                             this.library_drag_active = true;
                             let _ = crate::file_actions::start_external_drag(window, &paths);
@@ -1375,24 +1397,32 @@ impl MusicDesk {
                         .child(
                             div()
                                 .w_full()
+                                .min_w_0()
                                 .flex()
+                                .flex_wrap()
                                 .items_center()
                                 .gap(px(8.))
                                 .child(
                                     div()
                                         .flex_1()
-                                        .flex_basis(px(340.))
+                                        .flex_basis(px(150.))
                                         .max_w(px(420.))
                                         .min_w(px(150.))
+                                        .relative()
+                                        .children(ui::layout_probe("library-filter-input"))
                                         .child(
-                                            TextInput::new(&self.library_filter)
-                                                .h(px(34.))
-                                                .prefix(ui::icon("search", 15., muted())),
+                                            ui::form_input(&self.library_filter).prefix(ui::icon(
+                                                "search",
+                                                16.,
+                                                muted(),
+                                            )),
                                         ),
                                 )
-                                .child(div().flex_1())
                                 .child(
                                     ui::control_track()
+                                        .ml_auto()
+                                        .relative()
+                                        .children(ui::layout_probe("library-tools"))
                                         .child(
                                             ui::toggle_button(
                                                 "library-group-folders",
@@ -1404,15 +1434,17 @@ impl MusicDesk {
                                                 },
                                                 self.settings.library_group_by_folder,
                                             )
+                                            .size(px(LIBRARY_TOOL_SIZE))
                                             .on_click(
                                                 cx.listener(|this, _, _, cx| {
                                                     this.settings.library_group_by_folder =
                                                         !this.settings.library_group_by_folder;
                                                     this.library_collapsed_folders.clear();
+                                                    this.library_groups = None;
                                                     this.scrollers
                                                         .library
                                                         .scroll_to_item(0, ScrollStrategy::Top);
-                                                    this.persist_preferences(cx);
+                                                    this.persist_view_preferences(cx);
                                                 }),
                                             ),
                                         )
@@ -1431,6 +1463,7 @@ impl MusicDesk {
                                                 },
                                                 self.library_batch,
                                             )
+                                            .size(px(LIBRARY_TOOL_SIZE))
                                             .on_click(
                                                 cx.listener(|this, _, window, cx| {
                                                     this.library_batch = !this.library_batch;
@@ -1443,38 +1476,42 @@ impl MusicDesk {
                                         .child(self.library_sort_menu()),
                                 )
                                 .child(
-                                    ui::control_track().children(
-                                        [
-                                            (true, "layout-grid", "宫格视图"),
-                                            (false, "list", "列表视图"),
-                                        ]
-                                        .into_iter()
-                                        .map(
-                                            |(on, glyph, tip)| {
-                                                ui::toggle_button(
-                                                    if on {
-                                                        "library-grid"
-                                                    } else {
-                                                        "library-list-view"
-                                                    },
-                                                    glyph,
-                                                    tip,
-                                                    grid == on,
-                                                )
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.settings.library_grid = on;
-                                                    if on {
-                                                        this.settings.library_group_by_folder =
-                                                            false;
-                                                    }
-                                                    this.scrollers
-                                                        .library
-                                                        .scroll_to_item(0, ScrollStrategy::Top);
-                                                    this.persist_preferences(cx);
-                                                }))
-                                            },
+                                    ui::control_track()
+                                        .relative()
+                                        .children(ui::layout_probe("library-views"))
+                                        .children(
+                                            [
+                                                (true, "layout-grid", "宫格视图"),
+                                                (false, "list", "列表视图"),
+                                            ]
+                                            .into_iter()
+                                            .map(
+                                                |(on, glyph, tip)| {
+                                                    ui::toggle_button(
+                                                        if on {
+                                                            "library-grid"
+                                                        } else {
+                                                            "library-list-view"
+                                                        },
+                                                        glyph,
+                                                        tip,
+                                                        grid == on,
+                                                    )
+                                                    .size(px(LIBRARY_TOOL_SIZE))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.settings.library_grid = on;
+                                                        if on {
+                                                            this.settings.library_group_by_folder =
+                                                                false;
+                                                        }
+                                                        this.scrollers
+                                                            .library
+                                                            .scroll_to_item(0, ScrollStrategy::Top);
+                                                        this.persist_view_preferences(cx);
+                                                    }))
+                                                },
+                                            ),
                                         ),
-                                    ),
                                 ),
                         )
                         .when(!self.watch_report.is_empty() && !self.matching_busy, |d| {
@@ -1491,13 +1528,20 @@ impl MusicDesk {
                 )
                 .when(!grid && count > 0, |d| {
                     d.child(
+                        // Align with the text inside each bordered card, past the play button and cover.
                         div()
-                            .px(px(ui::metrics::GUTTER))
+                            .pl(px(row_left
+                                + 1.
+                                + LIBRARY_ROW_PAD
+                                + ui::metrics::CONTROL_H_SM
+                                + LIBRARY_ROW_COVER
+                                + 2. * LIBRARY_ROW_GAP))
+                            .pr(px(ui::metrics::GUTTER + 1. + LIBRARY_ROW_PAD))
                             .pb(px(8.))
                             .flex_none()
                             .flex()
                             .items_center()
-                            .gap(px(12.))
+                            .gap(px(LIBRARY_ROW_GAP))
                             .child(label("歌曲 / 歌手 / 专辑").flex_1().min_w_0())
                             .when(self.workspace_width >= 680., |d| {
                                 d.child(label("时长").w(px(48.)).flex_none())
@@ -1575,6 +1619,7 @@ impl MusicDesk {
                 ui::dialog_panel()
                     .children(ui::layout_probe("match-report-panel"))
                     .w_full()
+                    .h_full()
                     .max_w(px(560.))
                     .max_h(px(480.))
                     .on_mouse_down_out(cx.listener(|this, _, _, cx| {
@@ -1596,17 +1641,22 @@ impl MusicDesk {
                         ),
                     ))
                     .child(
-                        div().flex_1().min_h_0().overflow_hidden().child(
+                        ui::components::scroll_area(
+                            "match-report-scroll",
                             div()
-                                .id("match-report-scroll")
-                                .size_full()
+                                .w_full()
                                 .min_w_0()
+                                .flex()
+                                .flex_col()
                                 .pl(px(16.))
                                 .pr(px(22.))
                                 .py(px(8.))
-                                .overflow_y_scrollbar()
-                                .child(div().w_full().min_w_0().flex().flex_col().children(rows)),
-                        ),
+                                .relative()
+                                .children(ui::layout_probe("match-report-content"))
+                                .children(rows),
+                        )
+                        .relative()
+                        .children(ui::layout_probe("match-report-viewport")),
                     )
                     .child(ui::dialog_footer(
                         Some("失败项保留原状，可稍后重试".into()),
@@ -1630,6 +1680,7 @@ impl MusicDesk {
                 ui::dialog_panel()
                     .children(ui::layout_probe("library-folders-panel"))
                     .w_full()
+                    .h_full()
                     .max_w(px(640.))
                     .max_h(px(480.))
                     .on_mouse_down_out(cx.listener(|this, _, _, cx| {
@@ -1650,17 +1701,17 @@ impl MusicDesk {
                         ),
                     ))
                     .child(
-                        // Scrollable requests full height, so the viewport is its parent.
-                        div().flex_1().min_h_0().overflow_hidden().child(
-                            div()
-                                .id("library-folders-scroll")
-                                .size_full()
+                        ui::components::scroll_area(
+                            "library-folders-scroll",
+                            self.library_folder_preferences(cx)
+                                .relative()
+                                .children(ui::layout_probe("library-folders-content"))
                                 .pl(px(20.))
                                 .pr(px(26.))
-                                .py(px(16.))
-                                .overflow_y_scrollbar()
-                                .child(self.library_folder_preferences(cx)),
-                        ),
+                                .py(px(16.)),
+                        )
+                        .relative()
+                        .children(ui::layout_probe("library-folders-viewport")),
                     )
                     .child(ui::dialog_footer(
                         Some(format!(
@@ -1754,6 +1805,10 @@ impl MusicDesk {
         dropped: Vec<PathBuf>,
         cx: &mut Context<Self>,
     ) {
+        if let Some(pending) = &mut self.library_opening_drops {
+            pending.extend(dropped);
+            return;
+        }
         let mut folders = Vec::new();
         let mut files = Vec::new();
         for path in dropped {
@@ -1781,6 +1836,7 @@ impl MusicDesk {
                         auto_match: false,
                     });
             }
+            self.settings.sync_library_folder_fields();
             if let Err(error) = crate::settings::save_settings(&self.settings) {
                 self.show_toast(&format!("保存曲库文件夹失败：{error}"), true, cx);
                 return;
@@ -1850,8 +1906,7 @@ impl MusicDesk {
 #[cfg(test)]
 mod tests {
     use super::{
-        LIBRARY_GROUP_ROW_HEIGHT, LibraryDisplayRow, grid_geometry, sticky_library_folder,
-        trim_library_cache_map,
+        LibraryDisplayRow, LibraryGroups, grid_geometry, track_range, trim_library_cache_map,
     };
     use std::path::PathBuf;
     #[test]
@@ -1894,49 +1949,37 @@ mod tests {
     }
 
     #[test]
-    fn sticky_folder_tracks_the_top_visible_group() {
-        let rows = vec![
-            LibraryDisplayRow::Folder(PathBuf::from("album-a"), 2),
-            LibraryDisplayRow::Tracks(vec![0]),
-            LibraryDisplayRow::Tracks(vec![1]),
-            LibraryDisplayRow::Folder(PathBuf::from("album-b"), 1),
-            LibraryDisplayRow::Tracks(vec![2]),
-        ];
+    fn grid_and_collapsed_groups_tolerate_stale_scroll_offsets() {
+        assert_eq!(track_range(1, 3, 5), 3..5);
+        assert_eq!(track_range(usize::MAX, 3, 5), 5..5);
+        let rows = LibraryGroups::build(
+            &["a/1", "a/2", "b/3"].map(PathBuf::from),
+            &[PathBuf::from("a")].into(),
+        );
+        assert_eq!(rows.len, 3);
+        assert!(matches!(rows.row(1), Some(LibraryDisplayRow::Folder(_, 1))));
+        assert!(matches!(rows.row(2), Some(LibraryDisplayRow::Tracks(range)) if range == (2..3)));
+        assert!(rows.row(50_000).is_none());
+        assert_eq!(rows.group_range(0), Some(0..1));
+        assert_eq!(rows.group_range(1), Some(1..3));
+        assert_eq!(rows.group_range(50_000), None);
+        assert!(LibraryGroups::default().row(0).is_none());
+    }
 
-        assert_eq!(
-            sticky_library_folder(&rows, 0.),
-            Some(super::StickyLibraryFolder {
-                path: PathBuf::from("album-a"),
-                count: 2,
-                offset_y: 0.,
-            })
+    #[test]
+    fn sticky_folder_tracks_the_top_visible_group() {
+        let rows = LibraryGroups::build(
+            &["album-a/1", "album-b/3", "album-a/2"].map(PathBuf::from),
+            &Default::default(),
         );
-        assert_eq!(
-            sticky_library_folder(&rows, LIBRARY_GROUP_ROW_HEIGHT),
-            Some(super::StickyLibraryFolder {
-                path: PathBuf::from("album-a"),
-                count: 2,
-                offset_y: 0.,
-            })
-        );
-        let pushed = sticky_library_folder(&rows, LIBRARY_GROUP_ROW_HEIGHT * 2.5).unwrap();
-        assert_eq!(pushed.path, PathBuf::from("album-a"));
-        assert_eq!(pushed.offset_y, -40.);
-        assert_eq!(
-            sticky_library_folder(&rows, LIBRARY_GROUP_ROW_HEIGHT * 3.),
-            Some(super::StickyLibraryFolder {
-                path: PathBuf::from("album-b"),
-                count: 1,
-                offset_y: 0.,
-            })
-        );
-        assert_eq!(
-            sticky_library_folder(&rows, LIBRARY_GROUP_ROW_HEIGHT * 4.),
-            Some(super::StickyLibraryFolder {
-                path: PathBuf::from("album-b"),
-                count: 1,
-                offset_y: 0.,
-            })
+        assert!(matches!(rows.row(2), Some(LibraryDisplayRow::Tracks(range)) if range == (2..3)));
+        assert_eq!(rows.group_range(0), Some(0..3));
+        assert_eq!(rows.group_range(2), Some(0..3));
+        assert_eq!(rows.group_range(3), Some(3..5));
+        assert_eq!(rows.group_range(4), Some(3..5));
+        assert_eq!(rows.group_range(5), None);
+        assert!(
+            matches!(rows.row(3), Some(LibraryDisplayRow::Folder(path, 1)) if path == &PathBuf::from("album-b"))
         );
     }
 }

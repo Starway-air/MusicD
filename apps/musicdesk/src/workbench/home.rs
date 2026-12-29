@@ -24,6 +24,7 @@ fn section(
     content: AnyElement,
     header_probe: &'static str,
     section_probe: &'static str,
+    stack_tools: bool,
 ) -> Div {
     div()
         .children(ui::layout_probe(section_probe))
@@ -39,26 +40,27 @@ fn section(
                 .w_full()
                 .flex_none()
                 .flex()
-                .flex_wrap()
-                .items_center()
+                .when(stack_tools, |header| header.flex_col().items_start())
+                .when(!stack_tools, |header| header.items_center())
                 .gap_1()
                 .py_2()
                 .child(
                     div()
-                        .flex_1()
+                        .when(!stack_tools, |title| title.flex_1())
                         .min_w_0()
                         .flex()
                         .items_center()
                         .gap_2()
                         .child(
                             div()
+                                .flex_none()
                                 .text_size(px(15.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(title),
                         )
-                        .child(label(summary)),
+                        .child(label(summary).min_w_0().truncate()),
                 )
-                .child(actions),
+                .child(actions.flex_none().max_w_full().flex_wrap()),
         )
         .child(
             div()
@@ -75,6 +77,12 @@ fn section(
 }
 
 impl crate::MusicDesk {
+    fn workbench_chat_width(&self) -> f32 {
+        self.workbench_ui
+            .chat_drawer_width
+            .clamp(250., (self.workspace_width * 0.62).max(260.))
+    }
+
     pub(crate) fn render_workbench_page(
         &mut self,
         window: &mut Window,
@@ -112,10 +120,7 @@ impl crate::MusicDesk {
                             .child(home_pane),
                     );
                 }
-                let chat_w = self
-                    .workbench_ui
-                    .chat_drawer_width
-                    .clamp(250., (self.workspace_width * 0.62).max(260.));
+                let chat_w = self.workbench_chat_width();
                 let chat_panel = div()
                     .when(split, |d| d.w(px(chat_w)).flex_none())
                     .when(!split, |d| d.flex_1())
@@ -233,10 +238,7 @@ impl crate::MusicDesk {
                 );
             }
             if chat {
-                let chat_w = self
-                    .workbench_ui
-                    .chat_drawer_width
-                    .clamp(250., (self.workspace_width * 0.62).max(260.));
+                let chat_w = self.workbench_chat_width();
                 let chat_panel = div()
                     .when(split, |d| d.w(px(chat_w)).flex_none())
                     .when(!split, |d| d.flex_1())
@@ -616,7 +618,7 @@ impl crate::MusicDesk {
         .into_any_element()
     }
 
-    pub(super) fn workbench_home(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn workbench_home(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let library_import_tip = if self.selected_paths.is_empty() {
             "从本地曲库导入全部歌曲"
         } else {
@@ -857,11 +859,23 @@ impl crate::MusicDesk {
                 },
             )
             .child({
-                let gutter = if self.compact_layout {
+                let chat_w = if self.workbench_chat_open && self.workspace_width >= 1060. {
+                    self.workbench_chat_width() + 8.
+                } else {
+                    0.
+                };
+                let home_width = self.workspace_width - chat_w;
+                let stack_panels = self.compact_layout || home_width < 760.;
+                let gutter = if stack_panels {
                     12.
                 } else {
                     ui::metrics::GUTTER
                 };
+                let avail_w = home_width - gutter * 2. - 10.;
+                let left_w = (avail_w * self.workbench_ui.home_left_ratio)
+                    .clamp(220., (avail_w - 240.).max(220.));
+                // Move both toolbars below their titles together so the lists stay aligned.
+                let stack_tools = !stack_panels && left_w.min(avail_w - left_w) < 320.;
                 let left_section = section(
                     "工作文件",
                     format!("{} 项", self.workbench_state.assets.len()),
@@ -869,6 +883,7 @@ impl crate::MusicDesk {
                     files,
                     "workbench-files-header",
                     "workbench-files-panel",
+                    stack_tools,
                 );
                 let right_section = section(
                     "自动化流程",
@@ -877,15 +892,8 @@ impl crate::MusicDesk {
                     flows,
                     "workbench-flow-header",
                     "workbench-flow-panel",
+                    stack_tools,
                 );
-                let chat_w = if self.workbench_chat_open && self.workspace_width >= 1060. {
-                    self.workbench_ui.chat_drawer_width + 8.
-                } else {
-                    0.
-                };
-                let avail_w = (self.workspace_width - chat_w - gutter * 2. - 10.).max(400.);
-                let left_w = (avail_w * self.workbench_ui.home_left_ratio)
-                    .clamp(220., (avail_w - 220.).max(220.));
                 let container = div()
                     .flex_1()
                     .min_h_0()
@@ -893,7 +901,7 @@ impl crate::MusicDesk {
                     .px(px(gutter))
                     .pb_3()
                     .flex();
-                if self.compact_layout {
+                if stack_panels {
                     container
                         .flex_col()
                         .gap_3()
@@ -955,7 +963,19 @@ impl crate::MusicDesk {
                     self.workbench_selected_assets.len(),
                     self.workbench_state.workflows.len()
                 ),
-                vec![label(recent_run).into_any_element()],
+                vec![
+                    ui::overflow_text(
+                        "wb-recent-run",
+                        recent_run,
+                        12.,
+                        FontWeight::NORMAL,
+                        ui::tokens::text_secondary(),
+                        None,
+                        true,
+                    )
+                    .flex_1()
+                    .into_any_element(),
+                ],
             ))
             .into_any_element()
     }

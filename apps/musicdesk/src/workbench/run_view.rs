@@ -348,13 +348,20 @@ impl MusicDesk {
             .px_4()
             .py_3()
             .child(
-                div().flex_1().min_w_0().child(section(
+                ui::overflow_text(
+                    "wb-run-title",
                     dialog
                         .sample_action
                         .as_ref()
                         .map(|action| action.name.clone())
                         .unwrap_or_else(|| dialog.flow.name.clone()),
-                )),
+                    14.,
+                    FontWeight::SEMIBOLD,
+                    ui::tokens::text(),
+                    None,
+                    true,
+                )
+                .flex_1(),
             )
             .when(!dialog.executing, |row| {
                 row.child(
@@ -501,17 +508,21 @@ impl MusicDesk {
             .child(section(format!(
                 "确认「{}」的输出",
                 editor.request.step.name
-            )))
-            .when_some(editor.error.clone(), |view, error| {
-                view.child(subtitle(error).text_color(ui::tokens::danger()))
-            });
+            )));
         if editor.submitted {
             return view.child(subtitle("正在继续执行…"));
         }
-        if let Some(input) = &editor.input {
-            view.child(subtitle("编辑实际输出，提交后交给后续动作。"))
-                .child(TextInput::new(input).w_full())
-        } else if let Some(tracks) = editor.request.original["tracks"].as_array() {
+        view = view
+            .when_some(editor.input.as_ref(), |view, input| {
+                view.child(subtitle("编辑实际输出，提交后交给后续动作。"))
+                    .child(TextInput::new(input).w_full())
+            })
+            .when_some(editor.error.clone(), |view, error| {
+                view.child(subtitle(error).text_color(ui::tokens::danger()))
+            });
+        if editor.input.is_none()
+            && let Some(tracks) = editor.request.original["tracks"].as_array()
+        {
             let total = tracks.len();
             view = view
                 .child(subtitle(format!(
@@ -566,7 +577,7 @@ impl MusicDesk {
     }
 
     fn run_input_view(&self, dialog: &RunDialog, cx: &mut Context<Self>) -> Div {
-        let mut view = div().flex().flex_col().gap_3();
+        let mut view = div().w_full().min_w_0().flex().flex_col().gap_3();
         if dialog.sample_action.is_none() {
             let scope = if !dialog.include_files || dialog.files.is_empty() {
                 if dialog.flow.has_directory_snapshot() {
@@ -765,21 +776,28 @@ impl MusicDesk {
             super::run_input_value(dialog, param, field.read(cx).value().as_ref(), revisions)
                 .err()
                 .map(|error| format!("{error:#}"));
+        // validation_field adds a 1px border on errors. Keep the same inset in both states.
+        let control = div()
+            .w_full()
+            .min_w_0()
+            .when(error.is_none(), |slot| slot.p(px(1.)))
+            .child(self.run_field(dialog, param, index, field, cx));
         Some(
             div()
                 .w_full()
+                .min_w_0()
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(subtitle(format!(
-                    "{}{}",
-                    param.label,
-                    if param.required { " *" } else { "" }
-                )))
-                .child(super::validation_field(
-                    self.run_field(dialog, param, index, field, cx),
-                    error,
-                ))
+                .child(
+                    subtitle(format!(
+                        "{}{}",
+                        param.label,
+                        if param.required { " *" } else { "" }
+                    ))
+                    .line_height(px(18.)),
+                )
+                .child(super::validation_field(control, error))
                 .into_any_element(),
         )
     }
@@ -802,6 +820,7 @@ impl MusicDesk {
                     if checked { "已开启" } else { "未开启" },
                     checked,
                 )
+                .h(px(ui::metrics::CONTROL_H))
                 .on_click(move |_, window, cx| {
                     field.update(cx, |input, cx| {
                         input.set_value((!checked).to_string(), window, cx)
@@ -814,6 +833,8 @@ impl MusicDesk {
                 if options.len() <= 6 {
                     div()
                         .id(("run-choice-chips", index))
+                        .w_full()
+                        .min_w_0()
                         .flex()
                         .flex_wrap()
                         .gap(px(6.))
@@ -822,9 +843,12 @@ impl MusicDesk {
                             let selected = current == opt.value;
                             ui::choice_chip(
                                 ("run-choice-pill", index * 100 + choice_index),
-                                opt.label,
+                                opt.label.clone(),
                                 selected,
                             )
+                            .max_w_full()
+                            .tooltip(ui::components::tooltip_badge(opt.label))
+                            .h(px(ui::metrics::CONTROL_H))
                             .on_click(move |_, window, cx| {
                                 field.update(cx, |input, cx| {
                                     input.set_value(opt.value.clone(), window, cx)
@@ -835,33 +859,46 @@ impl MusicDesk {
                 } else {
                     let id = param.id.clone();
                     let open = dialog.open_choice.as_ref() == Some(&id);
-                    let mut dropdown = div().flex().flex_col().gap(px(6.)).child(
-                        ui::SelectButton::new(
-                            ("run-select", index),
-                            if current.is_empty() {
-                                "请选择…".to_string()
-                            } else {
-                                super::choice_options::display_label_for_value(
-                                    &param.choices,
-                                    &current,
-                                )
-                            },
-                        )
+                    let mut dropdown = div()
                         .w_full()
-                        .selected(open)
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                if let Some(dialog) = this.workbench_run_dialog.as_mut() {
-                                    dialog.open_choice = (!open).then(|| id.clone());
-                                }
-                                cx.notify();
-                            }),
-                        ),
-                    );
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .child(
+                            ui::SelectButton::new(
+                                ("run-select", index),
+                                if current.is_empty() {
+                                    "请选择…".to_string()
+                                } else {
+                                    super::choice_options::display_label_for_value(
+                                        &param.choices,
+                                        &current,
+                                    )
+                                },
+                            )
+                            .w_full()
+                            .max_w_full()
+                            .selected(open)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    if let Some(dialog) = this.workbench_run_dialog.as_mut() {
+                                        dialog.open_choice = (!open).then(|| id.clone());
+                                    }
+                                    cx.notify();
+                                }),
+                            ),
+                        );
                     if open {
                         dropdown = dropdown.child(
                             div()
+                                .id(("run-options", index))
+                                .w_full()
+                                .min_w_0()
+                                .max_h(px(240.))
+                                .overflow_y_scroll()
                                 .p_2()
                                 .rounded(px(ui::metrics::RADIUS_CONTROL))
                                 .border_1()
@@ -875,9 +912,11 @@ impl MusicDesk {
                                         let field = field.clone();
                                         ui::choice_chip(
                                             ("run-option", choice_index),
-                                            opt.label,
+                                            opt.label.clone(),
                                             current == opt.value,
                                         )
+                                        .max_w_full()
+                                        .tooltip(ui::components::tooltip_badge(opt.label))
                                         .on_click(
                                             cx.listener(move |this, _, window, cx| {
                                                 field.update(cx, |input, cx| {
@@ -903,6 +942,8 @@ impl MusicDesk {
                 let options = super::choice_options::parse_choice_options(&param.choices);
                 div()
                     .id(("run-many", index))
+                    .w_full()
+                    .min_w_0()
                     .flex()
                     .flex_wrap()
                     .gap(px(6.))
@@ -914,6 +955,8 @@ impl MusicDesk {
                             opt.label,
                             active,
                         )
+                        .max_w_full()
+                        .line_height(px(18.))
                         .on_click(move |_, window, cx| {
                             let mut values = selected_choices(field.read(cx).value().as_str());
                             values.retain(|value| value != &opt.value);
@@ -930,32 +973,36 @@ impl MusicDesk {
             InputKind::File | InputKind::Folder => {
                 let folder = param.kind == InputKind::Folder;
                 let exts = param.choices.clone();
-                div()
-                    .flex()
-                    .gap_2()
-                    .items_center()
-                    .child(TextInput::new(&field).flex_1().min_w_0())
-                    .child(
-                        ui::icon_button(
-                            ("run-path", index),
-                            if folder { "folder-open" } else { "file-input" },
-                            if folder {
-                                "选择目录"
-                            } else {
-                                "选择文件"
-                            },
-                        )
-                        .on_click(cx.listener(move |_, _, window, cx| {
-                            Self::workbench_pick_parameter_path_ext(
-                                field.clone(),
-                                folder,
-                                &exts,
-                                window,
-                                cx,
-                            )
-                        })),
+                let picker_field = field.clone();
+                super::input_defaults::path_field(
+                    &field,
+                    ui::icon_button(
+                        ("run-path", index),
+                        if folder { "folder-open" } else { "file-input" },
+                        if folder {
+                            "选择目录"
+                        } else {
+                            "选择文件"
+                        },
                     )
-                    .into_any_element()
+                    .when(index == 0, |button| {
+                        button.children(ui::layout_probe("workbench-run-picker"))
+                    })
+                    .on_click(cx.listener(move |_, _, window, cx| {
+                        Self::workbench_pick_parameter_path_ext(
+                            picker_field.clone(),
+                            folder,
+                            &exts,
+                            window,
+                            cx,
+                        )
+                    })),
+                )
+                .when(index == 0, |row| {
+                    row.relative()
+                        .children(ui::layout_probe("workbench-run-path"))
+                })
+                .into_any_element()
             }
             InputKind::Text
             | InputKind::Number
@@ -963,7 +1010,7 @@ impl MusicDesk {
             | InputKind::Json
             | InputKind::Arguments
             | InputKind::TrackList
-            | InputKind::AudioFileList => TextInput::new(&field).w_full().into_any_element(),
+            | InputKind::AudioFileList => ui::form_input(&field).w_full().into_any_element(),
         }
     }
 
@@ -1411,7 +1458,7 @@ impl MusicDesk {
                     .unwrap_or_else(|| "筛选歌曲".into()),
             ))
             .when_some(dialog.track_filter_input.as_ref(), |box_div, input| {
-                box_div.child(TextInput::new(input).w_full())
+                box_div.child(ui::form_input(input).w_full())
             })
             .child(toolbar);
         if matching_indices.is_empty() {
@@ -1602,6 +1649,7 @@ impl MusicDesk {
             div()
                 .w_full()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
                 .gap_2()
@@ -1753,6 +1801,7 @@ impl MusicDesk {
                 div()
                     .w_full()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap_2()

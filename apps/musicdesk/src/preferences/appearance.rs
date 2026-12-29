@@ -200,9 +200,13 @@ impl MusicDesk {
                     }
                 });
             })
+            .min_h(px(ui::metrics::CONTROL_H))
         };
         let inactive = |note: &'static str| {
             div()
+                .min_h(px(ui::metrics::CONTROL_H))
+                .flex()
+                .items_center()
                 .text_size(px(12.))
                 .text_color(ui::tokens::text_secondary())
                 .child(note)

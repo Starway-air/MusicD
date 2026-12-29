@@ -317,6 +317,7 @@ fn sanitize_manifest(value: &mut Value) {
 }
 
 fn safe_plugin(plugin: &Plugin) -> Option<Plugin> {
+    let sources = format::plugin_sources(plugin).ok()?;
     let declared = format::secret_keys(&plugin.manifest);
     let known_value_in_source = declared.iter().any(|key| {
         [
@@ -336,12 +337,18 @@ fn safe_plugin(plugin: &Plugin) -> Option<Plugin> {
         .filter_map(Value::as_str)
         .any(|secret| {
             !secret.is_empty()
-                && (plugin.script.contains(secret)
-                    || serde_json::to_string(secret)
-                        .is_ok_and(|encoded| plugin.script.contains(&encoded)))
+                && sources.values().any(|source| {
+                    source.contains(secret)
+                        || serde_json::to_string(secret)
+                            .is_ok_and(|encoded| source.contains(&encoded))
+                })
         })
     });
-    if known_value_in_source || hardcoded_secret(&plugin.script, &declared) {
+    if known_value_in_source
+        || sources
+            .values()
+            .any(|source| hardcoded_secret(source, &declared))
+    {
         return None;
     }
     let mut sanitized = plugin.clone();

@@ -11,7 +11,7 @@ MusicD 是 Rust 2024 单一 Cargo workspace，应用位于 `apps/musicdesk`，�
 | UI 与任务 | GPUI 0.3 页面和共享组件；Tokio 负责异步任务，文件扫描、标签处理和媒体解码放入 blocking worker。Windows 窗口通过 `backdrop.rs` 同步 DWM Acrylic/Mica 材质、深浅色和圆角。 |
 | 音频下载 | Reqwest 流式/分段多连接下载（支持 1–16 自定义连接、2 MB 阈值、ETag 可选与自动回退）及 `data:audio/*`（上限 192 MiB）协议落盘、共享队列、命名模板与目录归档、进度、取消、重试与并发限制。 |
 | 音频试听 | `audition.rs` 在独立 `musicdesk-audio` 线程按 `AppSettings::audio_output_device`（默认或指定输出设备）串行开关 `lyrics::Playback` 与鼓点校准采样流。本地曲库和歌词工作台共用同一音频流，在线试听使用自动回收的临时缓存。 |
-| 软件更新 | `update.rs` 参考 `quiet.md` 实现自动/手动检查 GitHub Releases 与平台清单（`update-windows-x64.json` / `update-macos-{arm64,x86_64}.json`）、SHA-256 校验下载，支持 Windows 便携 EXE 自替换、Windows 安装版静默升级重启，以及 macOS `.app` 原子替换重启。 |
+| 软件更新 | `update.rs` 解析平台清单并校验下载。`update/ui.rs` 管理检查、取消、进度和重启。Windows 便携版与安装版可按 EXE 指纹使用 WBD1，保留原有完整包路径。macOS 仍下载完整 ZIP。 |
 | 标签 | Lofty 读写常见音频格式；匹配与手动编辑共用字段映射和覆盖规则。 |
 | 歌词 | Rust 来源路由和格式解析；支持逐字/逐行、翻译/音译、内嵌或 sidecar 保存及打轴播放。 |
 | 来源插件 | QuickJS 在独立应用 worker 中兼容 LX（含 `pdone/lx-music-source` 社区音源）、Lyrico 与 Folium 2 音源类 ZIP；Folium 当前映射 `search@1`、`songs@1`、`playback.audio@1`、`lyrics@1`，不加载普通 Folium UI 模组；软件不内置任何音乐搜索源（原 ChKSz 已转为独立外部插件 `plugins/chksz-music-source.js`）。 |
@@ -36,12 +36,14 @@ MusicD 是 Rust 2024 单一 Cargo workspace，应用位于 `apps/musicdesk`，�
 | `overlays.rs` | 模态浮层栈（曲库文件夹/工作台工作文件夹/候选/封面/校准/MatchReport）：唯一顺序来源，Escape 与遮罩点击都关栈顶，页面无关的浮层由根节点 `render_overlays` 统一绘制。 |
 | `task.rs` | 可取消任务作用域：代次票根 + 取消令牌，搜索与候选查询用它丢弃过期回传。 |
 | `sources.rs` | 来源身份与能力策略：`SourceSet<N>`（`Policy { enabled, priority }`），下载 3 项、标签/歌词各 11 项；旧数组由设置加载时一次性迁移。 |
-| `index.rs` | 曲库 SQLite 索引（schema v5）：路径 + (size, mtime) 指纹、元数据 JSON、持久化排序列（`title_key`/`name_lc`/`ext_lc`/`folder` 等）与覆盖索引；`query_path_list` 只返回有序路径，`page` 供首页缓存，FTS 按 `tracks.rowid` 维护。 |
+| `index.rs` | 曲库 SQLite 索引（schema v6）。文件指纹与元数据保存在 `tracks`，排序使用持久化列。FTS5 trigram 覆盖完整路径、标题、歌手和专辑，触发器按 `tracks.rowid` 同步增删改。 |
 | `edit_journal.rs` | 歌词撤销/重做的区间操作日志（最小 diff），只在 UTF-8 字符边界替换。 |
 | `atomic_file.rs`, `version.rs` | `atomic_file::write_atomic` 以同目录临时文件 + `sync_all` + rename 替换设置、外挂歌词与 AI 历史等本地状态；`version` 是更新检查（`is_newer`/`is_valid`）与扩展包、插件、流程导入冲突（`requires_override`）共用的唯一版本排序实现。 |
 | `workbench_actions.rs` | 内置步骤执行器注册表（重命名/移动/复制）；动作定义中的声明式实现或脚本决定调用哪个执行器。脚本在 QuickJS 沙箱中计算，返回指令后由宿主校验并落盘。 |
 | `domain.rs`, `provider.rs`, `search_order.rs`, `download.rs` | 搜索与下载领域模型（含 `Cow<'static, str>` 动态音质）、插件来源聚合、排序、队列与自定义多连接分段下载。 |
-| `audition.rs`, `update.rs` | 全局轻量歌曲试听引擎（本地/在线临时缓冲）与参考 `quiet.md` 的 GitHub Releases 更新检查、校验及自替换启动器。 |
+| `audition.rs` | 本地与在线试听共用的音频控制器，管理缓存与单个后台音频流。 |
+| `update.rs`, `update/`, `delta.rs`, `examples/delta_gen.rs` | 应用内更新状态、下载与替换、WBD1 单文件编码和恢复。生成器与客户端共享格式和验证逻辑。 |
+| `packages/market.rs`, `packages/market_ui.rs` | 按来源缓存目录并校验下载，负责浏览与版本状态，安装交由统一导入流程。 |
 | `matching.rs`, `tag_sources.rs`, `extra_sources.rs`, `plugins/` | 标签/歌词/封面候选、内置来源、插件生命周期与 worker。 |
 | `packages/` (`backup.rs`, `format.rs`, `manager.rs`, `ui.rs`) | 批量 ZIP 备份、统一扩展包格式（`.mdpkg` / 混合 `.zip` / 第三方与旧格式嗅探）、`packages.json` 归属与修改检测、跨存储原子导入、订阅更新与依赖感知卸载，以及导入、导出与设置界面。 |
 | `workbench.rs`, `workbench/`, `code_editor.rs` | 工作集与流程模型（`workbench.rs`）、首页/运行历史（`home.rs`）、流程图/列表编辑器（`flow_editor.rs`）、动作库与源码同步（`action_catalog.rs`/`action_source.rs`）、宿主 API（`host_api.rs`）、校验与系统执行（`input_defaults.rs`/`input_validation.rs`/`system_actions.rs`）、执行计划/日志与向导（`run_plan.rs`/`run_view.rs`）、草稿/SQLite 存储（`draft.rs`/`storage.rs`）与 AI 助手（`assistant.rs`）；`code_editor.rs` 提供纯 Rust 零外部语法依赖的 VS Code 风格代码编辑器与只读代码块视图（支持 JS/JSDoc/JSON/通用代码深浅色多色语法高亮、固定行号栏、彩虹括号、括号匹配、`Ctrl+F` 查找、撤销重做、原生 IME 及双轴滚动条）。 |
@@ -57,6 +59,14 @@ MusicD 是 Rust 2024 单一 Cargo workspace，应用位于 `apps/musicdesk`，�
 
 ### 界面视觉层
 
+`ui::metrics` 提供 32px 和 28px 两档控件高度。输入框共用 `ui::form_input` 和 `ui::compact_input`，用最小高度和内距协调普通单行输入与自动增长文本框的首行。含标签的表单从上方对齐，工具栏的开关按中心线对齐。隔离调试模式通过 `ui::layout_probe` 原子替换完整测量结果。
+
+曲库的音乐文件夹、工作台的工作文件夹和匹配报告弹窗都有明确的面板高度上限。标题与底栏固定，中间通过 `ui::components::scroll_area` 限制视口，让内容按实际高度排列。滚动回归测试使用长列表，发送 Windows 滚轮消息，核对内容是否到达底部并能回到顶部，同时检查视口边界是否保持不变。
+
+曲库与工作台的分组标题由 `ui::grouped_rows` 在 `uniform_list` 行回调中绘制。GPUI 会先按本帧的内容和视口高度校正滚动位置。回调按首个可见行查找分组，标题离开上沿后复用该行显示标题，只裁剪下一行与标题重叠的内容和鼠标命中区域。这样可保留玻璃背景，避免收起目录或扩大窗口时沿用上一帧的标题。下一组靠近时自然推出前一组。折叠组只绘制普通标题。
+
+点击标题时，`Smooth::hold_group` 停止平滑滚动，滚动距离最多保留到该组起点。列表收缩后，GPUI 再按新范围调整。工作流末尾的拖放区仍通过 `ui::list_viewport` 单独放置。
+
 页面渲染只通过 `ui::tokens` 取颜色、`ui::metrics` 取尺寸（`PRIMARY_H = CONTROL_H = 32` 与 28px 小图标按钮对齐），不在页面里新增十六进制色值或另一套控件高度。所有工作区页面按同一骨架排列：48px 顶栏（页面名）、`page_header`（标题 + 副标题 + 右侧操作）→ 工具栏 → 可滚动内容 → `status_bar`。非必要文字按钮统一为纯图标按钮（`icon_button` / `icon_button_active` / `icon_button_primary` / `icon_button_danger` + 中文 Tooltip），工具栏开关用 `toggle_button` / `icon_button_active`，成组分段用 `control_track` + `track_segment`，单选/多选胶囊用 `choice_chip` / `filter_chip`，布尔控件用 `check_toggle` / `switch`，下拉选择使用 `ui::SelectButton`（及 `SelectButton::icon_only`）；空状态用 `empty_state`；页签/模式/面板过渡由 `ui::TransitionState` 配合 `fade_box`、`fade_panel` 和 `slide_panel` 驱动，受 `AppSettings::animations_enabled` 全局开关控制。竖排内容的可滚动区外层仍需 `flex_1 + min_h_0 + overflow_hidden`，列表行宽显式绑定视口宽度。
 
 ### 搜索与下载
@@ -65,6 +75,14 @@ MusicD 是 Rust 2024 单一 Cargo workspace，应用位于 `apps/musicdesk`，�
 
 ### 曲库与标签
 
+窗口打开后在 blocking worker 创建索引并迁移，迁移完成前暂存拖入的文件。扫描器与 UI 共用同一 SQLite 句柄。迁移在同一事务中重建全文表和触发器，最后写入 schema 版本。打开失败时继续支持内存曲库。
+
+曲库输入框保留编辑中的文字，停输 180 ms 或按回车时提交查询。渲染签名、内存筛选和索引查询都只读已提交的文字。每次编辑取消上一次查询，任务取得数据库锁后再次检查取消标记，异步结果回传前核对代次。至少三个字符使用 FTS5 短语匹配，短词走 `instr` 字面查找。`%` 与 `_` 按普通字符处理。
+
+曲库目录列表是扫描设置的来源。添加、移除目录或切换自动匹配后，`AppSettings::sync_library_folder_fields` 让兼容字段与首个目录及所有目录的自动匹配开关保持一致。扫描或匹配期间重复请求刷新会合并为一次。扫描结束时如有待处理请求，丢弃旧目录快照并按最新设置重新扫描。匹配期间的请求由现有目录检查任务在空闲时处理。
+
+曲库普通列表和宫格按可见行号计算曲目区间。文件夹分组缓存标题起始行和组内路径索引，通过二分查找定位吸顶标题。路径替换统一走 `set_library_paths`，折叠变化时清空分组缓存。预取只复制未缓存且未在加载的路径。冷启动索引回填和异步排序都检查视图代次，避免旧结果覆盖新筛选。
+
 曲库扫描配置独立于工作台导入。匹配、下载后补全和手动编辑共用字段映射及写入规则。自动匹配只写选择的字段；空候选不清除现有值；“仅空白”在写入前重新读取文件并逐字段判断。歌词写入音频标签时通过 `lyrics::embedded_lrc` 统一转为通用 `[mm:ss.xx]` LRC 并优先使用 `ItemKey::Lyrics`（ID3v2 回落 `USLT`），内部预览与 sidecar 仍保留 TTML/逐字结构。音频文件和歌词 sidecar 不是一个原子事务，但每个 sidecar 文件自身经 `atomic_file::write_atomic` 整体替换。扫描器与 UI 共用同一 `LibraryIndex` 句柄；手动改标签、批量自动匹配、外部拖入及清空全部目录均同步更新或清理 SQLite 索引，`LibraryIndex::page` 按库中持久化值恢复 `writable` 与 `has_cover` 标记。标签源搜索以滑动窗口（`tag_sources::for_each_bounded`）保持最多 4 个并发请求，单个慢源不再让后续来源等待整批结束。
 
 ### 歌词
@@ -72,6 +90,8 @@ MusicD 是 Rust 2024 单一 Cargo workspace，应用位于 `apps/musicdesk`，�
 歌词工作台保留预览、逐句/逐词、原文、打轴四个主入口；分组/注音及校准从工具进入。TTML 通过原文区间补丁编辑，格式转换前检查并提示信息损失。`lyrics::playing_line` 按时间轴最新起点与显式/逐字末词边界综合判定（防止无 `end_ms` 的片头逐行介绍在逐字句间奏空隙回跳），试听栏通过 `lyrics::display_line_state` 区分片头与句间/尾奏停留并支持窄窗自动滚动。`lyrics::audition_lines` 为试听生成展示副本，将重复时间的普通歌词归入翻译和罗马音，并保留结构化 TTML 声部。本地试听与歌词工作台共享后台音频流的控制句柄与位置，歌词草稿实时同步。播放跟随不得覆盖当前编辑选择或未提交输入。详细格式与字段行为见 [lyrics-and-sources.md](lyrics-and-sources.md)。
 
 ### 自动化工作台
+
+`WorkFileRows` 共享展示行、组标题位置和可见文件顺序，Shift 连选与渲染使用同一份顺序。资产增删、工作台状态替换、折叠、排序变化时重建缓存。按大小或修改时间排序时，后台元数据返回会触发重排。文件大小尚未加载时显示“大小未知”。
 
 `auto_layout.rs` 合并显式边和参数数据引用，将依赖分层并按视口折行。`script_layout.rs` 静态读取动作 `run` 中的参数使用方式。`action_source.rs` 根据这些提示和参数类型计算共享表单网格，由向导、步骤检查器和动作设计器共同渲染。
 
@@ -85,7 +105,21 @@ MusicD 是 Rust 2024 单一 Cargo workspace，应用位于 `apps/musicdesk`，�
 
 下载阶段与逐曲处理使用独立的有界并发。音频落盘后即进入文件步骤，单个文件依次执行匹配、脚本与文件操作。依赖匹配新标签的目标在实际写入前重新计算并检查冲突。固定目标和已知外挂歌词在预检时提前检查，运行时仍以独占创建阻止覆盖。下载后的原生系统动作在外层执行计划中继续沿用已确认授权。
 
+### Lyrico 来源宿主
+
+`plugins/lyrico.rs` 分别校验回调 API 和宿主 API，解析配置语言资源及订阅目录。模块源文件以相对路径写入 `Plugin.script` 快照。每个 `--musicdesk-plugin-host` 进程在单独的 QuickJS runtime 中用内存加载器解析入口、静态和动态依赖。普通脚本仍用全局函数。两种入口都校验已声明的回调。UI 的 `summaries()` 保留本地化表单，省去脚本、运行时词典和包含文件清单。
+
+`plugins/lyrico_cache.rs` 在调用前生成隔离的缓存快照，成功时合并改变的键。作用域包含插件与包身份、版本、脚本、订阅及配置摘要。缓存有超时和容量限制，不落盘。歌词原始候选另有小型短时缓存，选中时按内容摘要定位，再应用当前歌词偏好。详见[来源文档](lyrics-and-sources.md#lyrico-插件)。
+
+### 扩展分发与版本更新
+
+市场沿用桌面模板的静态 JSON 索引，首次打开才刷新。每个市场地址单独缓存，默认市场另有不含脚本的本地目录。安装任务只复制所需的流程与动作版本，校验大小、SHA-256、内容身份后才进入插件宿主自检和统一导入预览。订阅、自定义名称、启用状态、资产归属与冲突处理仍由原扩展包管理器负责。
+
+应用更新沿用平台清单和 GitHub Releases。Windows 的 `deltas` 是可选字段。客户端对实际运行文件做基准校验，按补丁体积选择可用项，补丁和还原目标分别校验。下载任务取消后不启动回退，迟到结果不能覆盖新任务。安装脚本先在当前程序所在目录暂存并校验哈希，保留旧文件直至新进程通过启动检查。见[分发协议与验收](market-and-updates.md)。
+
 ## 配置与系统边界
+
+曲库排序、列表与宫格切换、文件夹分组和侧栏调整统一走 `persist_view_preferences`。连续操作间隔不足 180ms 时合并保存，后台写入仍走原子文件替换。同步保存与后台保存共用写入顺序和写锁，退出、隐藏到托盘时直接保存当前配置，过期后台任务不能覆盖它。纯视图偏好不重配下载和音频。
 
 | 数据 | 存储 |
 | --- | --- |
@@ -119,6 +153,10 @@ GPUI 可滚动容器需先受外层 `flex_1 + min_h_0 + overflow_hidden` 约束�
 
 | 日期 | 问题 | 选择 | 原因 | 代价与限制 | 状态 |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-29 | Lyrico 同时存在普通脚本和模块入口 | 使用现有 QuickJS 的内存模块加载器，导入和导出保存完整相对路径 | 支持循环依赖、动态加载和顶层等待，不需要授予文件系统访问权限 | 单模块最多 1 MiB，模块源码合计最多 5 MiB，宿主及回调协议上限各为 5 | 已实现 |
+| 2026-12-27 | 大曲库输入和首次迁移影响交互 | 后台迁移、输入防抖、路径和标签统一建 trigram 索引 | 避免重绘触发重复查询，路径匹配无需额外扫描 | 首次升级要重建索引。少于三个字符的查询仍需扫描 | 已实现 |
+| 2026-12-27 | 增量包不适配重打包或修改过的 EXE | 模板 WBD1 限定单文件，以版本和实际哈希筛选，保留完整包 | 让安装版和便携版共用补丁并保持旧清单兼容 | 仅 Windows x64，安装附件变更需完整安装 | 已实现 |
+| 2026-12-27 | 市场导入可能绕过原有策略 | 市场只分发自包含扩展，校验后复用预览和提交 | 统一处理订阅、冲突、回滚和卸载 | 缓存只供浏览，安装仍需网络 | 已实现 |
 | 2026-12-24 | 静止窗口仍持续按显示器刷新率请求绘制 | 同步模板的 Windows `FrameDemand`。帧请求合并唤醒，保留三次后续刷新和 250 ms 空闲检查 | 减少静止时的调度，同时让输入、惯性滚动和设备变化能恢复刷新 | 时长是调度参数，实际占用取决于活动任务与驱动。详见 [vendor 补丁](../vendor/README.md) | 已实施 |
 | 2026-12-20 | 自绘标题栏最大化覆盖任务栏，普通窗口重启后逐次变大 | Windows 后端在测量普通窗口前应用无标题栏样式，最大化按显示器 `rcWork` 计算客户区。关闭窗口前释放 AccessKit 适配器 | 保持原生最大化状态和普通窗口尺寸，避免销毁后的窗口句柄被继续查询 | 同步上游 Windows 后端时需保留本地补丁。在不同缩放下按物理客户区验收 | 已实施 |
 | 2026-12-20 | 各页面分散定义颜色、按钮、弹窗和表单 | 跟随 `gpui-desktop-starter` 和 WindowBridge，把主题、组件、窗控与外观设置拆分。业务页只组合控件并绑定行为 | 同一处改动可覆盖多页，换肤时输入框、菜单和浮层同步刷新 | 仅侧栏和纯色模式保持主画布及其弹窗不透明 | 已实施 |

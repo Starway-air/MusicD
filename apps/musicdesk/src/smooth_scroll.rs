@@ -65,6 +65,14 @@ impl Smooth {
         s.pending = Some((index, true));
         s.refine = None;
     }
+    /// Keep the clicked folder visible even if many preceding file rows disappear.
+    pub fn hold_group(&self, handle: &UniformListScrollHandle, row: usize, height: f32) {
+        self.stop();
+        let mut offset = ScrollHandleOffsetable::offset(handle);
+        offset.y = offset.y.max(px(-(row as f32) * height));
+        ScrollHandleOffsetable::set_offset(handle, offset);
+    }
+
     pub fn stop(&self) {
         let mut s = self.0.borrow_mut();
         s.running = false;
@@ -127,7 +135,7 @@ impl Smooth {
             let current = target.offset();
             let mut s = smooth.0.borrow_mut();
             // A scrollbar drag or keyboard jump takes control immediately.
-            if (current - s.expected).abs() > 2. {
+            if !s.running || (current - s.expected).abs() > 2. {
                 s.running = false;
                 return;
             }

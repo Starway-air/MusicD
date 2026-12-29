@@ -35,7 +35,12 @@ fn platform(id: &str) -> (&'static str, &'static str) {
         ("lrcshare", "插件来源")
     }
 }
-fn map_song(p: &Plugin, row: Value) -> Option<Song> {
+mod lyrico_songs;
+
+fn map_song(p: &Plugin, mut row: Value) -> Option<Song> {
+    if p.kind == Kind::Lyrico {
+        lyrico_songs::normalize(&mut row);
+    }
     let title = row["title"]
         .as_str()
         .or_else(|| row["name"].as_str())
@@ -85,6 +90,15 @@ pub async fn search_tags_stream(
     capability: &str,
     updates: Option<tokio::sync::mpsc::UnboundedSender<Vec<Song>>>,
 ) -> Result<Vec<Song>> {
+    search_tags_for_song(keyword, capability, updates, None).await
+}
+
+pub(crate) async fn search_tags_for_song(
+    keyword: &str,
+    capability: &str,
+    updates: Option<tokio::sync::mpsc::UnboundedSender<Vec<Song>>>,
+    target: Option<&Song>,
+) -> Result<Vec<Song>> {
     use futures_util::StreamExt;
     let plugins = enabled_plugins(capability).into_iter().filter(|p| {
         p.kind == Kind::Lyrico
@@ -118,6 +132,12 @@ pub async fn search_tags_stream(
                         .collect::<Vec<_>>(),
                 );
             }
+            if p.kind == Kind::Lyrico && capability == "getLyrics" && !p.supports("searchSongs") {
+                let local = target.map(local_request).unwrap_or_else(||
+                    json!({"id":"local-song","title":keyword,"artist":"","album":"","duration":0,"fields":{"title":keyword}}));
+                let reply = lyric_response(&p,&local).await?;
+                return Ok(lyrico_songs::choices(&p,&local,&reply));
+            }
             let method = if capability == "searchCovers" {
                 "searchCovers"
             } else {
@@ -129,24 +149,14 @@ pub async fn search_tags_stream(
                 json!({"keyword": keyword, "page": 1, "pageSize": 20, "separator": "/", "metadata": capability == "searchSongs", "config": p.config}),
             )
             .await?;
-            let decoded = value
-                .as_str()
-                .and_then(|s| serde_json::from_str::<Value>(s).ok());
-            let value = decoded.as_ref().unwrap_or(&value);
-            let rows = value
-                .as_array()
-                .or_else(|| {
-                    ["items", "results", "songs", "data"]
-                        .into_iter()
-                        .find_map(|k| value[k].as_array())
-                })
-                .cloned()
-                .unwrap_or_default();
+            let rows = lyrico_songs::rows(value);
             Ok::<_, anyhow::Error>(
                 rows.into_iter()
                     .filter_map(|mut row| {
+                        if !row.is_object() { return None; }
                         if method == "searchCovers"
-                            && row["title"].as_str().is_none_or(str::is_empty)
+                            && ["title","name","songName"].iter().all(|key|lyrico_songs::text(&row[*key]).is_none())
+                            && lyrico_songs::text(&row["fields"]["title"]).is_none()
                         {
                             row["title"] = json!(keyword);
                         }
@@ -318,13 +328,10 @@ pub fn metadata(song: &Song) -> Result<TrackMetadata> {
         apply_folium_song_metadata(&mut result, r);
         return Ok(result);
     }
-    let f = &r["fields"];
     let get = |key: &str| {
-        f[key]
-            .as_str()
-            .filter(|v| !v.is_empty())
+        lyrico_songs::text(&r["fields"][key])
+            .or_else(|| lyrico_songs::text(&r[key]))
             .unwrap_or_default()
-            .to_string()
     };
     let mut result = TrackMetadata {
         title: song.title.clone(),
@@ -337,9 +344,10 @@ pub fn metadata(song: &Song) -> Result<TrackMetadata> {
         ..Default::default()
     };
     if result.year.is_empty() {
-        result.year = r["date"].as_str().unwrap_or_default().into()
-    };
-    let raw_year = result.year.trim();
+        result.year = get("release_date");
+    }
+    let release_date = result.year.trim().to_owned();
+    let raw_year = release_date.as_str();
     result.year = if raw_year.len() >= 4 && raw_year.as_bytes()[..4].iter().all(u8::is_ascii_digit)
     {
         raw_year[..4].to_string()
@@ -352,7 +360,7 @@ pub fn metadata(song: &Song) -> Result<TrackMetadata> {
     for field in crate::library::MetadataField::ALL {
         if let Some(key) = field.extra_key() {
             let v = if key == "release_date" {
-                get("date")
+                release_date.clone()
             } else {
                 get(key)
             };
@@ -392,7 +400,13 @@ pub async fn folium_metadata(song: &Song) -> Result<TrackMetadata> {
     }
     Ok(result)
 }
-fn request_song(song: &Song, target_plugin: &str) -> Value {
+fn local_request(song: &Song) -> Value {
+    json!({"id":"local-song","title":song.title,"artist":song.artist,"album":song.album,
+           "duration":song.duration_seconds.unwrap_or_default().saturating_mul(1000),
+           "fields":{"title":song.title,"artist":song.artist,"album":song.album}})
+}
+
+fn own_song(song: &Song, target_plugin: &str) -> Option<Value> {
     payload(song)
         .ok()
         .filter(|data| {
@@ -400,10 +414,11 @@ fn request_song(song: &Song, target_plugin: &str) -> Value {
                 && data["plugin"] == target_plugin
                 && data["song"].is_object()
         })
-        .map(|data| data["song"].clone())
-        .unwrap_or_else(|| {
-            json!({"id":"local-song","title":song.title,"artist":song.artist,"album":song.album,"duration":song.duration_seconds.unwrap_or(0)*1000})
-        })
+        .map(|mut data| data["song"].take())
+}
+
+fn request_song(song: &Song, target_plugin: &str) -> Value {
+    own_song(song, target_plugin).unwrap_or_else(|| local_request(song))
 }
 pub async fn selected_lyrics(song: &Song, settings: &AppSettings) -> Result<String> {
     let p = plugin(song)?;
@@ -414,6 +429,12 @@ pub async fn selected_lyrics(song: &Song, settings: &AppSettings) -> Result<Stri
         return folium_lyrics(p, song, settings).await;
     }
     let request = request_song(song, &p.id);
+    if p.kind == Kind::Lyrico
+        && let Some(id) = payload(song)?["lyricSelection"].as_str()
+    {
+        let reply = lyric_response(&p, &request).await?;
+        return lyrico_songs::selected(&reply, id, settings);
+    }
     lyric_call(p, request, settings).await
 }
 
@@ -553,40 +574,57 @@ async fn folium_lyrics(p: Plugin, song: &Song, settings: &AppSettings) -> Result
     .await?;
     decode_folium_lyrics(&response, settings).context("Folium 音源没有返回可识别歌词")
 }
-async fn lyric_call(p: Plugin, song: Value, settings: &AppSettings) -> Result<String> {
+fn candidates(value: &Value) -> &[Value] {
+    value
+        .as_array()
+        .map_or_else(|| std::slice::from_ref(value), Vec::as_slice)
+}
+
+// Cache the response, not the rendered text. Two lyric candidates may share all
+// tags but have different timing. The selected candidate is decoded using the
+// user's current translation, romanization and format settings.
+async fn lyric_response(p: &Plugin, song: &Value) -> Result<std::sync::Arc<Value>> {
     use sha2::{Digest, Sha256};
-    type Cache = std::collections::HashMap<String, (std::time::Instant, String)>;
+    use std::sync::Arc;
+    type Cache = std::collections::HashMap<String, (std::time::Instant, Arc<Value>)>;
     static CACHE: std::sync::OnceLock<std::sync::Mutex<Cache>> = std::sync::OnceLock::new();
-    let key = hex::encode(Sha256::digest(
-        json!([
-            p.id,
-            p.version,
-            p.updated_at,
-            song,
-            config_for(&p),
-            settings.lyric_prefer_word,
-            settings.lyric_translation,
-            settings.lyric_romanization
-        ])
-        .to_string()
-        .as_bytes(),
-    ));
-    if let Some(text) = CACHE
-        .get_or_init(Default::default)
+    let config = {
+        let (id, defaults) = (p.id.clone(), p.config.clone());
+        tokio::task::spawn_blocking(move || merged_config(&id, &defaults)).await?
+    };
+    // Same-version replacements can land in the same second. Include the code and
+    // subscription so a cached candidate never crosses package boundaries.
+    let mut digest = Sha256::new();
+    digest.update(serde_json::to_vec(&(
+        &p.id,
+        &p.package_id,
+        &p.subscription,
+        &p.version,
+        p.updated_at,
+        song,
+        &config,
+    ))?);
+    digest.update(p.script.as_bytes());
+    let key = hex::encode(digest.finalize());
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some(value) = cache
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get(&key)
         .filter(|(time, _)| time.elapsed() < std::time::Duration::from_secs(180))
-        .map(|(_, text)| text.clone())
+        .map(|(_, value)| value.clone())
     {
-        return Ok(text);
+        return Ok(value);
     }
-    let text = lyric_call_uncached(p, song, settings).await?;
-    if text.len() <= 1024 * 1024 {
-        let mut cache = CACHE
-            .get_or_init(Default::default)
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+    let value = Arc::new(invoke_with_explicit_config(
+        p.clone(), "getLyrics",
+        json!({"song":song,"page":1,"pageSize":if p.kind==Kind::Lyrico {20} else {5},"config":config}),
+    ).await?);
+    if !value.is_null()
+        && !candidates(&value).is_empty()
+        && serde_json::to_vec(value.as_ref())?.len() <= 1024 * 1024
+    {
+        let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
         if cache.len() >= 8
             && let Some(old) = cache
                 .iter()
@@ -595,18 +633,14 @@ async fn lyric_call(p: Plugin, song: Value, settings: &AppSettings) -> Result<St
         {
             cache.remove(&old);
         }
-        cache.insert(key, (std::time::Instant::now(), text.clone()));
+        cache.insert(key, (std::time::Instant::now(), value.clone()));
     }
-    Ok(text)
+    Ok(value)
 }
-async fn lyric_call_uncached(p: Plugin, song: Value, settings: &AppSettings) -> Result<String> {
-    let value = invoke(
-        p.clone(),
-        "getLyrics",
-        json!({"song":song,"page":1,"pageSize":5,"config":p.config}),
-    )
-    .await?;
-    let candidates = value.as_array().cloned().unwrap_or_else(|| vec![value]);
+
+async fn lyric_call(p: Plugin, song: Value, settings: &AppSettings) -> Result<String> {
+    let reply = lyric_response(&p, &song).await?;
+    let candidates = candidates(&reply);
     let mut parsed = candidates
         .iter()
         .filter(|c| {
@@ -663,7 +697,23 @@ pub async fn best_lyrics_ranked(song: &Song, settings: &AppSettings) -> Result<(
                 .await
                 .map(|text| (text, rank))
         } else {
-            let request = request_song(song, &p.id);
+            let request = if p.kind == Kind::Lyrico && p.supports("searchSongs") {
+                if let Some(own) = own_song(song, &p.id) {
+                    own
+                } else {
+                    let keyword = crate::matching::song_search_query(song);
+                    let hits = invoke(
+                        p.clone(),
+                        "searchSongs",
+                        json!({"keyword":keyword,"page":1,
+                        "pageSize":20,"separator":"/","metadata":false,"config":p.config}),
+                    )
+                    .await?;
+                    lyrico_songs::best_match(&p, song, hits)?
+                }
+            } else {
+                request_song(song, &p.id)
+            };
             lyric_call(p, request, settings)
                 .await
                 .map(|text| (text, rank))
@@ -685,19 +735,37 @@ pub async fn best_lyrics_ranked(song: &Song, settings: &AppSettings) -> Result<(
     }
     best.context("已启用插件没有匹配歌词")
 }
+mod lyrico_lyrics;
+
 pub(crate) fn decode_lyrics(value: &Value, settings: &AppSettings) -> Option<String> {
-    if let Some(t) = value.as_str() {
-        return Some(lyrics::clean_import(t));
+    if let Some(candidates) = value.as_array() {
+        return candidates
+            .iter()
+            .filter(|candidate| candidate.is_object())
+            .find_map(|candidate| decode_lyrics(candidate, settings));
     }
-    for key in ["lyric", "lyrics", "lrc", "rawTtml", "raw_ttml"] {
-        if let Some(text) = value[key].as_str().filter(|text| !text.trim().is_empty()) {
-            return Some(lyrics::clean_import(text));
+    let clean = |text: &str| {
+        let text = lyrics::clean_import(text);
+        (!text.trim().is_empty()).then_some(text)
+    };
+    if let Some(t) = value.as_str() {
+        return clean(t);
+    }
+    for key in ["lyric", "lyrics", "lrc"] {
+        if let Some(text) = value[key].as_str().and_then(clean) {
+            return Some(text);
         }
     }
-    // Raw formats are authoritative; conversion preserves TTML groups and ruby.
+    // A native TTML document owns its markup, including unmodelled tracks and metadata.
+    for key in ["rawTtml", "raw_ttml"] {
+        if let Some(text) = value[key].as_str().and_then(clean)
+            && lyrics::parse_ttml(&text)
+                .is_ok_and(|doc| doc.lines.iter().any(|line| !line.text.trim().is_empty()))
+        {
+            return Some(text);
+        }
+    }
     for key in [
-        "rawTtml",
-        "raw_ttml",
         "rawMultiPersonEnhancedLrc",
         "raw_multi_person_enhanced_lrc",
         "rawEnhancedLrc",
@@ -711,11 +779,10 @@ pub(crate) fn decode_lyrics(value: &Value, settings: &AppSettings) -> Option<Str
         "originalLrc",
         "original_lrc",
         "original",
-        "lrc",
     ] {
         if let Some(t) = value[key].as_str().filter(|t| !t.is_empty()) {
             let mut doc = lyrics::Document::parse(t);
-            if doc.lines.is_empty() {
+            if !doc.lines.iter().any(|line| !line.text.trim().is_empty()) {
                 continue;
             }
             if !settings.lyric_translation {
@@ -741,74 +808,7 @@ pub(crate) fn decode_lyrics(value: &Value, settings: &AppSettings) -> Option<Str
             );
         }
     }
-    let rows = value["original"]
-        .as_array()
-        .or_else(|| value["lines"].as_array())?;
-    let mut doc = lyrics::Document::default();
-    for row in rows {
-        let a = row.as_array()?;
-        let start = a.first()?.as_f64()? as u64;
-        let end = a.get(1).and_then(Value::as_f64).map(|v| v as u64);
-        let content = a.get(2)?;
-        let mut line = lyrics::Line {
-            time_ms: Some(start),
-            end_ms: end,
-            ..Default::default()
-        };
-        if let Some(words) = content.as_array() {
-            for w in words {
-                if let Some(w) = w.as_array()
-                    && w.len() >= 3
-                {
-                    line.words.push(lyrics::Word {
-                        start: w[0].as_f64().unwrap_or(start as f64) as u64,
-                        end: w[1].as_f64().unwrap_or(end.unwrap_or(start) as f64) as u64,
-                        text: w[2].as_str().unwrap_or_default().into(),
-                    })
-                }
-            }
-            line.text = line.words.iter().map(|w| w.text.as_str()).collect();
-        } else {
-            line.text = content.as_str().unwrap_or_default().into()
-        }
-        if let Some(ext) = a.get(3) {
-            line.voice = ext["ttm:agent"].as_str().unwrap_or_default().into();
-            line.background = ext["ttm:role"] == "x-bg";
-        }
-        for (key, enabled) in [
-            ("translated", settings.lyric_translation),
-            ("romanization", settings.lyric_romanization),
-        ] {
-            if !enabled {
-                continue;
-            }
-            if let Some(aux) = value[key].as_array().and_then(|r| {
-                r.iter().find(|r| {
-                    r[0].as_f64()
-                        .is_some_and(|t| (t as u64).abs_diff(start) < 100)
-                })
-            }) {
-                let text = if let Some(w) = aux[2].as_array() {
-                    w.iter().filter_map(|w| w[2].as_str()).collect::<String>()
-                } else {
-                    aux[2].as_str().unwrap_or_default().into()
-                };
-                if key == "translated" {
-                    line.translation = text
-                } else {
-                    line.romanization = text
-                }
-            }
-        }
-        if !line.text.is_empty() {
-            doc.lines.push(line)
-        }
-    }
-    if doc.lines.is_empty() {
-        return None;
-    }
-    doc.word_sync = doc.lines.iter().any(|l| !l.words.is_empty());
-    Some(doc.render(lyrics::Output::Ttml))
+    lyrico_lyrics::structured(value, settings)
 }
 pub(crate) fn lx_code_for_platform(platform: &str) -> Option<&'static str> {
     LX_PLATFORMS
@@ -1808,6 +1808,69 @@ mod tests {
         legacy.id = json!({"sourceCode": " "}).to_string();
         assert_eq!(song_lx_code(&legacy).as_deref(), Some("wy"));
     }
+    #[test]
+    fn lyrico_fields_aliases_and_private_context_stay_separate() {
+        let p = super::super::engine::tests::fixture("", Kind::Lyrico);
+        let row = json!({"trackId":123,"fields":{"title":"标题","album":"专辑","album_artist":"乐队",
+            "cover_url":"https://example.invalid/art.png","composer":"作曲"},
+            "artists":["甲","乙"],"durationMs":61000,"trackNumber":3,"releaseDate":"2026-12-08",
+            "internal":{"lyrics_id":"abc","oversize":"a".repeat(4097)}});
+        let song = map_song(&p, row).unwrap();
+        assert_eq!(song.artist, "甲/乙");
+        assert_eq!(song.duration_seconds, Some(61));
+        let same = request_song(&song, &p.id);
+        assert_eq!(same["id"], "123");
+        assert_eq!(same["internal"]["lyrics_id"], "abc");
+        assert!(same["internal"].get("oversize").is_none());
+        let other = request_song(&song, "other");
+        assert_eq!(other["fields"]["title"], "标题");
+        assert!(other.get("internal").is_none());
+        let metadata = metadata(&song).unwrap();
+        assert_eq!(metadata.track_number, "3");
+        assert_eq!(metadata.year, "2026");
+        assert_eq!(metadata.extra["release_date"], "2026-12-08");
+        assert!(!metadata.extra.contains_key("lyrics_id"));
+    }
+
+    #[test]
+    fn lyrico_lyrics_only_selection_survives_reordering_but_not_replacement() {
+        let p = super::super::engine::tests::fixture("", Kind::Lyrico);
+        let local =
+            json!({"title":"测试","artist":"甲","album":"本地","id":"local-song","duration":24000});
+        let a = json!({"type":"rawPlainLrc","tags":{"ti":"测试","ar":"甲"},"rawPlainLrc":"[00:00.00]fixture-a"});
+        let b = json!({"type":"rawPlainLrc","tags":{"ti":"测试","ar":"甲"},"rawPlainLrc":"[00:00.00]fixture-b"});
+        let songs = lyrico_songs::choices(&p, &local, &json!([a, b]));
+        assert_eq!(songs.len(), 2);
+        assert_ne!(songs[0].id, songs[1].id);
+        assert!(!songs[1].id.contains("fixture-b"));
+        let selected = payload(&songs[1]).unwrap();
+        let id = selected["lyricSelection"].as_str().unwrap();
+        let settings = AppSettings::default();
+        assert!(
+            lyrico_songs::selected(&json!([b, a]), id, &settings)
+                .unwrap()
+                .contains("fixture-b")
+        );
+        assert!(lyrico_songs::selected(&json!([a]), id, &settings).is_err());
+    }
+
+    #[test]
+    fn lyrico_lookup_selects_matching_song_before_passing_internal_context() {
+        let p = super::super::engine::tests::fixture("", Kind::Lyrico);
+        let song = map_song(
+            &p,
+            json!({"title":"Example","artist":"Artist","duration":180000}),
+        )
+        .unwrap();
+        let reply = json!({"items":[
+            {"name":"Example","artist":"Artist","durationMs":20000,"internal":{"id":"bad"}},
+            {"songName":"Example","singer":"Artist","durationMs":180000,"internal":{"id":"right"}}
+        ]});
+        let candidate = lyrico_songs::best_match(&p, &song, reply).unwrap();
+        assert_eq!(candidate["internal"]["id"], "right");
+        assert!(lyrico_songs::best_match(&p, &song, json!([{"title":"Other"}])).is_err());
+    }
+
     #[test]
     fn cross_provider_lyrics_do_not_reuse_foreign_ids() {
         let p = super::super::engine::tests::fixture("", Kind::Lyrico);

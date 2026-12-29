@@ -632,19 +632,20 @@ pub fn sort_indices(
     };
     use std::cmp::Reverse;
     match (sort, descending) {
-        (LibrarySort::ModifiedTime, false) => rows.sort_by_key(|i| tracks[*i].modified_time),
+        (LibrarySort::ModifiedTime, false) => {
+            rows.sort_by_key(|&i| (tracks[i].modified_time, &tracks[i].path))
+        }
         (LibrarySort::ModifiedTime, true) => {
-            rows.sort_by_key(|i| std::cmp::Reverse(tracks[*i].modified_time))
+            rows.sort_by_key(|&i| (Reverse(tracks[i].modified_time), &tracks[i].path))
         }
         (LibrarySort::Duration, false) => {
-            rows.sort_by_cached_key(|&i| (tracks[i].duration_seconds, tracks[i].path.clone()))
+            rows.sort_by_cached_key(|&i| (tracks[i].duration_seconds, &tracks[i].path))
         }
-        (LibrarySort::Duration, true) => rows
-            .sort_by_cached_key(|&i| (Reverse(tracks[i].duration_seconds), tracks[i].path.clone())),
-        (_, false) => rows.sort_by_cached_key(|&i| (text(&tracks[i]), tracks[i].path.clone())),
-        (_, true) => {
-            rows.sort_by_cached_key(|&i| (Reverse(text(&tracks[i])), tracks[i].path.clone()))
+        (LibrarySort::Duration, true) => {
+            rows.sort_by_cached_key(|&i| (Reverse(tracks[i].duration_seconds), &tracks[i].path))
         }
+        (_, false) => rows.sort_by_cached_key(|&i| (text(&tracks[i]), &tracks[i].path)),
+        (_, true) => rows.sort_by_cached_key(|&i| (Reverse(text(&tracks[i])), &tracks[i].path)),
     }
 }
 #[cfg(test)]

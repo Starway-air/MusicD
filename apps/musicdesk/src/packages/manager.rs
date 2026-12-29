@@ -1,4 +1,4 @@
-use super::format::{PackageSourceKind, ParsedPackage, parse_input_with_options};
+use super::format::{PackageSourceKind, ParsedPackage, parse_scoped_input};
 use crate::{
     plugins::{self, Catalog, Kind, Plugin, install},
     settings::settings_path,
@@ -380,6 +380,19 @@ pub fn sync_from_catalog(catalog: &Catalog) -> Vec<InstalledPackage> {
     state.packages.values().cloned().collect()
 }
 
+pub(super) fn market_versions() -> std::collections::HashMap<String, (String, bool)> {
+    lock(registry())
+        .packages
+        .values()
+        .map(|p| {
+            (
+                p.id.clone(),
+                (p.version.clone(), p.subscription_url.is_some()),
+            )
+        })
+        .collect()
+}
+
 pub(super) fn registered_packages(catalog: &Catalog) -> Vec<InstalledPackage> {
     let mut snapshot = lock(registry()).clone();
     snapshot.migrate_catalog(catalog);
@@ -592,6 +605,13 @@ fn compare_asset(
     }
 }
 
+fn unversioned_subscription(plugins: &[Plugin], installed: &Catalog, id: &str) -> bool {
+    !plugins
+        .iter()
+        .chain(&installed.plugins)
+        .any(|p| p.id == id && p.kind == Kind::Lyrico && p.manifest["versionCode"].is_u64())
+}
+
 fn legacy_plugin_package(kind: PackageSourceKind) -> bool {
     matches!(
         kind,
@@ -716,7 +736,12 @@ fn preview_for(
             manifest_string(plugin, "description"),
             &plugin.version,
             version,
-            compare_asset(&plugin.version, version, same, false),
+            match current.and_then(|old| plugins::lyrico::code_order(plugin, old)) {
+                Some(_) if same => ImportItemStatus::Unchanged,
+                Some(order) if order.is_gt() => ImportItemStatus::Upgrade,
+                Some(_) => ImportItemStatus::VersionConflict,
+                None => compare_asset(&plugin.version, version, same, false),
+            },
             plugin.capabilities.clone(),
         );
     }
@@ -1153,7 +1178,9 @@ fn install_assets(
             ImportItemStatus::VersionConflict | ImportItemStatus::LocallyModified => {
                 ensure!(
                     options.allow_override
-                        || kind == ManagedAssetKind::Plugin && legacy_plugin_update,
+                        || kind == ManagedAssetKind::Plugin
+                            && legacy_plugin_update
+                            && unversioned_subscription(&parsed.plugins, catalog, &item.id),
                     "「{}」需要确认覆盖",
                     item.name
                 );
@@ -1179,10 +1206,23 @@ fn install_assets(
                         .is_some_and(|flow| is_workflow_locally_modified(owner, flow)),
                     ManagedAssetKind::Plugin => false,
                 });
-                if (locally_modified
-                    || item.installed_version.as_deref().is_some_and(|version| {
-                        requires_override(&item.incoming_version, version, true)
-                    }))
+                let code_order = if kind == ManagedAssetKind::Plugin {
+                    parsed
+                        .plugins
+                        .iter()
+                        .find(|p| p.id == item.id)
+                        .zip(catalog.plugins.iter().find(|p| p.id == item.id))
+                        .and_then(|(incoming, old)| plugins::lyrico::code_order(incoming, old))
+                } else {
+                    None
+                };
+                let version_conflict =
+                    code_order.map(|order| !order.is_gt()).unwrap_or_else(|| {
+                        item.installed_version.as_deref().is_some_and(|version| {
+                            requires_override(&item.incoming_version, version, true)
+                        })
+                    });
+                if (locally_modified || version_conflict)
                     && cross_package_differs(
                         &item,
                         &parsed.plugins,
@@ -1563,7 +1603,10 @@ async fn update_with(
     let result = async {
         let workbench = stores.load_workbench()?;
         let installed = workbench.revisions();
-        let mut parsed = parse_input_with_options(url, &installed, validate_plugins).await?;
+        let target = (package.source_kind == PackageSourceKind::LyricoBundle
+            && package.is_single_plugin())
+        .then(|| package.plugin_ids[0].as_str());
+        let mut parsed = parse_scoped_input(url, &installed, validate_plugins, target).await?;
         for plugin in &parsed.plugins {
             if let Some(error) = &plugin.last_error {
                 bail!("插件「{}」校验失败：{error}", plugin.name);
@@ -1644,7 +1687,9 @@ fn apply_update(
         if matches!(item.status, ImportItemStatus::CrossPackageOwner { .. })
             || !owned && item.installed_version.is_some()
             || !force
-                && !(kind == ManagedAssetKind::Plugin && legacy_plugin_update)
+                && !(kind == ManagedAssetKind::Plugin
+                    && legacy_plugin_update
+                    && unversioned_subscription(&preview.parsed.plugins, catalog, &item.id))
                 && matches!(
                     item.status,
                     ImportItemStatus::LocallyModified | ImportItemStatus::VersionConflict
@@ -2318,12 +2363,20 @@ fn update_plugin_subscription(
                 .iter_mut()
                 .find(|plugin| plugin.id == plugin_id)
                 .context("来源已移除")?;
-            let previous_address = plugin.subscription.clone().context("来源没有订阅地址")?;
+            let previous_address = plugin.subscription.clone();
+            ensure!(
+                previous_address.is_some()
+                    || (plugin.kind == Kind::Lyrico
+                        && plugin.manifest["updateUrl"].is_string()
+                        && matches!(change, PluginSubscriptionChange::Address(_))),
+                "来源没有订阅地址"
+            );
             match change {
                 PluginSubscriptionChange::Address(address) => {
                     ensure!(
                         reqwest::Url::parse(address.trim())
-                            .is_ok_and(|url| matches!(url.scheme(), "http" | "https")),
+                            .is_ok_and(|url| install::validate_download_url(&url).is_ok()
+                                && url.fragment().is_none()),
                         "请输入有效的 HTTP(S) 订阅地址"
                     );
                     plugin.subscription = Some(install::normalize_url(address.trim()));
@@ -2337,7 +2390,7 @@ fn update_plugin_subscription(
                 }
             }
             if package.subscription_url != plugin.subscription
-                || plugin.subscription.as_deref() != Some(previous_address.as_str())
+                || plugin.subscription != previous_address
             {
                 package.subscription_url.clone_from(&plugin.subscription);
                 package.checked_at = 0;
@@ -2844,6 +2897,85 @@ mod tests {
         assert!(!fixture.stores.registry_path.exists());
     }
 
+    #[tokio::test]
+    async fn market_packages_preview_install_update_and_uninstall_in_isolation() {
+        use crate::packages::{format::parse_market_package, market};
+        let index =
+            market::parse_index(include_bytes!("../../../../market/plugins-index.json")).unwrap();
+        let files = [
+            include_str!("../../../../plugins/chksz-music-source.js"),
+            include_str!(
+                "../../../../workflows/playlist-batch-pipeline/playlist-batch-pipeline.mdpkg.json"
+            ),
+        ];
+        assert_eq!(index.plugins.len(), files.len());
+        for (mut entry, file) in index.plugins.into_iter().zip(files) {
+            let fixture = Fixture::new();
+            let mut workbench = fixture.workbench();
+            let content = file.replace("\r\n", "\n");
+            market::verify_package(&entry, content.as_bytes()).unwrap();
+            let parsed =
+                parse_market_package(content.clone().into_bytes(), &entry, &workbench.revisions())
+                    .await
+                    .unwrap();
+            assert_eq!(parsed.package_id, entry.id);
+            assert!(parsed.subscription_url.is_none());
+            let is_source = !parsed.plugins.is_empty();
+            let preview = fixture.preview(parsed, &workbench);
+            assert!(!fixture.stores.registry_path.exists());
+            assert!(fixture.backend().catalog().plugins.is_empty());
+            let options = ImportOptions::default_from_preview(&preview);
+            commit(&fixture.backend(), preview, &options, &mut workbench).unwrap();
+            let installed = fixture.package(&entry.id);
+            assert_eq!(installed.version, entry.version);
+            assert!(installed.subscription_url.is_none());
+            if is_source {
+                assert_eq!(fixture.backend().catalog().plugins.len(), 1);
+                {
+                    let mut catalog = fixture.stores.catalog.lock().unwrap();
+                    let plugin = &mut catalog.plugins[0];
+                    plugin.enabled = false;
+                    plugin.disabled_sub_sources.push("tx".into());
+                }
+                let updated = content.replacen(&entry.version, "1.1.0", 1);
+                entry.version = "1.1.0".into();
+                let parsed =
+                    parse_market_package(updated.into_bytes(), &entry, &workbench.revisions())
+                        .await
+                        .unwrap();
+                fixture.install(parsed, &mut workbench);
+                let catalog = fixture.backend().catalog();
+                assert_eq!(catalog.plugins.len(), 1);
+                assert_eq!(catalog.plugins[0].version, "1.1.0");
+                assert!(!catalog.plugins[0].enabled);
+                assert!(
+                    catalog.plugins[0]
+                        .disabled_sub_sources
+                        .iter()
+                        .any(|s| s == "tx")
+                );
+            } else {
+                assert!(!installed.workflows.is_empty());
+                assert!(!installed.actions.is_empty());
+            }
+            let result = uninstall(
+                &fixture.backend(),
+                &entry.id,
+                UninstallMode::KeepReferencedAssets,
+                &mut workbench,
+            )
+            .unwrap();
+            assert!(result.removed_plugins + result.removed_workflows > 0);
+            assert!(fixture.backend().catalog().plugins.is_empty());
+            assert!(
+                !load_registry_at(&fixture.stores.registry_path)
+                    .unwrap()
+                    .packages
+                    .contains_key(&entry.id)
+            );
+        }
+    }
+
     #[test]
     fn uninstall_cascades_only_internal_dependencies() {
         let fixture = Fixture::new();
@@ -3115,6 +3247,89 @@ mod tests {
             listener.local_addr().unwrap()
         );
         (listener, url)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn lyrico_local_update_follows_one_id_and_preserves_policy_across_catalog_redirects() {
+        const ID: &str = "com.fixture.single";
+        let fixture = Fixture::new();
+        let backend = fixture.backend();
+        let (listener, url) = listener();
+        let manifest = json!({
+            "id":ID,"name":"Fixture","versionName":"1.0","versionCode":2,
+            "apiVersion":5,"minHostApiVersion":4,"capabilities":["searchSongs","getLyrics"],
+            "updateUrl":url
+        });
+        let mut local = package("single.lyrico", vec![], vec![]);
+        local.source_kind = PackageSourceKind::LyricoBundle;
+        local.plugins.push(
+            install::make_pub(
+                Kind::Lyrico,
+                manifest.clone(),
+                "function searchSongs(){return []} function getLyrics(){return []}".into(),
+                None,
+            )
+            .unwrap(),
+        );
+        fixture.install(local, &mut fixture.workbench());
+        assert!(fixture.package("single.lyrico").subscription_url.is_none());
+        backend
+            .change_catalog(|catalog| {
+                let plugin = &mut catalog.plugins[0];
+                plugin.custom_name = Some("自定义名称".into());
+                plugin.enabled = false;
+                plugin.disabled_capabilities = vec!["getLyrics".into()];
+                Ok(())
+            })
+            .unwrap();
+        update_plugin_subscription(&backend, ID, PluginSubscriptionChange::Address(url.clone()))
+            .unwrap();
+        let server = thread::spawn(move || {
+            for code in [3, 2] {
+                let mut updated = manifest.clone();
+                updated["versionCode"] = json!(code);
+                let bytes = crate::packages::format::write_zip([
+                    ("manifest.json".to_owned(), serde_json::to_vec(&updated).unwrap()),
+                    ("source.js".to_owned(), format!("// build {code}\nfunction searchSongs(){{return []}} function getLyrics(){{return []}}").into_bytes()),
+                ].into_iter().collect()).unwrap();
+                let entry = json!({"id":ID, "name":"Fixture", "versionName":"1.0", "versionCode":code,
+                    "apiVersion":5,"minHostApiVersion":4, "size":bytes.len(),
+                    "sha256":hex::encode(Sha256::digest(&bytes)), "downloadUrl":"./single.zip"});
+                let mut other = entry.clone();
+                other["id"] = json!("com.fixture.unrelated");
+                other["downloadUrl"] = json!("./unrelated.zip");
+                let doc = serde_json::to_vec(&json!({"schemaVersion":1,"plugins":[other,entry]}))
+                    .unwrap();
+                let (mut stream, _) = listener.accept().unwrap();
+                assert!(read_request(&mut stream).starts_with("GET /feed/package.mdpk "));
+                respond(stream, "302 Found\r\nLocation: /release/catalog.json", b"");
+                let (mut stream, _) = listener.accept().unwrap();
+                assert!(read_request(&mut stream).starts_with("GET /release/catalog.json "));
+                respond(stream, "200 OK", &doc);
+                let (mut stream, _) = listener.accept().unwrap();
+                assert!(read_request(&mut stream).starts_with("GET /release/single.zip "));
+                respond(stream, "200 OK", &bytes);
+            }
+        });
+        for count in [1, 0] {
+            let update = update_with(&backend, "single.lyrico", false, true)
+                .await
+                .unwrap();
+            assert!(update.error.is_none(), "{:?}", update.error);
+            assert_eq!(update.updated_plugins, count);
+            let registry = fixture.package("single.lyrico");
+            assert_eq!(registry.subscription_url.as_deref(), Some(url.as_str()));
+            assert_eq!(registry.plugin_ids, [ID]);
+            assert_eq!(registry.pending_local_conflicts.len(), 1 - count);
+            let catalog = backend.catalog();
+            assert_eq!(catalog.plugins.len(), 1);
+            let saved = &catalog.plugins[0];
+            assert_eq!(saved.manifest["versionCode"], 3);
+            assert_eq!(saved.custom_name.as_deref(), Some("自定义名称"));
+            assert_eq!(saved.disabled_capabilities, ["getLyrics"]);
+            assert!(!saved.enabled);
+        }
+        server.join().unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

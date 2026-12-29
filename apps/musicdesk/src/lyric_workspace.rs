@@ -1046,8 +1046,8 @@ impl MusicDesk {
             ))
             .child(
                 div()
-                    .px(px(ui::metrics::GUTTER))
-                    .pb(px(12.))
+                    .px_4()
+                    .pb_2()
                     .flex_none()
                     .flex()
                     .flex_wrap()
@@ -1144,6 +1144,7 @@ impl MusicDesk {
                     .child(div().flex_1())
                     .child(
                         ui::icon_button("lyric-structure-tool", "list", "TTML 分组与注音工具")
+                            .size(px(ui::metrics::CONTROL_H))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if this.flush_lyric_inputs(window, cx) {
                                     this.lyric_mode = lyrics::Mode::Structure;
@@ -1185,6 +1186,7 @@ impl MusicDesk {
                     .children(ui::layout_probe("lyric-scroll"))
                     .mx_4()
                     .flex_1()
+                    .min_w_0()
                     .min_h_0()
                     .overflow_hidden()
                     .border_1()
@@ -1254,7 +1256,9 @@ impl MusicDesk {
                                     d.w(px(350.)).h_full().border_l_1().border_color(line())
                                 })
                                 .when(!wide_editor, |d| {
+                                    // 波形和常驻试听栏同时显示时，给歌词列表保留至少半个视口。
                                     d.w_full()
+                                        .max_h(relative(0.5))
                                         .h(px(if self.workspace_height < 650. {
                                             if mode == lyrics::Mode::Timing
                                                 && self.lyric_analysis.is_some()
@@ -1287,7 +1291,7 @@ impl MusicDesk {
                     .border_color(line())
                     .flex()
                     .items_center()
-                    .gap_1()
+                    .gap_2()
                     .child(
                         ui::control_track().children(
                             [
@@ -1328,16 +1332,17 @@ impl MusicDesk {
                             "replace",
                             "按所选格式转换草稿（LRC 会丢失逐词；非 TTML 丢失声部）",
                         )
+                        .size(px(ui::metrics::CONTROL_H))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.request_lyric_output(0, window, cx);
                         })),
                     )
                     .child(
-                        ui::icon_button("lyric-save", "save", "写入歌词 · Ctrl+S").on_click(
-                            cx.listener(|this, _, window, cx| {
+                        ui::icon_button("lyric-save", "save", "写入歌词 · Ctrl+S")
+                            .size(px(ui::metrics::CONTROL_H))
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 this.request_lyric_output(2, window, cx)
-                            }),
-                        ),
+                            })),
                     ),
             )
             .child(
@@ -1442,13 +1447,12 @@ impl MusicDesk {
 
         let field = |title: &'static str, input: &Entity<crate::WrappedInputState>| {
             div()
-                .flex_1()
                 .min_w_0()
                 .flex()
                 .flex_col()
                 .gap_1()
                 .child(label(title))
-                .child(TextInput::new(input))
+                .child(ui::form_input(input).w_full())
         };
         div()
             .size_full()
@@ -1460,7 +1464,9 @@ impl MusicDesk {
                 div()
                     .id("lyric-controls-scroll")
                     .w_full()
+                    .min_w_0()
                     .p_3()
+                    .pr(px(ui::metrics::SCROLLBAR_GUTTER))
                     .flex()
                     .flex_col()
                     .gap_2()
@@ -1474,8 +1480,9 @@ impl MusicDesk {
                             div()
                                 .flex()
                                 .gap_2()
-                                .child(field("句首", &self.lyric_time))
-                                .child(field("句末", &self.lyric_end)),
+                                .items_start()
+                                .child(field("句首", &self.lyric_time).flex_1())
+                                .child(field("句末", &self.lyric_end).flex_1()),
                         )
                         .child(field("正文 · 含词轴时请在下方改字", &self.lyric_text))
                         .child(field("译文", &self.lyric_translation))
@@ -1651,8 +1658,9 @@ impl MusicDesk {
                             div()
                                 .flex()
                                 .gap_2()
-                                .child(field("词首", &self.lyric_word_start))
-                                .child(field("词末", &self.lyric_word_end)),
+                                .items_start()
+                                .child(field("词首", &self.lyric_word_start).flex_1())
+                                .child(field("词末", &self.lyric_word_end).flex_1()),
                         )
                         .child(field("词文本", &self.lyric_word_text))
                         .child(
@@ -1710,7 +1718,7 @@ impl MusicDesk {
                                 div()
                                     .w(px(88.))
                                     .flex_none()
-                                    .child(TextInput::new(&self.lyric_offset)),
+                                    .child(ui::compact_input(&self.lyric_offset).w_full()),
                             )
                             .child(label("ms"))
                             .child(
@@ -1820,9 +1828,11 @@ impl MusicDesk {
             .lyric_playback()
             .is_none_or(|p| p.sink.is_paused() || p.sink.empty());
         let playback = div()
+            .relative()
+            .children(ui::layout_probe("lyric-playback-controls"))
+            .min_w_0()
             .flex()
             .items_center()
-            .flex_wrap()
             .gap_1()
             .child(
                 ui::icon_button(
@@ -1859,8 +1869,9 @@ impl MusicDesk {
                             })
                     )
                 ))
-                .whitespace_nowrap()
-                .flex_none(),
+                .when(self.workspace_width < 560., |d| d.text_size(px(11.)))
+                .min_w_0()
+                .truncate(),
             )
             .child(
                 ui::icon_button(
@@ -1888,7 +1899,8 @@ impl MusicDesk {
             )
             .child(
                 label(format!("{}×", self.lyric_speed))
-                    .w(px(32.))
+                    .w(px(36.))
+                    .whitespace_nowrap()
                     .flex_none(),
             )
             .child(div().flex_1())
@@ -1920,8 +1932,10 @@ impl MusicDesk {
                     "跟随播放",
                     self.settings.lyric_follow_playback,
                 )
-                .min_h(px(28.))
-                .h(px(28.))
+                .flex_none()
+                .p_1()
+                .min_h(px(ui::metrics::CONTROL_H_SM))
+                .h(px(ui::metrics::CONTROL_H_SM))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.settings.lyric_follow_playback = !this.settings.lyric_follow_playback;
                     this.lyric_last_followed_line = None;
@@ -1952,6 +1966,8 @@ impl MusicDesk {
             .when(self.lyric_mode == lyrics::Mode::Timing, |d| {
                 d.child(
                     div()
+                        .relative()
+                        .children(ui::layout_probe("lyric-capture-controls"))
                         .flex()
                         .items_center()
                         .flex_wrap()
@@ -1993,7 +2009,7 @@ impl MusicDesk {
                                     )),
                                 ),
                         )
-                        .child(div().w(px(6.)).flex_none())
+                        .child(div().w(px(4.)).flex_none())
                         .when(self.lyric_word_capture, |d| {
                             d.children(
                                 [
@@ -2004,7 +2020,6 @@ impl MusicDesk {
                                 .into_iter()
                                 .map(|(id, text, mark)| {
                                     ui::button(id, text)
-                                        .h(px(28.))
                                         .px(px(10.))
                                         .text_size(px(12.))
                                         .when(!can_stamp, |d| d.opacity(0.35).cursor_default())
@@ -2023,6 +2038,7 @@ impl MusicDesk {
                                     "mic-vocal",
                                     "按住 F8 记录句首和句末；单击记录句首",
                                 )
+                                .size(px(ui::metrics::CONTROL_H))
                                 .when(!can_stamp, |d| d.opacity(0.35).cursor_default())
                                 .when(can_stamp, |d| {
                                     d.on_click(cx.listener(|this, _, window, cx| {
@@ -2032,8 +2048,13 @@ impl MusicDesk {
                             )
                             .child(label("F8 按住录制首尾"))
                         })
-                        .child(div().flex_1())
-                        .child(label(format!("补偿 {} ms", self.lyric_latency))),
+                        .child(
+                            label(format!("补偿 {} ms", self.lyric_latency))
+                                .flex_1()
+                                .min_w_0()
+                                .text_right()
+                                .truncate(),
+                        ),
                 )
             })
     }

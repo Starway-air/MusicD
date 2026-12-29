@@ -118,7 +118,7 @@ pub mod metrics {
     /// Compact icon-only control and dense toolbar triggers.
     pub const CONTROL_H_SM: f32 = 28.;
     /// Primary call to action aligned with standard controls.
-    pub const PRIMARY_H: f32 = 32.;
+    pub const PRIMARY_H: f32 = CONTROL_H;
     /// Horizontal page gutter.
     pub const GUTTER: f32 = 24.;
     /// Trailing space reserved for overlaid scrollbars so controls stay clickable.
@@ -670,9 +670,88 @@ pub fn fade_box(id: impl Into<ElementId>, anim_seq: usize, child: impl IntoEleme
     )
 }
 
-/// Standard list viewport: relative shell, smooth-scroll motion, optional pinned
-/// overlay (sticky headers) and the overlay scrollbar. Keeps every page's list
-/// assembly identical instead of copying the same four children per list.
+// The first slot starts above the viewport by the fractional scroll distance.
+// When the next slot is a new folder, let it push this heading away instead.
+fn pinned_header_shift(
+    first: usize,
+    group: std::ops::Range<usize>,
+    scroll_y: f32,
+    height: f32,
+) -> Option<f32> {
+    if !group.contains(&first) || group.len() < 2 {
+        return None;
+    }
+    let hidden = scroll_y - first as f32 * height;
+    if !(0.0..height).contains(&hidden) || (first == group.start && hidden == 0.) {
+        return None;
+    }
+    Some(if first + 1 == group.end { 0. } else { hidden })
+}
+
+/// Called from uniform_list's row callback, after GPUI has clamped the scroll
+/// offset to this frame's content and viewport. Use the first visible slot for
+/// the heading, never a second overlay computed from the previous frame.
+pub(crate) fn grouped_rows(
+    range: std::ops::Range<usize>,
+    group: Option<std::ops::Range<usize>>,
+    scroll_y: f32,
+    height: f32,
+    mut render: impl FnMut(usize, bool) -> AnyElement,
+) -> Vec<AnyElement> {
+    let first = range.start;
+    let pinned = group.and_then(|group| {
+        let header = group.start;
+        pinned_header_shift(first, group, scroll_y, height).map(|shift| (header, px(shift)))
+    });
+    range
+        .map(|index| {
+            let Some((header, shift)) = pinned else {
+                return render(index, false);
+            };
+            if index == first {
+                let heading = render(header, true);
+                if shift == px(0.) {
+                    return heading;
+                }
+                return div()
+                    .w_full()
+                    .h(px(height))
+                    .relative()
+                    .child(
+                        div()
+                            .absolute()
+                            .top(shift)
+                            .left_0()
+                            .right_0()
+                            .h(px(height))
+                            .child(heading),
+                    )
+                    .into_any_element();
+            }
+            let row = render(index, false);
+            if index != first + 1 || shift == px(0.) {
+                return row;
+            }
+            // Only this slot can overlap the heading. Clip drawing and hit testing
+            // together, leaving the window's glass surface visible behind the text.
+            div()
+                .w_full()
+                .h(px(height))
+                .relative()
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .top(shift)
+                        .overflow_hidden()
+                        .child(div().absolute().inset_0().top(-shift).child(row)),
+                )
+                .into_any_element()
+        })
+        .collect()
+}
+
+/// Standard list viewport with smooth scrolling and an optional drop target.
 pub fn list_viewport(
     motion: &crate::smooth_scroll::Smooth,
     bar: &(),
@@ -697,7 +776,8 @@ pub fn source_filter_trigger(
     label: impl Into<SharedString>,
     open: bool,
 ) -> Stateful<Div> {
-    components::select_trigger_with_icon(id, label, Some("sliders-horizontal"), open).w(px(164.))
+    components::select_trigger_with_icon(div(), id, label, Some("sliders-horizontal"), open)
+        .w(px(164.))
 }
 
 /// Unified dropdown / popup-menu trigger matching `ui::tokens` and `ui::metrics`.
@@ -791,11 +871,15 @@ impl Selectable for SelectButton {
 
 impl RenderOnce for SelectButton {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        // PopupMenuExt handles mouse-down on the enclosing Popover. Keep its
+        // trigger in the hit path, including handlers bound directly by callers.
+        let mut base = div();
+        *base.interactivity() = self.interactivity;
         if self.icon_only {
             let glyph = self.leading_icon.unwrap_or("chevron-down");
             let tip = self.tooltip_text.unwrap_or("展开选项");
-            return components::icon_button_active(self.id, glyph, tip, self.selected)
-                .no_drag()
+            return components::icon_button_frame(base.id(self.id), glyph, self.selected)
+                .tooltip(components::tooltip_badge(tip))
                 .refine_style(&self.style);
         }
         let label = self.label.unwrap_or_else(|| SharedString::from("选择"));
@@ -803,8 +887,7 @@ impl RenderOnce for SelectButton {
             .tooltip_text
             .map(SharedString::from)
             .unwrap_or_else(|| label.clone());
-        components::select_trigger_with_icon(self.id, label, self.leading_icon, self.selected)
-            .no_drag()
+        components::select_trigger_with_icon(base, self.id, label, self.leading_icon, self.selected)
             .h(px(if self.compact {
                 metrics::CONTROL_H_SM
             } else {
@@ -1391,13 +1474,23 @@ pub fn layout_probe(name: impl Into<String>) -> Option<AnyElement> {
     #[cfg(debug_assertions)]
     {
         let directory = std::env::var_os("MUSICDESK_TEST_DATA_DIR")?;
+        if crate::profile::enabled() {
+            return None;
+        }
         let name = name.into();
         let path = std::path::PathBuf::from(directory).join("layout-bounds.json");
         Some(canvas(move |bounds,_,_| {
             static RECORDS:std::sync::OnceLock<std::sync::Mutex<std::collections::BTreeMap<String,serde_json::Value>>>=std::sync::OnceLock::new();
             let Ok(mut records)=RECORDS.get_or_init(Default::default).lock() else {return};
             records.insert(name.clone(),serde_json::json!({"x":f32::from(bounds.origin.x),"y":f32::from(bounds.origin.y),"width":f32::from(bounds.size.width),"height":f32::from(bounds.size.height)}));
-            if let Ok(bytes)=serde_json::to_vec(&*records) {let _=std::fs::write(&path,bytes);}
+            // Publish a complete snapshot. Readers must never observe a truncated
+            // JSON file while a second frame is measuring the same controls.
+            let pending = path.with_extension("json.tmp");
+            if let Ok(bytes) = serde_json::to_vec(&*records)
+                && std::fs::write(&pending, bytes).is_ok()
+            {
+                let _ = std::fs::rename(pending, &path);
+            }
         },|_,_,_,_|{}).absolute().size_full().top_0().left_0().into_any_element())
     }
     #[cfg(not(debug_assertions))]
@@ -1430,6 +1523,33 @@ pub fn navigation_row(
     .id(id)
     .cursor_pointer()
     .hover(|d| d.bg(template_tokens::surface_hover()))
+}
+
+/// TextareaState has its own editor insets, while InputState pads the outer
+/// frame. Small uses the same font for both. The minimum (not fixed) height
+/// keeps a single row aligned and lets a wrapped field grow and scroll.
+fn sized_input(
+    state: &impl gpui_component::input::TextInputStateRef,
+    height: f32,
+) -> gpui_component::input::TextInput {
+    use gpui_component::Sizable as _;
+    gpui_component::input::TextInput::new(state)
+        .small()
+        .min_h(px(height))
+        .py(px((height - 26.) / 2.))
+        .rounded(px(metrics::RADIUS_CONTROL))
+}
+
+pub fn form_input(
+    state: &impl gpui_component::input::TextInputStateRef,
+) -> gpui_component::input::TextInput {
+    sized_input(state, metrics::CONTROL_H)
+}
+
+pub fn compact_input(
+    state: &impl gpui_component::input::TextInputStateRef,
+) -> gpui_component::input::TextInput {
+    sized_input(state, metrics::CONTROL_H_SM)
 }
 
 /// Auto-growing text area for wrapped fields and multiline editors.
@@ -1735,7 +1855,39 @@ pub fn advanced_section(header: impl IntoElement, expanded: bool, body: Vec<AnyE
 
 #[cfg(test)]
 mod tests {
-    use super::{TransitionState, marquee_offset};
+    use super::{TransitionState, marquee_offset, pinned_header_shift};
+
+    #[test]
+    fn pinned_rows_follow_the_clamped_range_after_collapse() {
+        // Folding 32 files leaves row zero collapsed and manual imports at 1..12.
+        // Never replace the folder at zero with another copy of row one.
+        for y in [0., 0.25, 39., 64., 120.] {
+            assert_eq!(pinned_header_shift(0, 0..1, y, 40.), None);
+            assert_eq!(pinned_header_shift(0, 1..12, y, 40.), None);
+        }
+        assert_eq!(pinned_header_shift(1, 1..12, 40., 40.), None);
+        assert_eq!(pinned_header_shift(1, 1..12, 48., 40.), Some(8.));
+        assert_eq!(pinned_header_shift(2, 1..12, 80., 40.), Some(0.));
+        assert_eq!(pinned_header_shift(12, 1..12, 480., 40.), None);
+    }
+
+    #[test]
+    fn pinned_heading_stays_fixed_in_both_directions_until_the_next_folder() {
+        for h in [40., 80.] {
+            assert_eq!(pinned_header_shift(0, 0..3, 0., h), None);
+            for y in [0.25, h - 1., h, h + 1., 2. * h, h, 12., 0.25] {
+                let first = (y / h) as usize;
+                let shift = pinned_header_shift(first, 0..3, y, h).unwrap();
+                assert_eq!(first as f32 * h - y + shift, 0.);
+            }
+            for y in [2.5 * h, 3. * h - 0.25] {
+                let shift = pinned_header_shift(2, 0..3, y, h).unwrap();
+                assert_eq!(2. * h - y + shift + h, 3. * h - y);
+            }
+            assert_eq!(pinned_header_shift(3, 3..5, 3. * h, h), None);
+            assert_eq!(pinned_header_shift(3, 3..5, 3. * h + 0.25, h), Some(0.25));
+        }
+    }
 
     #[test]
     fn marquee_offset_pauses_scrolls_and_returns_smoothly() {

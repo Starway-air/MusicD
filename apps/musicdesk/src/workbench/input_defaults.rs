@@ -1,6 +1,7 @@
 use super::{ActionInputEditor, InputKind, label};
+use crate::ui;
 use gpui::{prelude::*, *};
-use gpui_component::{input::TextInput, popup_menu::PopupMenuExt};
+use gpui_component::popup_menu::PopupMenuExt;
 
 #[derive(Clone, Copy, PartialEq, serde::Deserialize)]
 pub(crate) enum InputEditorScope {
@@ -21,6 +22,17 @@ pub(super) fn split_choices(value: &str) -> impl Iterator<Item = &str> {
         .split('|')
         .map(str::trim)
         .filter(|part| !part.is_empty())
+}
+
+pub(super) fn path_field(field: &Entity<crate::WrappedInputState>, picker: Stateful<Div>) -> Div {
+    div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .items_start()
+        .gap(px(6.))
+        .child(ui::form_input(field).flex_1().min_w_0())
+        .child(picker.size(px(ui::metrics::CONTROL_H)))
 }
 
 impl crate::MusicDesk {
@@ -71,8 +83,9 @@ impl crate::MusicDesk {
                     .find(|(value, _)| value == &current)
                     .map(|(_, title)| String::clone(title))
                     .unwrap_or_else(|| format!("默认值已失效：{current}"));
-                crate::ui::SelectButton::new((id, index), title)
+                ui::SelectButton::new((id, index), title)
                     .w_full()
+                    .max_w_full()
                     .min_w_0()
                     .popup_menu(move |mut menu, _, _| {
                         menu = menu.max_h(px(320.)).scrollable(true);
@@ -92,6 +105,7 @@ impl crate::MusicDesk {
                     .into_any_element()
             }
             InputKind::MultiChoice => {
+                let options_empty = options.is_empty();
                 let selected: Vec<_> = split_choices(&current).collect();
                 let invalid: Vec<_> = selected
                     .iter()
@@ -103,13 +117,10 @@ impl crate::MusicDesk {
                     .w_full()
                     .min_w_0()
                     .flex()
+                    .min_h(px(ui::metrics::CONTROL_H))
                     .flex_wrap()
                     .items_center()
-                    .gap_2()
-                    .when(options.is_empty(), |row| row.child(label("请先填写选项")))
-                    .when(!invalid.is_empty(), |row| {
-                        row.child(label(format!("默认值已失效：{}", invalid.join("、"))))
-                    })
+                    .gap(px(6.))
                     .when(!selected.is_empty(), |row| {
                         row.child(ui_button_clear(scope, index, cx))
                     })
@@ -135,7 +146,7 @@ impl crate::MusicDesk {
                             index,
                             value: new_value,
                         };
-                        crate::ui::filter_chip(
+                        ui::filter_chip(
                             (
                                 "input-default-option",
                                 (scope as usize) * 10000 + index * 100 + position,
@@ -143,48 +154,54 @@ impl crate::MusicDesk {
                             opt.label,
                             checked,
                         )
+                        .max_w_full()
+                        .line_height(px(18.))
                         .on_click(cx.listener(
                             move |this, _, window, cx| {
                                 this.workbench_set_input_default(&selection, window, cx);
                             },
                         ))
                     }))
+                    .when(options_empty, |row| {
+                        row.child(label("请先填写选项").w_full())
+                    })
+                    .when(!invalid.is_empty(), |row| {
+                        row.child(
+                            label(format!("默认值已失效：{}", invalid.join("、")))
+                                .w_full()
+                                .whitespace_normal(),
+                        )
+                    })
                     .into_any_element()
             }
             InputKind::File | InputKind::Folder => {
-                let field = field.clone();
+                let picker_field = field.clone();
                 let directory = input.kind == InputKind::Folder;
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(TextInput::new(&field).flex_1().min_w_0())
-                    .child(
-                        crate::ui::icon_button(
-                            (id, index),
-                            if directory {
-                                "folder-open"
-                            } else {
-                                "file-input"
-                            },
-                            if directory {
-                                "选择默认目录"
-                            } else {
-                                "选择默认文件"
-                            },
-                        )
-                        .on_click(cx.listener(move |_, _, window, cx| {
-                            Self::workbench_pick_parameter_path(
-                                field.clone(),
-                                directory,
-                                window,
-                                cx,
-                            );
-                        })),
+                path_field(
+                    field,
+                    ui::icon_button(
+                        (id, index),
+                        if directory {
+                            "folder-open"
+                        } else {
+                            "file-input"
+                        },
+                        if directory {
+                            "选择默认目录"
+                        } else {
+                            "选择默认文件"
+                        },
                     )
-                    .into_any_element()
+                    .on_click(cx.listener(move |_, _, window, cx| {
+                        Self::workbench_pick_parameter_path(
+                            picker_field.clone(),
+                            directory,
+                            window,
+                            cx,
+                        );
+                    })),
+                )
+                .into_any_element()
             }
             InputKind::Text
             | InputKind::Number
@@ -192,7 +209,7 @@ impl crate::MusicDesk {
             | InputKind::Json
             | InputKind::Arguments
             | InputKind::TrackList
-            | InputKind::AudioFileList => TextInput::new(field).w_full().into_any_element(),
+            | InputKind::AudioFileList => ui::form_input(field).w_full().into_any_element(),
         }
     }
 }
@@ -202,11 +219,12 @@ fn ui_button_clear(
     index: usize,
     cx: &mut Context<crate::MusicDesk>,
 ) -> Stateful<Div> {
-    crate::ui::icon_button(
+    ui::icon_button(
         ("clear-input-default", (scope as usize) * 1000 + index),
         "x",
         "清除默认值",
     )
+    .size(px(ui::metrics::CONTROL_H))
     .on_click(cx.listener(move |this, _, window, cx| {
         this.workbench_set_input_default(
             &SetInputDefault {

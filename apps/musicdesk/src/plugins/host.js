@@ -3,6 +3,7 @@
 const hostBridge = globalThis.__host;
 const host=(op,...args)=>{const r=JSON.parse(hostBridge(JSON.stringify({op,args})));if(r.error)throw Error(r.error);return r.value};
 const { __kind: kind, __method: method, __arg: argument, __info: info, __strings: strings } = globalThis;
+const isModule = kind === 'Lyrico' && info.isModule === true;
 const config = argument?.config ?? {};
 info.config = config;
 const foliumRegisteredSources = new Map();
@@ -91,19 +92,60 @@ const fetch=(url,options={})=>Promise.resolve().then(()=>{
   text:async()=>result.body,json:async()=>JSON.parse(result.body),arrayBuffer:async()=>bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength),
  });
 });
+const platformResponse = kind!=='Lyrico' ? response : (method,url,body,options,binary=false)=>{
+ const result=host('lyricoHttp',method,String(url),body,options||{},binary);
+ // Header keys are case insensitive. Keep one enumerable name per header.
+ result.headers=new Proxy(result.headers,{get:(all,name)=>typeof name==='string'
+   ? all[name.toLowerCase()] : all[name]});
+ return result;
+};
 const Platform={
- app:{getInfo:()=>({name:'MusicDesk',versionName:'0.1',packageName:'MusicDesk',versionCode:1}),getUserAgent:()=> 'MusicDesk/0.1'},
- runtime:{getInfo:()=>({pluginApiVersion:5,hostApiVersion:4,engine:'QuickJS',supportedHostApis:[]})},
- i18n:{t:(key,...args)=>{let s=(strings||{})[key]||key;args.forEach((v,i)=>{s=s.replaceAll('{'+i+'}',String(v)).replace('%s',String(v))});return s}},
+ app:{getInfo:()=>({name:'MusicDesk',versionName:info.appVersion,packageName:'MusicDesk',versionCode:1}),getUserAgent:()=> 'MusicDesk/'+info.appVersion},
+ runtime:{getInfo:()=>({pluginApiVersion:info.pluginApi,hostApiVersion:info.hostApi,engine:'quickjs',engineVersion:null,
+  supportedScriptTypes:['script','module'],supportedHostApis:[...supportedHostApis]})},
+ i18n:{getLocale:()=>info.locale||'und',t:translate},
  cache:{get:k=>{let r=cache.get(k);return r&&(!r.end||r.end>Date.now())?r.value:''},set:(k,v,ttl)=>{cache.set(k,{value:String(v??''),end:ttl>0?Date.now()+ttl:0});return ''},remove:k=>{cache.delete(k);return ''},clear:()=>cache.clear()},
  log:{debug:noop,warn:noop,error:noop},
  crypto:{md5:t=>host('md5',String(t)),aesEcbPkcs5EncryptBase64:(t,k)=>host('aes',t,k,'encrypt','base64'),aesEcbPkcs5EncryptHex:(t,k)=>host('aes',t,k,'encrypt','hex').toUpperCase(),aesEcbPkcs5DecryptBase64ToText:(t,k)=>host('aes',t,k,'decrypt','base64')},
  base64:{encodeText:t=>Buffer.from(t).toString('base64'),decodeText:t=>Buffer.from(t,'base64').toString(),decodeBytes:t=>Array.from(Buffer.from(t,'base64')),encodeBytes:t=>Buffer.from(t).toString('base64'),dropBytes:(t,n)=>Buffer.from(t,'base64').slice(n).toString('base64'),encodeUrlText:t=>Buffer.from(t).toString('base64url'),decodeUrlText:t=>Buffer.from(t,'base64url').toString(),encodeUrlBytes:t=>Buffer.from(t).toString('base64url'),decodeUrlBytes:t=>Array.from(Buffer.from(t,'base64url')),toUrl:t=>t.replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,''),fromUrl:t=>{t=t.replace(/-/g,'+').replace(/_/g,'/');return t+'='.repeat((4-t.length%4)%4)}},
  bytes:{xor:(b,k)=>Array.from(b).map((v,i)=>k.length?(v^k[i%k.length])&255:v),xorBase64:(b,k)=>Buffer.from(Platform.bytes.xor(Buffer.from(b,'base64'),k)).toString('base64')},
  compression:{inflateBytesToText:b=>host('inflate',Array.from(b)),inflateBase64ToText:b=>host('inflate',Array.from(Buffer.from(b,'base64')))},
- http:{getText:(u,o)=>response('GET',u,null,o).body,postText:(u,b,o)=>response('POST',u,b,o).body,get:(u,o)=>response('GET',u,null,o),post:(u,b,o)=>response('POST',u,b,o),postBytes:(u,b,o)=>response('POST',u,b,o,true).bodyBase64,getBytes:(u,o)=>response('GET',u,null,o,true),postBytesResponse:(u,b,o)=>response('POST',u,b,o,true)},
+ http:{getText:(u,o)=>platformResponse('GET',u,null,o).body,postText:(u,b,o)=>platformResponse('POST',u,b,o).body,get:(u,o)=>platformResponse('GET',u,null,o),post:(u,b,o)=>platformResponse('POST',u,b,o),postBytes:(u,b,o)=>platformResponse('POST',u,b,o,true).bodyBase64,getBytes:(u,o)=>platformResponse('GET',u,null,o,true),postBytesResponse:(u,b,o)=>platformResponse('POST',u,b,o,true)},
  xml:{getRootAttributes:x=>host('xml','attrs',x,{}),findElements:(x,q)=>host('xml','find',x,q),removeElements:(x,q)=>host('xml','remove',x,q),replaceChildrenByAttr:(x,q)=>host('xml','replace',x,q)}
 };
+function translate(key,...args) {
+ const s=Object.prototype.hasOwnProperty.call(strings||{},key)?strings[key]:null;
+ if (typeof s!=='string') throw Error('Missing translation: '+key);
+ if (args.length>64) throw Error('Too many translation arguments');
+ const used=new Set();
+ const result=s.replace(/%%|%(?:(\d+)\$)?([sd])|\{(\d+)\}/g,(token,position,type,legacy)=>{
+  if (token==='%%') return '%';
+  const index=legacy!==undefined?Number(legacy):position?Number(position)-1:0;
+  if (index<0 || index>=args.length || (type==='d' && !Number.isSafeInteger(args[index]))
+      || (type==='s' && typeof args[index]!=='string') || (args.length>1 && !position && legacy===undefined))
+   throw Error('Invalid translation argument: '+key);
+  used.add(index);
+  return String(args[index]);
+ });
+ if (used.size!==args.length) throw Error('Translation argument count mismatch: '+key);
+ return result;
+}
+if (kind==='Lyrico') {
+ Platform.runtime.sleep=ms=>host('sleep',ms);
+ Platform.cache={
+  get:key=>host('lyricoCache','get',String(key)),
+  set:(key,value,ttl)=>host('lyricoCache','set',String(key),String(value??''),Math.max(0,Math.trunc(ttl||0))),
+  remove:key=>host('lyricoCache','remove',String(key)),
+  clear:()=>host('lyricoCache','clear')
+ };
+ if (!isModule) {
+  const included=new Set(info.includes||[]);
+  globalThis.include=path=>{if(!included.has(path))throw Error('Script not in includeDirs')};
+ }
+}
+const supportedHostApis=Object.entries(Platform).flatMap(([group,methods])=>
+ Object.keys(methods).map(name=>group+'.'+name));
+supportedHostApis.push('app.info','app.userAgent','runtime.info');
 const app=Platform.app,runtime=Platform.runtime;
 let __lxReady=null,__lxHandler=null;
 function lxRequest(url, options, callback) {
@@ -147,6 +189,19 @@ const lx={EVENT_NAMES:{request:'request',inited:'inited',updateAlert:'updateAler
 };
 const process = Object.freeze({ env: Object.freeze({}), platform: 'win32', versions: Object.freeze({}) });
 Object.assign(globalThis,{lx,Platform,app,runtime,console,Buffer,TextEncoder,TextDecoder,URL,URLSearchParams,setTimeout,clearTimeout,setInterval,clearInterval:clearTimeout,btoa,atob,fetch,window,global:globalThis,self:globalThis,process,__config:config,folium});
+if (isModule) {
+ // Host API 5 drives only QuickJS jobs. Legacy timer emulation is for other formats.
+ for (const k of ['setTimeout','clearTimeout','setInterval','clearInterval']) delete globalThis[k];
+}
+// Script callbacks may be global function declarations or top-level const bindings.
+// Resolve them after the script has been evaluated, without evaluating a name as code.
+function lyricoCallback(name) {
+ if (isModule) return globalThis.__lyricoCallback;
+ if (name==='searchSongs' && typeof searchSongs==='function') return searchSongs;
+ if (name==='getLyrics' && typeof getLyrics==='function') return getLyrics;
+ if (name==='searchCovers' && typeof searchCovers==='function') return searchCovers;
+ return undefined;
+}
 let started = false;
 async function run() {
  try {
@@ -163,10 +218,19 @@ async function run() {
     if(typeof fn!=='function')throw Error(`Folium capability method unavailable: ${method}`);
     value=await fn(...(Array.isArray(argument?.args)?argument.args:[]));
    }
-  }else if(method==='inspect')value={ok:true};
-  else {let fn=globalThis[method];if(typeof fn!=='function')throw Error('Unsupported capability');value=await fn(argument)}
+  }else if(method==='inspect'){
+   if(kind==='Lyrico' && !isModule){
+    for(const name of info.capabilities)
+     if(!lyricoCallback(name))throw Error('Missing Lyrico callback: '+name);
+   }
+   value={ok:true};
+  }else {
+   const fn=kind==='Lyrico'?lyricoCallback(method):globalThis[method];
+   if(typeof fn!=='function')throw Error('Unsupported capability');
+   value=await fn(argument);
+  }
   __result=JSON.stringify({value:value??null});
- }catch(e){__result=JSON.stringify({error:String(e?.message||e)})}
+ }catch(e){__result=JSON.stringify({error:String(e?.message||e)+(isModule&&e?.stack?' '+e.stack:'')})}
 }
 Object.defineProperty(globalThis, '__run', { value: () => {
  if (kind === 'FoliumSource') {

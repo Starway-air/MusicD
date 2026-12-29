@@ -48,9 +48,11 @@
 
 | 平台 | 推荐安装包 | 便携版 | 应用内自动更新 |
 | --- | --- | --- | --- |
-| **Windows x64** | `MusicDesk-<ver>-windows-x64-setup.exe`（Inno Setup 向导） | `MusicDesk-<ver>-windows-x64-portable.zip` / `musicdesk.exe` | 安装版静默升级 / 便携版原子替换 |
+| **Windows x64** | `MusicDesk-<ver>-windows-x64-setup.exe`（Inno Setup 向导） | `MusicDesk-<ver>-windows-x64-portable.zip` / `musicdesk.exe` | 优先使用匹配的增量包，失败后自动下载完整安装程序或便携 EXE |
 | **macOS Apple Silicon (M 系列)** | `MusicDesk-<ver>-macos-arm64.dmg` | `MusicDesk-<ver>-macos-arm64.zip` | 校验下载后自动替换 `.app` 并重启 |
 | **macOS Intel** | `MusicDesk-<ver>-macos-x86_64.dmg` | `MusicDesk-<ver>-macos-x86_64.zip` | 校验下载后自动替换 `.app` 并重启 |
+
+在「设置 → 关于」检查更新。Windows 会显示下载方式、大小和进度，下载期间可以取消。更新准备好后，点「重启以更新」。增量包只替换主程序，需要当前 EXE 与发布基准完全一致。没有匹配补丁、补丁损坏或目标校验失败时会改用完整包。尚不支持增量更新的旧客户端先按原方式完整升级一次。macOS 继续使用完整 ZIP。
 
 > [!NOTE]
 > **macOS 首次打开提示**：若发行包未使用 Apple 商业公证证书（默认 ad-hoc 签名），首次启动如遇「已损坏」或来源拦截提示，可在「系统设置 → 隐私与安全性」点击允许，或执行：
@@ -62,9 +64,14 @@
 
 ## 🔌 插件与音源生态
 
+打开「设置 → 扩展包 → 插件市场」，按名称、作者或标签搜索，也可按分类筛选。点「安装」或「更新」后先核对包内容与冲突，确认导入后生效。「已安装」页可管理、停用或卸载扩展，订阅包仍从原订阅更新。
+
+默认目录随应用提供，联网时可刷新。目录只包含扩展信息，安装需要联网下载。首次启动保持零内置搜索源。右上角的市场设置可切换到自定义 HTTPS 索引或恢复默认地址。
+
 MusicDesk 采用独立隔离的 QuickJS worker 执行外部脚本，所有 API Key 与敏感参数均存入操作系统凭据库，绝不写入明文配置或备份压缩包。
 
 - **从应用内导入**：在顶栏或「设置 → 扩展包」拖入文件、选择本地包或粘贴订阅链接，支持 `.mdpkg`、混装 `.zip`、LX `.js`、Lyrico `.zip`、Folium 2 音源 `.zip`、`.mdaction.js` 与 `.mdflow.json`。
+- **Lyrico 插件**支持传统脚本与 Host API 5 的 ES 模块。导入 [官方插件包](https://github.com/Replica0110/Lyrico-Plugins/releases) 后，在「设置 → 扩展包 → 已安装」打开插件，按需配置标签、歌词或封面来源。本地单插件声明了更新地址时，可点击「使用插件更新地址」并保存。详见[兼容范围](docs/lyrics-and-sources.md#lyrico-插件)。
 - **示例外部音源**：仓库内提供了独立外部插件 [plugins/chksz-music-source.js](plugins/chksz-music-source.js)，导入后可在插件详情的原生表单中配置个人凭据。
 - **精细控制**：多平台 LX 音源支持按子音源粒度独立开关、优先级拖拽排序与搜索筛选。
 
@@ -106,6 +113,7 @@ cargo build -p musicdesk --release --locked
 
 ## 📚 进阶文档
 
+- [插件市场与增量更新](docs/market-and-updates.md) — 索引格式、打包验证、版本匹配与回退规则
 - [架构说明](docs/architecture.md) — 模块边界、数据流与技术实现
 - [界面与交互流](docs/ui-workflows.md) — 搜索、曲库、工作台与歌词界面说明
 - [标签与歌词来源](docs/lyrics-and-sources.md) — 元数据字段、来源能力与歌词格式

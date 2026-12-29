@@ -1,4 +1,4 @@
-use crate::plugins::{self, Kind, Plugin, install};
+use crate::plugins::{self, Kind, Plugin, install, lyrico};
 use crate::workbench::{
     self, ActionBatchBundle, ActionImplementation, CustomAction, Workflow, WorkflowBundle,
 };
@@ -129,8 +129,14 @@ type ScanFuture<'a> = Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>;
 
 #[derive(Default)]
 pub(super) struct Scan {
+    // Market archives must be self-contained: the index pins the outer bytes only.
+    local_only: bool,
     pub(super) expanded: usize,
     lyrico_script_bytes: usize,
+    // Resolve relative catalog downloads against the final response URL,
+    // while keeping the original subscription URL and stable package ID.
+    catalog_base: Option<Url>,
+    lyrico_target: Option<String>,
     pub(super) files: usize,
     kind: PackageSourceKind,
     meta: Option<PackageMeta>,
@@ -190,6 +196,15 @@ pub(super) async fn parse_input_with_options(
     installed_actions: &[CustomAction],
     validate_plugins: bool,
 ) -> Result<ParsedPackage> {
+    parse_scoped_input(input, installed_actions, validate_plugins, None).await
+}
+
+pub(super) async fn parse_scoped_input(
+    input: String,
+    installed_actions: &[CustomAction],
+    validate_plugins: bool,
+    target: Option<&str>,
+) -> Result<ParsedPackage> {
     let input = input.trim().trim_start_matches('\u{feff}').trim();
     ensure!(!input.is_empty(), "请选择文件或输入订阅地址 / 扩展内容");
     if !input.contains(['\n', '\r']) && Url::parse(input).is_ok() && !is_drive_path(input) {
@@ -202,40 +217,44 @@ pub(super) async fn parse_input_with_options(
                 .filter(|name| !name.is_empty())
                 .unwrap_or("网络订阅")
         };
-        let mut origin = url.clone();
-        let data = match install::download_bytes(url.as_str(), PACKAGE_SIZE_LIMIT).await {
-            Err(error)
-                if url.as_str() == LYRICO_CATALOG
-                    && error
-                        .downcast_ref::<reqwest::Error>()
-                        .and_then(reqwest::Error::status)
-                        == Some(reqwest::StatusCode::NOT_FOUND) =>
-            {
-                origin = web_url(LYRICO_ZIP, None)?;
-                install::download_bytes(origin.as_str(), PACKAGE_SIZE_LIMIT).await?
-            }
-            result => result?,
+        let (data, response_url) =
+            match install::download_with_origin(url.as_str(), PACKAGE_SIZE_LIMIT).await {
+                Err(error)
+                    if url.as_str() == LYRICO_CATALOG
+                        && error
+                            .downcast_ref::<reqwest::Error>()
+                            .and_then(reqwest::Error::status)
+                            == Some(reqwest::StatusCode::NOT_FOUND) =>
+                {
+                    install::download_with_origin(LYRICO_ZIP, PACKAGE_SIZE_LIMIT).await?
+                }
+                result => result?,
+            };
+        let mut scan = Scan {
+            catalog_base: Some(response_url),
+            lyrico_target: target.map(str::to_owned),
+            ..Default::default()
         };
-        let mut parsed = parse_document(
-            data,
+        scan.document(data, hint, Some(&url), 0, true).await?;
+        if let Some(id) = target {
+            ensure!(
+                scan.kind == PackageSourceKind::LyricoBundle
+                    && scan.actions.is_empty()
+                    && scan.workflows.is_empty(),
+                "此订阅不是 Lyrico 来源"
+            );
+            scan.plugins
+                .retain(|p| p.kind == Kind::Lyrico && p.id == id);
+            ensure!(scan.plugins.len() == 1, "订阅中缺少原插件，或包含重复 ID");
+        }
+        return finish_scan(
+            scan,
             hint,
-            Some(origin),
-            installed_actions,
+            Some(url.clone()),
+            Some(installed_actions),
             validate_plugins,
         )
-        .await?;
-        if url.as_str() != parsed.subscription_url.as_deref().unwrap_or_default()
-            && parsed.subscription_url.as_deref() == Some(LYRICO_ZIP)
-            && url.as_str() == LYRICO_CATALOG
-        {
-            parsed.package_id = digest(url.as_str().as_bytes());
-            parsed.subscription_url = Some(url.to_string());
-            for plugin in &mut parsed.plugins {
-                plugin.package_id.clone_from(&parsed.package_id);
-                plugin.subscription.clone_from(&parsed.subscription_url);
-            }
-        }
-        return Ok(parsed);
+        .await;
     }
     if !input.contains(['\n', '\r']) && Path::new(input).is_file() {
         let mut data = Vec::new();
@@ -310,6 +329,65 @@ async fn parse_document(
     let mut scan = Scan::default();
     scan.document(bytes, hint, origin.as_ref(), 0, true).await?;
     finish_scan(scan, hint, origin, Some(installed), validate_plugins).await
+}
+
+/// Check identity before any plugin is inspected by the isolated worker.
+/// Native packages own their package ID. A legacy entry must contain exactly
+/// one plugin, and its intrinsic ID and version must match the index.
+pub(super) async fn parse_market_package(
+    bytes: Vec<u8>,
+    entry: &super::market::MarketPlugin,
+    installed: &[CustomAction],
+) -> Result<ParsedPackage> {
+    ensure!(bytes.len() <= PACKAGE_SIZE_LIMIT, "扩展包超过 32 MiB");
+    let mut scan = Scan {
+        local_only: true,
+        ..Default::default()
+    };
+    scan.document(bytes, &entry.package_url, None, 0, true)
+        .await?;
+    if scan.kind == PackageSourceKind::MusicDeskPackage {
+        let meta = scan.meta.as_mut().context("缺少市场扩展包清单")?;
+        ensure!(
+            meta.id == entry.id && meta.version == entry.version,
+            "扩展包 ID 或版本与市场索引不符"
+        );
+        // The user chose the market. Never enroll in a package's unpinned
+        // subscription when installing or updating through this channel.
+        meta.update_url = None;
+    } else {
+        ensure!(
+            scan.plugins.len() == 1 && scan.actions.is_empty() && scan.workflows.is_empty(),
+            "多插件、动作或流程请使用带有稳定包 ID 的 .mdpkg"
+        );
+        let plugin = &scan.plugins[0];
+        ensure!(
+            plugin.id == entry.id && plugin.version == entry.version,
+            "插件 ID 或版本与市场索引不符"
+        );
+        scan.meta = Some(PackageMeta {
+            id: entry.id.clone(),
+            name: entry.name.clone(),
+            version: entry.version.clone(),
+            author: entry.author.clone(),
+            description: entry.description.clone(),
+            homepage: entry.homepage.clone().unwrap_or_default(),
+            update_url: None,
+        });
+    }
+    ensure!(
+        !scan.plugins.is_empty() || !scan.actions.is_empty() || !scan.workflows.is_empty(),
+        "市场扩展包没有可安装的内容"
+    );
+    let parsed = finish_scan(scan, &entry.name, None, Some(installed), true).await?;
+    if let Some(error) = parsed
+        .plugins
+        .iter()
+        .find_map(|plugin| plugin.last_error.as_deref())
+    {
+        bail!("市场插件自检失败，已保留原版本：{error}");
+    }
+    Ok(parsed)
 }
 
 pub(super) async fn finish_scan(
@@ -463,12 +541,18 @@ fn manifest_path(files: &Files, basename: &str) -> Option<String> {
 }
 
 fn lyrico_manifest(value: &Value) -> bool {
-    value.get("capabilities").is_some() || value.get("entry").is_some()
+    value.get("capabilities").is_some()
+        || value.get("entry").is_some()
+        || (value.get("apiVersion").is_some() && value.get("id").is_some())
 }
 
 fn read_lyrico(files: &Files, manifest_path: &str, limit: usize) -> Result<Plugin> {
     let mut manifest: Value = serde_json::from_str(text(&files[manifest_path])?)?;
     let (manifest, script) = if manifest.get(FLATTENED) == Some(&Value::Bool(true)) {
+        ensure!(
+            manifest["scriptType"] != "module",
+            "Lyrico 模块包必须保留独立源文件"
+        );
         manifest
             .as_object_mut()
             .context("Lyrico 清单必须是对象")?
@@ -527,6 +611,10 @@ impl Scan {
     }
 
     async fn download(&mut self, url: &Url) -> Result<Vec<u8>> {
+        ensure!(
+            !self.local_only,
+            "市场扩展包不能引用远程载荷，请使用自包含包"
+        );
         self.slots(1)?;
         let bytes = install::download_bytes(url.as_str(), self.remaining()).await?;
         self.expanded += bytes.len();
@@ -573,25 +661,36 @@ impl Scan {
                         )
                         .await;
                 }
-                if let Some(entries) = value["plugins"].as_array() {
+                if value.get("plugins").is_some() {
                     let origin = origin.context("Lyrico 订阅清单需要 HTTP(S) 地址")?;
                     if root {
                         self.kind = PackageSourceKind::LyricoBundle;
                     }
-                    for entry in entries {
-                        let link = if let Some(link) = entry["downloadUrl"].as_str() {
-                            web_url(link, Some(origin))?
-                        } else {
-                            let asset =
-                                entry["asset"].as_str().context("Lyrico 订阅缺少下载地址")?;
-                            safe_path(asset)?;
-                            web_url(asset, Some(origin))?
-                        };
-                        let bytes = self.download(&link).await?;
-                        check_hash(&bytes, entry["sha256"].as_str())?;
-                        let id = entry["id"].as_str().context("Lyrico 订阅缺少插件 ID")?;
-                        self.plugin_payload(bytes, Some(id), Some(&link), depth)
-                            .await?;
+                    let base = if root {
+                        self.catalog_base.as_ref().unwrap_or(origin)
+                    } else {
+                        origin
+                    };
+                    for entry in lyrico::catalog(&value, base, self.lyrico_target.as_slice())? {
+                        let bytes = self.download(&entry.url).await?;
+                        entry.verify_bytes(&bytes)?;
+                        // A catalog asset is a self-contained Lyrico ZIP. Do not
+                        // follow nested manifests, URLs, or non-plugin assets.
+                        let limit = self.remaining();
+                        let slots = PACKAGE_MAX_FILES - self.files;
+                        let (files, expanded, count) =
+                            tokio::task::spawn_blocking(move || read_zip(bytes, limit, slots))
+                                .await??;
+                        self.slots(count)?;
+                        self.expanded += expanded;
+                        let mut manifests = files
+                            .keys()
+                            .filter(|name| name.rsplit('/').next() == Some("manifest.json"));
+                        let name = manifests.next().context("Lyrico ZIP 缺少清单")?;
+                        ensure!(manifests.next().is_none(), "Lyrico 目录条目包含多个插件");
+                        let before = self.plugins.len();
+                        self.load_lyrico(&files, name, None)?;
+                        entry.verify_plugins(&self.plugins[before..])?;
                     }
                     return Ok(());
                 }
@@ -1121,6 +1220,24 @@ pub(super) fn strip_plugin_secrets(manifest: &mut Value, config: &mut Value) {
     }
 }
 
+/// Scan and export actual source text, including each dependency of ESM plugins.
+/// Searching only the serialized module map can miss JSON-escaped secrets.
+pub(super) fn plugin_sources(
+    plugin: &Plugin,
+) -> Result<BTreeMap<String, std::borrow::Cow<'_, str>>> {
+    use std::borrow::Cow;
+    if lyrico::is_module(plugin) {
+        return Ok(lyrico::modules(plugin)?
+            .into_iter()
+            .map(|(path, code)| (path, Cow::Owned(code)))
+            .collect());
+    }
+    Ok(BTreeMap::from([(
+        "source.js".into(),
+        Cow::Borrowed(plugin.script.as_str()),
+    )]))
+}
+
 pub fn export_mdpkg_zip(
     meta: PackageMeta,
     plugins: &[Plugin],
@@ -1139,6 +1256,7 @@ pub fn export_mdpkg_zip(
     let mut files: Files = BTreeMap::new();
     for plugin in plugins {
         ensure!(valid_id(&plugin.id), "插件 ID 不合法");
+        let sources = plugin_sources(plugin)?;
         let mut definition = plugin.manifest.clone();
         for key in secret_keys(&definition) {
             let defaults = definition["configFields"]
@@ -1155,7 +1273,9 @@ pub fn export_mdpkg_zip(
                 if let Some(secret) = value.as_str().filter(|secret| !secret.is_empty()) {
                     let encoded = serde_json::to_string(secret)?;
                     ensure!(
-                        !plugin.script.contains(secret) && !plugin.script.contains(&encoded),
+                        !sources
+                            .values()
+                            .any(|source| source.contains(secret) || source.contains(&encoded)),
                         "插件「{}」源码包含敏感配置值，无法安全导出",
                         plugin.name
                     );
@@ -1167,34 +1287,26 @@ pub fn export_mdpkg_zip(
             let path = format!("plugins/{}.js", plugin.id);
             insert_file(&mut files, path.clone(), plugin.script.as_bytes().to_vec())?;
             path
-        } else if plugin.kind == Kind::FoliumSource {
-            let path = format!("plugins/{}", plugin.id);
-            definition["foliumSourceBackup"] = Value::Bool(true);
-            definition[FLATTENED] = Value::Bool(true);
-            insert_file(
-                &mut files,
-                format!("{path}/manifest.json"),
-                serde_json::to_vec_pretty(&definition)?,
-            )?;
-            insert_file(
-                &mut files,
-                format!("{path}/source.js"),
-                plugin.script.as_bytes().to_vec(),
-            )?;
-            path
         } else {
             let path = format!("plugins/{}", plugin.id);
-            definition[FLATTENED] = Value::Bool(true);
+            if plugin.kind == Kind::FoliumSource {
+                definition["foliumSourceBackup"] = Value::Bool(true);
+            }
+            if !lyrico::is_module(plugin) {
+                definition[FLATTENED] = Value::Bool(true);
+            }
             insert_file(
                 &mut files,
                 format!("{path}/manifest.json"),
                 serde_json::to_vec_pretty(&definition)?,
             )?;
-            insert_file(
-                &mut files,
-                format!("{path}/source.js"),
-                plugin.script.as_bytes().to_vec(),
-            )?;
+            for (name, source) in sources {
+                insert_file(
+                    &mut files,
+                    format!("{path}/{name}"),
+                    source.into_owned().into_bytes(),
+                )?;
+            }
             path
         };
         manifest.plugins.push(ManifestPluginEntry {
@@ -1329,6 +1441,254 @@ pub(super) mod tests {
             archive.write_all(data).unwrap();
         }
         archive.finish().unwrap().into_inner()
+    }
+
+    #[tokio::test]
+    async fn lyrico_modules_survive_package_export_and_dependency_changes() {
+        let manifest =
+            br#"{"id":"com.fixture.source","name":"Fixture","versionName":"2.0","versionCode":9,
+            "apiVersion":5,"minHostApiVersion":5,"scriptType":"module","entry":"main.mjs",
+            "configFields":[{"key":"key","type":"password"}]}"#;
+        let bundle = |source: &[u8]| {
+            zip(&[
+                ("root/manifest.json", manifest),
+                (
+                    "root/main.mjs",
+                    b"export {searchSongs} from './lib/entry.js'",
+                ),
+                ("root/lib/entry.js", source),
+            ])
+        };
+        let package = super::parse_bytes(
+            bundle(b"export const searchSongs=()=>[]"),
+            "test.zip",
+            None,
+            &[],
+        )
+        .await
+        .unwrap();
+        let exported =
+            export_mdpkg_zip(PackageMeta::default(), &package.plugins, &[], &[]).unwrap();
+        let files = read_zip(exported.clone(), PACKAGE_SIZE_LIMIT, PACKAGE_MAX_FILES)
+            .unwrap()
+            .0;
+        assert!(files.contains_key("plugins/com.fixture.source/main.mjs"));
+        assert!(files.contains_key("plugins/com.fixture.source/lib/entry.js"));
+        assert!(!files.contains_key("plugins/com.fixture.source/source.js"));
+        let restored = super::parse_bytes(exported, "test.mdpkg", None, &[])
+            .await
+            .unwrap();
+        let original = &package.plugins[0];
+        assert!(install::same_plugin_payload(original, &restored.plugins[0]));
+        let changed = super::parse_bytes(
+            bundle(b"export const searchSongs=()=>[1]"),
+            "test.zip",
+            None,
+            &[],
+        )
+        .await
+        .unwrap();
+        assert!(!install::same_plugin_payload(original, &changed.plugins[0]));
+        let mut private = original.clone();
+        private.config["key"] = json!("mock-\"key\"");
+        private.script =
+            json!({"main.mjs":"", "lib/entry.js":"const secret='mock-\"key\"'"}).to_string();
+        assert!(export_mdpkg_zip(PackageMeta::default(), &[private], &[], &[]).is_err());
+    }
+
+    #[tokio::test]
+    async fn lyrico_catalog_pins_id_versions_size_hash_and_single_plugin() {
+        use crate::plugins::lyrico::catalog;
+        let origin =
+            reqwest::Url::parse("https://example.invalid/releases/latest/catalog.json").unwrap();
+        let manifest = br#"{"id":"com.fixture.source","versionName":"1","versionCode":3,
+            "apiVersion":5,"minHostApiVersion":4}"#;
+        let payload = zip(&[
+            ("manifest.json", manifest),
+            ("source.js", b"function searchSongs(){return []}"),
+        ]);
+        let plugins = install::parse(payload.clone(), None).await.unwrap();
+        let doc = json!({"schemaVersion":1,"plugins":[{"id":"com.fixture.source","name":"test",
+            "versionCode":3,"versionName":"1","apiVersion":5,"minHostApiVersion":4,
+            "size":payload.len(),"sha256":super::digest(&payload),"downloadUrl":"./fixture.zip"}]});
+        let entries = catalog(&doc, &origin, &[]).unwrap();
+        let entry = &entries[0];
+        assert_eq!(
+            entry.url.as_str(),
+            "https://example.invalid/releases/latest/fixture.zip"
+        );
+        entry.verify_bytes(&payload).unwrap();
+        entry.verify_plugins(&plugins).unwrap();
+        assert!(entry.verify_plugins(&[]).is_err());
+        assert!(
+            entry
+                .verify_plugins(&[plugins[0].clone(), plugins[0].clone()])
+                .is_err()
+        );
+        for (key, value) in [
+            ("id", json!("another.source")),
+            ("versionName", json!("2")),
+            ("versionCode", json!(5)),
+            ("apiVersion", json!(4)),
+            ("minHostApiVersion", json!(2)),
+        ] {
+            let mut wrong = doc.clone();
+            wrong["plugins"][0][key] = value;
+            assert!(
+                catalog(&wrong, &origin, &[]).unwrap()[0]
+                    .verify_plugins(&plugins)
+                    .is_err()
+            );
+        }
+        for (key, value) in [("size", json!(3)), ("sha256", json!("0".repeat(64)))] {
+            let mut wrong = doc.clone();
+            wrong["plugins"][0][key] = value;
+            assert!(
+                catalog(&wrong, &origin, &[]).unwrap()[0]
+                    .verify_bytes(&payload)
+                    .is_err()
+            );
+        }
+        for (key, value) in [
+            ("downloadUrl", json!("file:///script.js")),
+            ("downloadUrl", json!("https://x:y@example.invalid")),
+            ("sha256", serde_json::Value::Null),
+            ("apiVersion", json!(6)),
+            ("minHostApiVersion", json!(6)),
+        ] {
+            let mut wrong = doc.clone();
+            wrong["plugins"][0][key] = value;
+            assert!(catalog(&wrong, &origin, &[]).is_err());
+        }
+    }
+
+    /// Opt in with a local, trusted release ZIP and a built MusicDesk binary.
+    /// Import through the same scanner as the UI, then inspect in real workers.
+    #[tokio::test]
+    #[ignore = "requires a local Lyrico release and a MusicDesk executable"]
+    async fn lyrico_release_worker_probe() -> anyhow::Result<()> {
+        use crate::plugins::lyrico;
+        use serde_json::Value;
+        use std::process::{Command, Stdio};
+        let bytes =
+            std::fs::read(std::env::var_os("MUSICDESK_LYRICO_ZIP").expect("MUSICDESK_LYRICO_ZIP"))?;
+        let exe = std::env::var_os("MUSICDESK_LYRICO_HOST").expect("MUSICDESK_LYRICO_HOST");
+        let parsed = crate::packages::format::parse_bytes_with_options(
+            bytes,
+            "Lyrico-Plugins.zip",
+            None,
+            &[],
+            false,
+        )
+        .await?;
+        assert!(!parsed.plugins.is_empty());
+        if let Some(path) = std::env::var_os("MUSICDESK_LYRICO_CATALOG") {
+            let doc: Value = serde_json::from_slice(&std::fs::read(path)?)?;
+            let base = reqwest::Url::parse(super::LYRICO_CATALOG)?;
+            let catalog = lyrico::catalog(&doc, &base, &[])?;
+            assert_eq!(catalog.len(), parsed.plugins.len());
+            for plugin in &parsed.plugins {
+                let entries = lyrico::catalog(&doc, &base, std::slice::from_ref(&plugin.id))?;
+                assert_eq!(entries.len(), 1);
+                entries[0].verify_plugins(std::slice::from_ref(plugin))?;
+            }
+            println!(
+                "{} IDs, versions and API levels matched the release catalog",
+                catalog.len()
+            );
+        }
+        let call = |plugin: &crate::plugins::Plugin,
+                    method: &str,
+                    argument: Value,
+                    cache: Value|
+         -> anyhow::Result<Value> {
+            let request =
+                json!({"plugin":plugin, "method":method, "argument":argument, "cache":cache});
+            let mut worker = Command::new(&exe)
+                .arg("--musicdesk-plugin-host")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()?;
+            worker
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(&serde_json::to_vec(&request)?)?;
+            let output = worker.wait_with_output()?;
+            assert!(output.status.success(), "{} {method}", plugin.id);
+            let reply: Value = serde_json::from_slice(&output.stdout)?;
+            assert_eq!(reply["error"], Value::Null, "{} {method}", plugin.id);
+            assert!(reply.get("value").is_some());
+            Ok(reply)
+        };
+        for plugin in &parsed.plugins {
+            for method in ["syntax", "inspect"] {
+                let reply = call(plugin, method, json!({"config":plugin.config}), Value::Null)?;
+                assert_eq!(reply["value"]["ok"], true);
+            }
+            println!(
+                "{} {} {} OK",
+                plugin.id,
+                plugin.version,
+                if crate::plugins::lyrico::is_module(plugin) {
+                    "module"
+                } else {
+                    "script"
+                }
+            );
+        }
+        println!("{} plugins inspected", parsed.plugins.len());
+
+        // Never query real music services during release verification. Exercise
+        // all three callbacks through separate workers using a local ESM bundle.
+        let archive = zip(&[
+            ("manifest.json", br#"{"id":"local.probe","name":"Probe","versionName":"1","versionCode":1,
+                "apiVersion":5,"minHostApiVersion":5,"entry":"main.mjs","scriptType":"module",
+                "capabilities":["searchSongs","getLyrics","searchCovers"]}"#),
+            ("lib/data.js", b"export const id = 'sample-id';"),
+            ("main.mjs", br#"import {id} from './lib/data.js';
+                const host = await Promise.resolve(Platform.runtime.getInfo());
+                export function searchSongs({keyword,config}) {
+                    if (host.hostApiVersion !== 5 || config.enabled !== 'true') throw Error('host');
+                    Platform.cache.set('session',id);
+                    return [{id,title:keyword,artist:['A','B'],internal:{ref:id}}];
+                }
+                export async function getLyrics({song}) {
+                    const helper = await import('./lib/data.js');
+                    if (song.internal.ref !== helper.id || Platform.cache.get('session') !== id) throw Error('context');
+                    Platform.cache.remove('session');
+                    return [{type:'structured',tags:{ti:'Sample'},timing:'Word',
+                        original:[[100,500,[[100,300,'X'],[300,500,'Y']]]]}];
+                }
+                export function searchCovers() {
+                    return [{title:'Sample',artist:'A',album:'B',date:'2026',url:'https://example.invalid/p.png'}];
+                }"#),
+        ]);
+        let fixture = parse_bytes_with_options(archive, "probe.zip", None, &[], false).await?;
+        let p = &fixture.plugins[0];
+        let songs = call(
+            p,
+            "searchSongs",
+            json!({"keyword":"Sample","config":{"enabled":true}}),
+            json!({}),
+        )?;
+        assert_eq!(songs["value"][0]["id"], "sample-id");
+        let lyrics = call(
+            p,
+            "getLyrics",
+            json!({"song":songs["value"][0]}),
+            songs["cache"].clone(),
+        )?;
+        assert_eq!(lyrics["cache"], json!({}));
+        let text =
+            crate::plugins::bridge::decode_lyrics(&lyrics["value"], &Default::default()).unwrap();
+        let doc = crate::lyrics::Document::parse(&text);
+        assert_eq!(doc.lines[0].text, "XY");
+        assert_eq!(doc.lines[0].words.len(), 2);
+        let covers = call(p, "searchCovers", json!({"keyword":"Sample"}), Value::Null)?;
+        assert_eq!(covers["value"][0]["url"], "https://example.invalid/p.png");
+        println!("Offline ESM search, cache transfer, structured lyrics and cover callbacks OK");
+        Ok(())
     }
 
     #[tokio::test]

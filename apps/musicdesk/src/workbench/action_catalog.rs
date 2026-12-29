@@ -41,11 +41,26 @@ fn field(title: &str, input: impl IntoElement) -> Div {
         .child(
             div()
                 .text_size(px(12.))
+                .line_height(px(18.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(ui::tokens::text_secondary())
                 .child(title.to_owned()),
         )
         .child(input)
+}
+
+// The definition, input and output rows share a grid even when the source pane is open.
+fn three_fields(first: Div, second: Div, last: Div) -> Div {
+    div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_wrap()
+        .items_start()
+        .gap_3()
+        .child(first.flex_1().min_w(px(124.)))
+        .child(second.flex_1().min_w(px(124.)))
+        .child(last.w(px(132.)))
 }
 
 fn badge(text: impl Into<SharedString>, accent: bool, danger: bool) -> Div {
@@ -99,14 +114,15 @@ impl MusicDesk {
                     section.child(label("输入校验")).child(
                         div()
                             .flex()
+                            .items_start()
                             .gap_2()
                             .child(div().flex_1().min_w_0().child(field(
                                 if numeric { "最小值" } else { "最短长度" },
-                                TextInput::new(&rules.min).w_full(),
+                                ui::form_input(&rules.min).w_full(),
                             )))
                             .child(div().flex_1().min_w_0().child(field(
                                 if numeric { "最大值" } else { "最长长度" },
-                                TextInput::new(&rules.max).w_full(),
+                                ui::form_input(&rules.max).w_full(),
                             ))),
                     )
                 })
@@ -151,12 +167,12 @@ impl MusicDesk {
                     )
                 })
                 .when(textual && rules.format.needs_pattern(), |section| {
-                    section.child(field("格式内容", TextInput::new(&rules.pattern).w_full()))
+                    section.child(field("格式内容", ui::form_input(&rules.pattern).w_full()))
                 })
                 .when(numeric || textual, |section| {
                     section.child(field(
                         "自定义报错提示",
-                        TextInput::new(&rules.message).w_full(),
+                        ui::form_input(&rules.message).w_full(),
                     ))
                 }),
             error,
@@ -510,6 +526,8 @@ impl MusicDesk {
                 let gclone = gname.clone();
                 group_chips.push(
                     ui::choice_chip(("cat-grp-item", gi), gname.clone(), active)
+                        .max_w_full()
+                        .tooltip(ui::components::tooltip_badge(gname.clone()))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.workbench_ui.action_group_filter = Some(gclone.clone());
                             cx.notify();
@@ -523,9 +541,12 @@ impl MusicDesk {
                 .child(
                     ui::source_filter_trigger(
                         "catalog-filter-btn",
-                        filter_trigger_label,
+                        filter_trigger_label.clone(),
                         filter_open,
                     )
+                    .h(px(ui::metrics::CONTROL_H_SM))
+                    .tooltip(ui::components::tooltip_badge(filter_trigger_label))
+                    .children(ui::layout_probe("workbench-action-filter"))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
@@ -593,15 +614,19 @@ impl MusicDesk {
         let mut toolbar = div()
             .px(px(ui::metrics::GUTTER))
             .pb_2()
+            .flex_none()
             .w_full()
             .flex()
             .flex_wrap()
             .items_center()
             .gap_2()
             .child(
-                TextInput::new(&self.workbench_action_filter)
+                div()
+                    .relative()
                     .flex_1()
-                    .min_w(px(180.)),
+                    .min_w(px(180.))
+                    .children(ui::layout_probe("workbench-action-search"))
+                    .child(ui::compact_input(&self.workbench_action_filter).w_full()),
             )
             .child(filter_popover)
             .child(
@@ -636,7 +661,10 @@ impl MusicDesk {
                 .collect();
             let ids_for_group = selected_ids.clone();
             let has_custom = selected_ids.iter().any(|id| !is_builtin_action_id(id));
-            toolbar = toolbar
+            let batch_actions = div()
+                .flex()
+                .items_center()
+                .gap_2()
                 .child(badge(format!("已选 {selected_count} 项"), true, false))
                 .child(
                     ui::icon_button("catalog-batch-group", "folder", "批量设置分组").on_click(
@@ -663,6 +691,7 @@ impl MusicDesk {
                             })),
                     )
                 });
+            toolbar = toolbar.child(batch_actions);
         }
 
         let mut root =
@@ -962,46 +991,60 @@ impl MusicDesk {
                             .gap_3()
                             .child(field(
                                 "分组名称（可输入新名称）",
-                                TextInput::new(&self.workbench_ui.action_group_modal_input)
+                                ui::form_input(&self.workbench_ui.action_group_modal_input)
                                     .w_full(),
                             ))
                             .when(!existing_groups.is_empty(), |d| {
                                 d.child(
                                     div()
+                                        .id("action-group-quick-list")
+                                        .max_h(px(184.))
+                                        .overflow_y_scroll()
                                         .flex()
                                         .flex_col()
                                         .gap_1()
                                         .child(label("快速选择已有分组"))
-                                        .child(div().flex().flex_wrap().gap(px(6.)).children(
-                                            existing_groups.iter().enumerate().map(|(i, g)| {
-                                                let gval = g.clone();
-                                                let active = self
-                                                    .workbench_ui
-                                                    .action_group_modal_input
-                                                    .read(cx)
-                                                    .value()
-                                                    .trim()
-                                                    == g.as_str();
-                                                ui::choice_chip(
-                                                    ("pick-existing-grp", i),
-                                                    g.clone(),
-                                                    active,
-                                                )
-                                                .on_click(cx.listener(
-                                                    move |this, _, window, cx| {
-                                                        this.workbench_ui
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .flex()
+                                                .flex_wrap()
+                                                .gap(px(6.))
+                                                .children(existing_groups.iter().enumerate().map(
+                                                    |(i, g)| {
+                                                        let gval = g.clone();
+                                                        let active = self
+                                                            .workbench_ui
                                                             .action_group_modal_input
-                                                            .update(cx, |s, cx| {
-                                                                s.set_value(
-                                                                    gval.clone(),
-                                                                    window,
-                                                                    cx,
-                                                                )
-                                                            });
+                                                            .read(cx)
+                                                            .value()
+                                                            .trim()
+                                                            == g.as_str();
+                                                        ui::choice_chip(
+                                                            ("pick-existing-grp", i),
+                                                            g.clone(),
+                                                            active,
+                                                        )
+                                                        .max_w_full()
+                                                        .tooltip(ui::components::tooltip_badge(
+                                                            g.clone(),
+                                                        ))
+                                                        .on_click(cx.listener(
+                                                            move |this, _, window, cx| {
+                                                                this.workbench_ui
+                                                                    .action_group_modal_input
+                                                                    .update(cx, |s, cx| {
+                                                                        s.set_value(
+                                                                            gval.clone(),
+                                                                            window,
+                                                                            cx,
+                                                                        )
+                                                                    });
+                                                            },
+                                                        ))
                                                     },
-                                                ))
-                                            }),
-                                        )),
+                                                )),
+                                        ),
                                 )
                             }),
                     )
@@ -1278,6 +1321,7 @@ impl MusicDesk {
                             "list-start",
                             "按脚本整理排版：按使用顺序排列参数并整理源码",
                         )
+                        .size(px(ui::metrics::CONTROL_H))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.workbench_format_action(window, cx)
                         })),
@@ -1285,6 +1329,7 @@ impl MusicDesk {
                     .when(can_reset, |footer| {
                         footer.child(
                             ui::icon_button("designer-reset", "refresh-cw", "恢复出厂默认定义")
+                                .size(px(ui::metrics::CONTROL_H))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.workbench_restore_builtin_action(window, cx)
                                 })),
@@ -1297,6 +1342,7 @@ impl MusicDesk {
                                 "file-output",
                                 "导出 .mdaction.js 文件",
                             )
+                            .size(px(ui::metrics::CONTROL_H))
                             .on_click(cx.listener(
                                 |this, _, window, cx| this.workbench_export_action(window, cx),
                             )),
@@ -1318,7 +1364,6 @@ impl MusicDesk {
         current: Option<&CustomAction>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let wide_fields = self.workspace_width >= 780.;
         let existing_groups = self.workbench_action_groups();
         let is_builtin = current
             .as_ref()
@@ -1328,43 +1373,26 @@ impl MusicDesk {
             .flex()
             .flex_col()
             .gap_3()
+            .child(three_fields(
+                field("动作名称", ui::form_input(&self.workbench_action_name_input).w_full()),
+                field("动作标识 (ID)", ui::form_input(&self.workbench_ui.action_id_input).w_full()),
+                field("版本号", ui::form_input(&self.workbench_ui.action_version_input).w_full()),
+            ))
             .child(
                 div()
                     .w_full()
                     .flex()
-                    .when(!wide_fields, |d| d.flex_col())
-                    .gap_3()
-                    .child(div().flex_1().min_w_0().child(field(
-                        "动作名称",
-                        TextInput::new(&self.workbench_action_name_input).w_full(),
-                    )))
-                    .child(div().flex_1().min_w_0().child(field(
-                        "动作标识 (ID)",
-                        TextInput::new(&self.workbench_ui.action_id_input).w_full(),
-                    )))
-                    .child(
-                        div()
-                            .w(px(if wide_fields { 110. } else { 240. }))
-                            .child(field(
-                                "版本号",
-                                TextInput::new(&self.workbench_ui.action_version_input).w_full(),
-                            )),
-                    ),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .when(!wide_fields, |d| d.flex_col())
+                    .flex_wrap()
+                    .items_start()
                     .gap_3()
                     .child(
-                        div().flex_1().min_w_0().child(field(
+                        div().flex_1().min_w(px(210.)).child(field(
                             "所属分组（可选）",
                             div()
                                 .flex()
                                 .flex_col()
                                 .gap_1()
-                                .child(TextInput::new(&self.workbench_ui.action_group_input).w_full())
+                                .child(ui::form_input(&self.workbench_ui.action_group_input).w_full())
                                 .when(!existing_groups.is_empty(), |d| {
                                     d.child(div().flex().flex_wrap().gap_1().children(
                                         existing_groups.iter().enumerate().map(|(i, g)| {
@@ -1377,6 +1405,8 @@ impl MusicDesk {
                                                 g.clone(),
                                                 active_grp,
                                             )
+                                            .max_w_full()
+                                            .tooltip(ui::components::tooltip_badge(g.clone()))
                                             .on_click(cx.listener(
                                                 move |this, _, window, cx| {
                                                         this.workbench_ui
@@ -1395,12 +1425,15 @@ impl MusicDesk {
                                 }),
                         )),
                     )
-                    .child(div().flex_1().min_w_0().child(field(
-                        "动作简介（支持多行自动换行与滚动）",
-                        TextInput::new(&self.workbench_ui.action_desc_input)
-                            .w_full()
-                            .min_h(px(58.)),
-                    ))),
+                    .child(div().flex_1().min_w(px(210.)).child(
+                        field(
+                            "动作简介",
+                            TextInput::new(&self.workbench_ui.action_desc_input)
+                                .w_full()
+                                .min_h(px(58.)),
+                        )
+                        .child(label("支持多行自动换行与滚动")),
+                    )),
             )
             .child(
                 div()
@@ -1644,44 +1677,43 @@ impl MusicDesk {
                 div()
                     .flex_none()
                     .px_3()
-                    .py_2()
+                    .py_1()
                     .bg(ui::tokens::subtle())
                     .border_b_1()
                     .border_color(ui::tokens::border_soft())
                     .flex()
-                    .flex_wrap()
                     .items_center()
                     .justify_between()
                     .gap_2()
                     .child(
                         div()
+                            .flex_1()
                             .flex()
                             .items_center()
                             .gap_2()
                             .min_w_0()
                             .child(
-                                div()
-                                    .font_family(if cfg!(target_os = "macos") {
-                                        "Menlo"
-                                    } else {
-                                        "Consolas"
-                                    })
-                                    .text_size(px(12.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .truncate()
-                                    .child(file_label),
+                                ui::overflow_text(
+                                    "wb-source-position",
+                                    format!("{file_label} · 行 {cur_line}, 列 {cur_col} · 共 {line_count} 行 · {char_count} 字符 · Ctrl+F 查找"),
+                                    12.,
+                                    FontWeight::MEDIUM,
+                                    ui::tokens::text_secondary(),
+                                    None,
+                                    true,
+                                )
+                                .flex_1()
+                                .font_family(if cfg!(target_os = "macos") { "Menlo" } else { "Consolas" }),
                             )
                             .child(badge(
                                 if has_err { "解析警告" } else { "已双向同步" },
                                 !has_err,
                                 has_err,
-                            ))
-                            .child(label(format!(
-                                "行 {cur_line}, 列 {cur_col} · 共 {line_count} 行 · {char_count} 字符 · Ctrl+F 查找"
-                            ))),
+                            ).flex_none()),
                     )
                     .child(
                         div()
+                            .flex_none()
                             .flex()
                             .items_center()
                             .gap_1()
@@ -1730,6 +1762,12 @@ impl MusicDesk {
             )
             .child(
                 div()
+                    .id("src-quick-inserts")
+                    .w_full()
+                    .min_w_0()
+                    .min_h(px(34.))
+                    .max_h(relative(0.2))
+                    .overflow_y_scroll()
                     .flex_none()
                     .px_3()
                     .py(px(5.))
@@ -1748,6 +1786,7 @@ impl MusicDesk {
                     .children(snippets.into_iter().enumerate().map(|(si, (title, code))| {
                         div()
                             .id(("src-snippet", si))
+                            .flex_none()
                             .px(px(7.))
                             .py(px(2.))
                             .rounded(px(5.))
@@ -1839,9 +1878,13 @@ impl MusicDesk {
             .when_some(self.workbench_ui.action_source_error.clone(), |d, err| {
                 d.child(
                     div()
+                        .id("src-parse-notice")
+                        .max_h(relative(0.22))
+                        .overflow_y_scroll()
+                        .whitespace_normal()
                         .flex_none()
                         .px_3()
-                        .py_2()
+                        .py_1()
                         .bg(ui::tokens::subtle())
                         .border_t_1()
                         .border_color(ui::tokens::border_soft())
@@ -1941,6 +1984,8 @@ impl MusicDesk {
                                     "必填",
                                     input.required,
                                 )
+                                .h(px(ui::metrics::CONTROL_H_SM))
+                                .py(px(4.))
                                 .on_click(cx.listener(
                                     move |this, _, window, cx| {
                                         this.workbench_toggle_action_input_required(index, cx);
@@ -1954,6 +1999,8 @@ impl MusicDesk {
                                     "高级项",
                                     input.advanced,
                                 )
+                                .h(px(ui::metrics::CONTROL_H_SM))
+                                .py(px(4.))
                                 .on_click(cx.listener(
                                     move |this, _, window, cx| {
                                         this.workbench_toggle_action_input_advanced(index, cx);
@@ -2007,27 +2054,25 @@ impl MusicDesk {
                                     })),
                             ),
                     )
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .flex_wrap()
-                            .gap_3()
-                            .child(
-                                div().flex_1().min_w(px(160.)).child(field(
-                                    "显示名称",
-                                    TextInput::new(&input.label).w_full(),
-                                )),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(140.))
-                                    .child(field("参数标识", TextInput::new(&input.id).w_full())),
-                            )
-                            .child(
-                                div().w(px(150.)).child(field(
-                                    "参数类型",
+                    .child(three_fields(
+                        field(
+                            "显示名称",
+                            div()
+                                .relative()
+                                .when(index == 0, |slot| {
+                                    slot.children(ui::layout_probe("workbench-action-param-name"))
+                                })
+                                .child(ui::form_input(&input.label).w_full()),
+                        ),
+                        field("参数标识", ui::form_input(&input.id).w_full()),
+                        field(
+                            "参数类型",
+                            div()
+                                .relative()
+                                .when(index == 0, |slot| {
+                                    slot.children(ui::layout_probe("workbench-action-param-kind"))
+                                })
+                                .child(
                                     ui::SelectButton::new(
                                         ("designer-kind", index),
                                         input_kind_label(kind),
@@ -2048,26 +2093,27 @@ impl MusicDesk {
                                             menu
                                         },
                                     ),
-                                )),
-                            ),
-                    )
+                                ),
+                        ),
+                    ))
                     .when(show_choices, |row| {
-                        row.child(field(
-                            "固定选项（用 | 分隔，流程中生成下拉选择）",
-                            TextInput::new(&input.choices).w_full(),
-                        ))
+                        row.child(
+                            field("固定选项", ui::form_input(&input.choices).w_full())
+                                .child(label("用 | 分隔，流程中生成下拉选择")),
+                        )
                     })
                     .when(show_ext, |row| {
-                        row.child(field(
-                            "允许文件格式筛选（用 | 分隔，例如 mp3 | flac | wav，留空不限）",
-                            TextInput::new(&input.choices).w_full(),
-                        ))
+                        row.child(
+                            field("允许文件格式筛选", ui::form_input(&input.choices).w_full())
+                                .child(label("用 | 分隔，例如 mp3 | flac | wav，留空不限")),
+                        )
                     })
                     .child(
                         div()
                             .w_full()
                             .flex()
                             .flex_wrap()
+                            .items_start()
                             .gap_3()
                             .child(div().flex_1().min_w(px(180.)).child(field(
                                 "默认值",
@@ -2080,7 +2126,7 @@ impl MusicDesk {
                             )))
                             .child(div().flex_1().min_w(px(180.)).child(field(
                                 "输入提示",
-                                TextInput::new(&input.placeholder).w_full(),
+                                ui::form_input(&input.placeholder).w_full(),
                             ))),
                     )
                     .when(
@@ -2200,24 +2246,32 @@ impl MusicDesk {
                     .border_1()
                     .border_color(ui::tokens::border())
                     .flex()
-                    .flex_wrap()
-                    .items_end()
+                    .flex_col()
                     .gap_3()
-                    .child(badge(format!("输出 #{}", index + 1), false, false))
                     .child(
                         div()
-                            .flex_1()
-                            .min_w(px(140.))
-                            .child(field("输出标识", TextInput::new(&out.id).w_full())),
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(badge(format!("输出 #{}", index + 1), false, false))
+                            .child(
+                                ui::icon_button(
+                                    ("designer-out-remove", index),
+                                    "trash-2",
+                                    "移除输出",
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        this.workbench_remove_action_output(index, window, cx)
+                                    },
+                                )),
+                            ),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(140.))
-                            .child(field("显示名称", TextInput::new(&out.label).w_full())),
-                    )
-                    .child(
-                        div().w(px(150.)).child(field(
+                    .child(three_fields(
+                        field("输出标识", ui::form_input(&out.id).w_full()),
+                        field("显示名称", ui::form_input(&out.label).w_full()),
+                        field(
                             "输出类型",
                             ui::SelectButton::new(
                                 ("designer-out-kind", index),
@@ -2237,14 +2291,8 @@ impl MusicDesk {
                                 }
                                 menu
                             }),
-                        )),
-                    )
-                    .child(
-                        ui::icon_button(("designer-out-remove", index), "trash-2", "移除输出")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.workbench_remove_action_output(index, window, cx)
-                            })),
-                    ),
+                        ),
+                    )),
             );
         }
 

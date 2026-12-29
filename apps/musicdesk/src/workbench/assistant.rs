@@ -3638,16 +3638,19 @@ impl AssistantState {
 
 fn field(label: &'static str, input: &Entity<crate::WrappedInputState>) -> Div {
     div()
+        .w_full()
+        .min_w_0()
         .flex()
         .flex_col()
         .gap_1()
         .child(
             div()
                 .text_sm()
+                .line_height(px(18.))
                 .text_color(ui::tokens::text_secondary())
                 .child(label),
         )
-        .child(TextInput::new(input))
+        .child(ui::form_input(input).w_full())
 }
 
 impl MusicDesk {
@@ -3943,6 +3946,7 @@ impl MusicDesk {
                                     },
                                     selected,
                                 )
+                                .h(px(ui::metrics::CONTROL_H_SM))
                                 .when(!selected, |button| {
                                     button.on_click(cx.listener(move |this, _, _, cx| {
                                         let mut settings = this.settings.clone();
@@ -4082,6 +4086,8 @@ impl MusicDesk {
                             .gap_2()
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
                                     .flex()
                                     .flex_col()
                                     .gap(px(2.))
@@ -4096,6 +4102,7 @@ impl MusicDesk {
                                         div()
                                             .text_size(px(11.5))
                                             .text_color(ui::tokens::text_secondary())
+                                            .whitespace_normal()
                                             .child(
                                                 "兼容 OpenAI Chat Completions · 密钥存于系统凭据库",
                                             ),
@@ -4176,17 +4183,22 @@ impl MusicDesk {
                             .w_full()
                             .flex()
                             .flex_wrap()
+                            .items_start()
                             .gap(px(12.))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w(px(180.))
+                                    .relative()
+                                    .children(ui::layout_probe("ai-model-name"))
                                     .child(field("配置名称", &self.workbench_ai.name)),
                             )
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w(px(180.))
+                                    .relative()
+                                    .children(ui::layout_probe("ai-model-id"))
                                     .child(field("模型 ID", &self.workbench_ai.model)),
                             ),
                     )
@@ -4196,19 +4208,32 @@ impl MusicDesk {
                     ))
                     .child(
                         div()
+                            .w_full()
+                            .min_w_0()
                             .flex()
                             .flex_col()
                             .gap_1()
                             .child(
                                 div()
+                                    .text_sm()
+                                    .line_height(px(18.))
+                                    .text_color(ui::tokens::text_secondary())
+                                    .child("API 密钥（可选，本地模型可留空）"),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
                                     .flex()
-                                    .items_center()
-                                    .justify_between()
+                                    .items_start()
+                                    .gap(px(6.))
                                     .child(
                                         div()
-                                            .text_sm()
-                                            .text_color(ui::tokens::text_secondary())
-                                            .child("API 密钥（可选，本地模型可留空）"),
+                                            .relative()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .children(ui::layout_probe("ai-key-input"))
+                                            .child(ui::form_input(&self.workbench_ai.key).w_full()),
                                     )
                                     .child(
                                         ui::icon_button_active(
@@ -4221,6 +4246,8 @@ impl MusicDesk {
                                             },
                                             key_visible,
                                         )
+                                        .size(px(ui::metrics::CONTROL_H))
+                                        .children(ui::layout_probe("ai-key-visibility"))
                                         .on_click(
                                             cx.listener(|this, _, window, cx| {
                                                 this.ai_key_visible = !this.ai_key_visible;
@@ -4232,8 +4259,7 @@ impl MusicDesk {
                                             }),
                                         ),
                                     ),
-                            )
-                            .child(TextInput::new(&self.workbench_ai.key)),
+                            ),
                     )
                     .child(
                         div()
@@ -5946,13 +5972,15 @@ impl MusicDesk {
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
+                    .min_w_0()
                     .items_center()
                     .justify_between()
                     .gap_2()
                     .children(ui::layout_probe("workbench-chat-footer"))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .items_center()
                             .gap_2()
@@ -5965,6 +5993,9 @@ impl MusicDesk {
                             )
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .whitespace_normal()
                                     .text_size(px(10.))
                                     .text_color(ui::tokens::text_tertiary())
                                     .child("Ctrl+Enter 发送 · Enter 换行"),
@@ -5972,6 +6003,7 @@ impl MusicDesk {
                     )
                     .child(
                         div()
+                            .flex_none()
                             .flex()
                             .items_center()
                             .gap(px(6.))

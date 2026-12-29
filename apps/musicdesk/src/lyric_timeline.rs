@@ -352,12 +352,14 @@ impl MusicDesk {
             .mx_4()
             .mb_2()
             .flex_none()
+            .min_w_0()
             .flex()
             .flex_col()
             .gap_1()
             .child(plot)
             .child(
                 div()
+                    .min_w_0()
                     .flex()
                     .items_center()
                     .gap_1()
@@ -396,7 +398,9 @@ impl MusicDesk {
                             lyrics::format_time(start),
                             lyrics::format_time(start + span)
                         ))
+                        .flex_1()
                         .min_w_0()
+                        .text_right()
                         .truncate(),
                     ),
             )

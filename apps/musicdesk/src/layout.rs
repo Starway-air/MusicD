@@ -290,13 +290,27 @@ impl Render for MusicDesk {
             ))
             .on_action(cx.listener(
                 |this, event: &crate::workbench::WorkbenchAssetSort, _, cx| {
+                    if this.workbench_asset_sort == *event {
+                        return;
+                    }
                     this.workbench_asset_sort = *event;
+                    this.workbench_file_rows = None;
+                    this.scrollers
+                        .workbench
+                        .scroll_to_item(0, ScrollStrategy::Top);
                     cx.notify();
                 },
             ))
             .on_action(cx.listener(
                 |this, event: &crate::workbench::WorkbenchSetSortDirection, _, cx| {
+                    if this.workbench_asset_sort_descending == event.descending {
+                        return;
+                    }
                     this.workbench_asset_sort_descending = event.descending;
+                    this.workbench_file_rows = None;
+                    this.scrollers
+                        .workbench
+                        .scroll_to_item(0, ScrollStrategy::Top);
                     cx.notify();
                 },
             ))
@@ -325,7 +339,13 @@ impl Render for MusicDesk {
                                 HealthFilter::MissingArtistOrAlbum,
                                 HealthFilter::Duplicates,
                             ];
+                            if this.library_health_filter == filters[event.index] {
+                                return;
+                            }
                             this.library_health_filter = filters[event.index];
+                            this.scrollers
+                                .library
+                                .scroll_to_item(0, ScrollStrategy::Top);
                             this.refresh_library_view(cx);
                             cx.notify();
                         }
@@ -352,6 +372,10 @@ impl Render for MusicDesk {
             ))
             .on_action(
                 cx.listener(|this, event: &crate::workspace::LibraryOrdering, _, cx| {
+                    let previous = (
+                        this.settings.library_sort,
+                        this.settings.library_sort_descending,
+                    );
                     match event.index {
                         0..=6 => {
                             this.settings.library_sort =
@@ -361,7 +385,18 @@ impl Render for MusicDesk {
                         8 => this.settings.library_sort_descending = true,
                         _ => {}
                     }
-                    this.persist_preferences(cx);
+                    if previous
+                        == (
+                            this.settings.library_sort,
+                            this.settings.library_sort_descending,
+                        )
+                    {
+                        return;
+                    }
+                    this.scrollers
+                        .library
+                        .scroll_to_item(0, ScrollStrategy::Top);
+                    this.persist_view_preferences(cx);
                     this.refresh_library_view(cx);
                 }),
             )
@@ -444,7 +479,7 @@ impl Render for MusicDesk {
 
 impl MusicDesk {
     fn render_update_ready_toast(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let crate::update::UpdateState::Ready { info, .. } = &self.update_state else {
+        let crate::update::UpdateState::Ready { info, .. } = &self.updater.state else {
             return None;
         };
         if self.update_ready_toast_dismissed.as_deref() == Some(info.version.as_str()) {
@@ -546,7 +581,7 @@ impl MusicDesk {
                 .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                     if event.pressed_button != Some(MouseButton::Left) {
                         this.sidebar_drag = false;
-                        this.persist_preferences(cx);
+                        this.persist_view_preferences(cx);
                         return;
                     }
                     this.settings.sidebar_width = crate::settings::sidebar_width(
@@ -559,14 +594,14 @@ impl MusicDesk {
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
                         this.sidebar_drag = false;
-                        this.persist_preferences(cx);
+                        this.persist_view_preferences(cx);
                     }),
                 )
                 .on_mouse_up_out(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
                         this.sidebar_drag = false;
-                        this.persist_preferences(cx);
+                        this.persist_view_preferences(cx);
                     }),
                 ),
         )
@@ -574,10 +609,7 @@ impl MusicDesk {
     }
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.settings.sidebar_open = !self.settings.sidebar_open;
-        if let Err(error) = crate::settings::save_settings(&self.settings) {
-            self.status = format!("保存侧栏设置失败：{error}");
-        }
-        cx.notify();
+        self.persist_view_preferences(cx);
     }
 
     fn macos_leading_inset(window: &Window) -> f32 {
@@ -596,10 +628,15 @@ impl MusicDesk {
     fn header_update_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         use crate::update::UpdateState;
         let (label, tip, fill, busy, action): (SharedString, SharedString, Option<f32>, bool, u8) =
-            match &self.update_state {
+            match &self.updater.state {
                 UpdateState::Available(info) => (
                     "更新".into(),
-                    format!("下载 MusicDesk v{}", info.version).into(),
+                    format!(
+                        "下载 MusicDesk v{} · {}",
+                        info.version,
+                        info.download_label()
+                    )
+                    .into(),
                     None,
                     false,
                     1,
@@ -616,7 +653,7 @@ impl MusicDesk {
                     };
                     (
                         format!("{:.0}%", ratio * 100.).into(),
-                        format!("正在下载 v{}…", info.version).into(),
+                        format!("正在下载 v{} · {}", info.version, info.download_label()).into(),
                         Some(ratio.max(0.06)),
                         true,
                         0,
@@ -702,17 +739,18 @@ impl MusicDesk {
             "Ctrl+K"
         };
         let palette_open = self.overlay_open(crate::overlays::Overlay::CommandPalette);
-        let palette_button =
-            ui::components::icon_button_frame("open-command-palette", "search", palette_open)
-                .no_drag()
-                .when(!palette_open, |button| {
-                    button.tooltip(ui::components::tooltip_badge(format!(
-                        "快捷命令与搜索 · {palette_shortcut}"
-                    )))
-                })
-                .on_click(
-                    cx.listener(|this, _, window, cx| this.toggle_command_palette(window, cx)),
-                );
+        let palette_button = ui::components::icon_button_frame(
+            div().id("open-command-palette"),
+            "search",
+            palette_open,
+        )
+        .no_drag()
+        .when(!palette_open, |button| {
+            button.tooltip(ui::components::tooltip_badge(format!(
+                "快捷命令与搜索 · {palette_shortcut}"
+            )))
+        })
+        .on_click(cx.listener(|this, _, window, cx| this.toggle_command_palette(window, cx)));
         if open {
             return div()
                 .w_full()
@@ -751,7 +789,7 @@ impl MusicDesk {
                         .flex_none()
                         .flex()
                         .items_center()
-                        .gap(px(2.))
+                        .gap(px(4.))
                         .child(palette_button)
                         .child(
                             ui::icon_button(
@@ -945,33 +983,32 @@ impl MusicDesk {
                     .flex()
                     .flex_col()
                     .gap(px(1.))
+                    .child(
+                        div()
+                            .h(px(ui::metrics::CONTROL_H))
+                            .flex_none()
+                            .px(px(12.))
+                            .flex()
+                            .items_center()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(section_fg)
+                            .child(if settings { "设置" } else { "我的音乐" }),
+                    )
                     .when(settings, |d| {
-                        d.child(
-                            div()
-                                .h(px(34.))
-                                .px(px(10.))
-                                .flex()
-                                .items_center()
-                                .text_size(px(13.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(section_fg)
-                                .child("设置"),
-                        )
-                        .children(
-                            SettingsPage::visible_pages().into_iter().map(|page| {
-                                ui::nav_item(
-                                    page.title(),
-                                    page.icon(),
-                                    page.title(),
-                                    self.settings_page.parent() == page,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.navigate_settings(page, cx);
-                                    },
-                                ))
-                            }),
-                        )
+                        d.children(SettingsPage::visible_pages().into_iter().map(|page| {
+                            ui::nav_item(
+                                page.title(),
+                                page.icon(),
+                                page.title(),
+                                self.settings_page.parent() == page,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.navigate_settings(page, cx);
+                                },
+                            ))
+                        }))
                     })
                     .when(!settings, |d| {
                         let has_search = crate::plugins::has_music_search_plugin();
@@ -985,19 +1022,7 @@ impl MusicDesk {
                         }
                         nav_items.push((Page::Library, "library", "本地曲库"));
                         nav_items.push((Page::Workbench, "blocks", "工作台"));
-                        d.child(
-                            div()
-                                .h(px(34.))
-                                .pt(px(6.))
-                                .px(px(10.))
-                                .flex()
-                                .items_center()
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(section_fg)
-                                .child("我的音乐"),
-                        )
-                        .children(nav_items.into_iter().map(|(page, icon, label)| {
+                        d.children(nav_items.into_iter().map(|(page, icon, label)| {
                             ui::nav_item(label, icon, label, self.page == page)
                                 .when(
                                     page == Page::Queue

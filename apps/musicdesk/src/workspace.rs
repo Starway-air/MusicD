@@ -2,7 +2,11 @@
 use crate::*;
 use gpui::{prelude::*, *};
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::{input::TextInput, popup_menu::PopupMenuExt, tooltip::Tooltip};
+use gpui_component::{popup_menu::PopupMenuExt, tooltip::Tooltip};
+
+// Match track_segment inside the 1 px border and 2 px padding.
+pub(crate) const LIBRARY_TOOL_SIZE: f32 = ui::metrics::CONTROL_H - 6.;
+
 #[derive(Clone, PartialEq, serde::Deserialize, Action)]
 #[action(no_json)]
 pub(crate) struct LibraryOrdering {
@@ -102,25 +106,21 @@ impl MusicDesk {
         _: Rgba,
         _: Rgba,
     ) -> impl IntoElement {
-        let all_indices = search_order::ordered_indices(
+        let mut indices = search_order::ordered_indices(
             &self.results,
             &self.settings.download_sources,
             &self.search_source_filter,
             self.settings.search_sort,
             &self.search_query,
         );
-        let unplayable_in_view = all_indices
-            .iter()
-            .filter(|&&idx| self.unplayable_songs.contains(&self.results[idx].key()))
-            .count();
-        let indices: Vec<usize> = if self.hide_unplayable_search {
-            all_indices
-                .into_iter()
-                .filter(|&idx| !self.unplayable_songs.contains(&self.results[idx].key()))
-                .collect()
-        } else {
-            all_indices
-        };
+        let mut unplayable_in_view = 0;
+        if !self.unplayable_songs.is_empty() {
+            indices.retain(|&idx| {
+                let unavailable = self.unplayable_songs.contains(&self.results[idx].key());
+                unplayable_in_view += usize::from(unavailable);
+                !self.hide_unplayable_search || !unavailable
+            });
+        }
         let count = indices.len();
         let unhealthy_plugins: Vec<_> = plugins::unhealthy_plugins(3)
             .into_iter()
@@ -137,6 +137,7 @@ impl MusicDesk {
                 0.
             })
         .max(160.);
+        let narrow_row = row_width < 360.;
         let view = cx.entity().downgrade();
         let list = uniform_list("search-results", count, move |range, _, cx| {
             view.update(cx, |this, cx| {
@@ -145,16 +146,21 @@ impl MusicDesk {
                         let index = indices[row];
                         let song = &this.results[index];
                         let song_for_play = song.clone();
+                        let source: SharedString = song.source_label().into();
                         let playing_this = this.is_auditioning_key(&song.key());
                         div()
                             .id(("song", index))
                             .h(px(68.))
-                            .w(px(row_width))
-                            .pl(px(20.))
-                            .pr(px(26.))
+                            .w_full()
+                            .pl(px(if narrow_row { 12. } else { 20. }))
+                            .pr(px(if narrow_row {
+                                ui::metrics::SCROLLBAR_GUTTER
+                            } else {
+                                26.
+                            }))
                             .flex()
                             .items_center()
-                            .gap(px(12.))
+                            .gap(px(if narrow_row { 8. } else { 12. }))
                             .border_b_1()
                             .border_color(line())
                             .cursor_pointer()
@@ -165,7 +171,7 @@ impl MusicDesk {
                             .child(
                                 div()
                                     .id(("song-audition", index))
-                                    .size(px(34.))
+                                    .size(px(ui::metrics::CONTROL_H))
                                     .flex_none()
                                     .rounded(px(ui::metrics::RADIUS_CONTROL))
                                     .bg(if playing_this {
@@ -205,6 +211,10 @@ impl MusicDesk {
                                 div()
                                     .flex_1()
                                     .min_w_0()
+                                    .relative()
+                                    .when(row == 0, |d| {
+                                        d.children(ui::layout_probe("search-song-info"))
+                                    })
                                     .flex()
                                     .flex_col()
                                     .gap(px(2.))
@@ -233,13 +243,20 @@ impl MusicDesk {
                             )
                             .child(
                                 div()
-                                    .max_w(px(148.))
+                                    .max_w(px((row_width * 0.30).min(148.)))
+                                    .min_w_0()
                                     .flex_none()
                                     .flex()
                                     .flex_col()
                                     .items_end()
                                     .gap_1()
-                                    .child(label(song.source_label()).max_w_full().truncate())
+                                    .child(
+                                        label(source.clone())
+                                            .id(("search-song-source", index))
+                                            .max_w_full()
+                                            .truncate()
+                                            .tooltip(ui::components::tooltip_badge(source)),
+                                    )
                                     .child(label(song.duration_text())),
                             )
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -300,11 +317,17 @@ impl MusicDesk {
                             .items_center()
                             .gap(px(8.))
                             .child(
-                                div().flex_1().flex_basis(px(156.)).max_w(px(520.)).min_w_0().child(
-                                    TextInput::new(&self.search_input)
-                                        .h(px(34.))
-                                        .prefix(ui::icon("search", 16., muted())),
-                                ),
+                                div()
+                                    .flex_1()
+                                    .flex_basis(px(156.))
+                                    .max_w(px(520.))
+                                    .min_w_0()
+                                    .relative()
+                                    .children(ui::layout_probe("search-input"))
+                                    .child(
+                                        ui::form_input(&self.search_input)
+                                            .prefix(ui::icon("search", 16., muted())),
+                                    ),
                             )
                             .child(
                                 ui::icon_button_primary(
@@ -317,7 +340,7 @@ impl MusicDesk {
                                     },
                                     !self.search_busy,
                                 )
-                                .size(px(34.))
+                                .size(px(ui::metrics::CONTROL_H))
                                 .when(!self.search_busy, |d| {
                                     d.on_click(cx.listener(|this, _, _, cx| this.search(cx)))
                                 }),
@@ -343,7 +366,7 @@ impl MusicDesk {
                                         },
                                         self.hide_unplayable_search,
                                     )
-                                    .size(px(34.))
+                                    .size(px(ui::metrics::CONTROL_H))
                                     .relative()
                                     .children(ui::layout_probe("search-unavailable-toggle"))
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -353,95 +376,111 @@ impl MusicDesk {
                                 )
                             }),
                     )
-                    .children(unhealthy_plugins.into_iter().enumerate().map(|(wi, health)| {
-                        let pid = health.plugin_id.clone();
-                        let sub_code = health.sub_source_code.clone();
-                        let hkey = health.health_key.clone();
-                        let pname = health.plugin_name.clone();
-                        let dismiss_id = health.health_key.clone();
-                        let disable_label = if health.sub_source_code.is_some() {
-                            "禁用此子音源"
-                        } else {
-                            "立即禁用"
-                        };
-                        div()
-                            .id(ElementId::Name(format!("search-unhealthy-plugin-{wi}").into()))
-                            .w_full()
-                            .px(px(12.))
-                            .py(px(8.))
-                            .rounded(px(ui::metrics::RADIUS_CONTROL))
-                            .border_1()
-                            .border_color(ui::tokens::danger())
-                            .bg(ui::tokens::danger_soft())
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(200.))
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.))
-                                    .child(
-                                        div()
-                                            .text_size(px(12.5))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(ui::tokens::danger())
-                                            .child(format!(
-                                                "音源「{}」已连续失效 {} 次，建议禁用以节省搜索和下载时间",
-                                                health.plugin_name, health.consecutive_failures
-                                            )),
-                                    )
-                                    .when(!health.last_error.is_empty(), |d| {
-                                        d.child(
+                    .when(!unhealthy_plugins.is_empty(), |d| {
+                        let warnings = unhealthy_plugins.into_iter().enumerate().map(|(wi, health)| {
+                            let pid = health.plugin_id.clone();
+                            let sub_code = health.sub_source_code.clone();
+                            let hkey = health.health_key.clone();
+                            let pname = health.plugin_name.clone();
+                            let dismiss_id = health.health_key.clone();
+                            let disable_label = if health.sub_source_code.is_some() {
+                                "禁用此子音源"
+                            } else {
+                                "立即禁用"
+                            };
+                            div()
+                                .id(ElementId::Name(format!("search-unhealthy-plugin-{wi}").into()))
+                                .w_full()
+                                .min_w_0()
+                                .flex_none()
+                                .px(px(12.))
+                                .py(px(8.))
+                                .rounded(px(ui::metrics::RADIUS_CONTROL))
+                                .border_1()
+                                .border_color(ui::tokens::danger())
+                                .bg(ui::tokens::danger_soft())
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w(px(200.))
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.))
+                                        .child(
                                             div()
-                                                .text_size(px(11.))
-                                                .text_color(muted())
-                                                .truncate()
-                                                .child(format!("最近错误：{}", health.last_error)),
+                                                .text_size(px(12.5))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(ui::tokens::danger())
+                                                .child(format!(
+                                                    "音源「{}」已连续失效 {} 次，建议禁用以节省搜索和下载时间",
+                                                    health.plugin_name, health.consecutive_failures
+                                                )),
                                         )
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.))
-                                    .child(
-                                        ui::icon_button_danger(
-                                            ElementId::Name(format!("search-disable-plugin-{wi}").into()),
-                                            "ban",
-                                            disable_label,
+                                        .when(!health.last_error.is_empty(), |d| {
+                                            d.child(
+                                                div()
+                                                    .text_size(px(11.))
+                                                    .text_color(muted())
+                                                    .truncate()
+                                                    .child(format!("最近错误：{}", health.last_error)),
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .child(
+                                            ui::icon_button_danger(
+                                                ElementId::Name(format!("search-disable-plugin-{wi}").into()),
+                                                "ban",
+                                                disable_label,
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.disable_unhealthy_plugin(
+                                                    pid.clone(),
+                                                    sub_code.clone(),
+                                                    hkey.clone(),
+                                                    pname.clone(),
+                                                    cx,
+                                                );
+                                            })),
                                         )
-                                        .size(px(26.))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.disable_unhealthy_plugin(
-                                                pid.clone(),
-                                                sub_code.clone(),
-                                                hkey.clone(),
-                                                pname.clone(),
-                                                cx,
-                                            );
-                                        })),
-                                    )
-                                    .child(
-                                        ui::icon_button(
-                                            ElementId::Name(format!("search-dismiss-plugin-{wi}").into()),
-                                            "x",
-                                            "暂不提醒",
-                                        )
-                                        .size(px(26.))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.dismissed_plugin_warnings.insert(dismiss_id.clone());
-                                            cx.notify();
-                                        })),
-                                    ),
-                            )
-                    })),
+                                        .child(
+                                            ui::icon_button(
+                                                ElementId::Name(format!("search-dismiss-plugin-{wi}").into()),
+                                                "x",
+                                                "暂不提醒",
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.dismissed_plugin_warnings.insert(dismiss_id.clone());
+                                                cx.notify();
+                                            })),
+                                        ),
+                                )
+                        });
+                        // Keep the detail footer reachable even when several sources fail at once.
+                        d.child(
+                            div()
+                                .id("search-source-warnings")
+                                .w_full()
+                                .min_w_0()
+                                .max_h(px((self.workspace_height * 0.16).clamp(80., 160.)))
+                                .flex_none()
+                                .flex()
+                                .flex_col()
+                                .gap(px(8.))
+                                .overflow_y_scroll()
+                                .children(warnings),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -558,7 +597,7 @@ impl MusicDesk {
                             FontWeight::SEMIBOLD,
                             ui::tokens::text(),
                             None,
-                            true,
+                            false, // The summary below owns this title's tooltip, even on overflow.
                         )
                         .tooltip({
                             let title = song.title.clone();
@@ -870,10 +909,10 @@ impl MusicDesk {
                                         div()
                                             .flex()
                                             .items_center()
-                                            .gap(px(12.))
+                                            .gap(px(8.))
                                             .child(
                                                 div()
-                                                    .size(px(32.))
+                                                    .size(px(ui::metrics::CONTROL_H))
                                                     .flex_none()
                                                     .rounded(px(ui::metrics::RADIUS_CONTROL))
                                                     .bg(surface())
@@ -927,6 +966,7 @@ impl MusicDesk {
                                                         "x",
                                                         "取消下载",
                                                     )
+                                                    .size(px(ui::metrics::CONTROL_H))
                                                     .on_click(move |_, _, _| {
                                                         cancel.store(true, Ordering::Relaxed);
                                                     }),
@@ -939,6 +979,7 @@ impl MusicDesk {
                                                         "refresh-cw",
                                                         "重试下载",
                                                     )
+                                                    .size(px(ui::metrics::CONTROL_H))
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         this.download_song(
                                                             song.clone(),
@@ -955,6 +996,7 @@ impl MusicDesk {
                                                         "file-audio",
                                                         "用默认播放器打开",
                                                     )
+                                                    .size(px(ui::metrics::CONTROL_H))
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         this.open_download(index, false, cx)
                                                     })),
@@ -965,6 +1007,7 @@ impl MusicDesk {
                                                         "folder-open",
                                                         "打开所在文件夹",
                                                     )
+                                                    .size(px(ui::metrics::CONTROL_H))
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         this.open_download(index, true, cx)
                                                     })),
@@ -1050,6 +1093,7 @@ impl MusicDesk {
             HealthFilter::Duplicates => "体检筛选：重复曲目",
         };
         ui::SelectButton::icon_only("library-health-menu", "sliders-horizontal", tooltip)
+            .size(px(LIBRARY_TOOL_SIZE))
             .selected(selected != HealthFilter::All)
             .popup_menu(move |mut menu, _, _| {
                 for (index, filter) in [
@@ -1081,8 +1125,9 @@ impl MusicDesk {
     pub(crate) fn library_sort_menu(&self) -> impl IntoElement {
         let selected = self.settings.library_sort;
         let descending = self.settings.library_sort_descending;
-        ui::SelectButton::icon_only("library-sort-menu", "arrow-down-a-z", "排序方式").popup_menu(
-            move |mut menu, _, _| {
+        ui::SelectButton::icon_only("library-sort-menu", "arrow-down-a-z", "排序方式")
+            .size(px(LIBRARY_TOOL_SIZE))
+            .popup_menu(move |mut menu, _, _| {
                 for (index, (mode, name)) in settings::LibrarySort::ALL.into_iter().enumerate() {
                     menu = menu.menu_with_check(
                         name,
@@ -1093,8 +1138,7 @@ impl MusicDesk {
                 menu.separator()
                     .menu_with_check("升序", !descending, Box::new(LibraryOrdering { index: 7 }))
                     .menu_with_check("降序", descending, Box::new(LibraryOrdering { index: 8 }))
-            },
-        )
+            })
     }
     /// Inline checklist that only hides sources in the result list; whether a
     /// source is queried at all stays in settings. Stays open while ticking.
@@ -1265,7 +1309,6 @@ impl MusicDesk {
             .children(ui::layout_probe("search-source-filter"))
             .child(
                 ui::source_filter_trigger("search-source-filter-button", label, open)
-                    .h(px(34.))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {

@@ -4,7 +4,6 @@ mod appearance;
 
 use crate::{MusicDesk, Page, library, settings, ui};
 use gpui::{prelude::*, *};
-use gpui_component::input::TextInput;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum SettingsPage {
@@ -102,6 +101,9 @@ impl SettingsPage {
 impl MusicDesk {
     pub(crate) fn navigate_settings(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
         if self.settings_page != page {
+            if self.settings_page == SettingsPage::Plugins {
+                self.market.cancel_download();
+            }
             self.settings_status.clear();
             self.source_context_menu = None;
             self.settings_page = page;
@@ -123,8 +125,29 @@ impl MusicDesk {
     }
 
     pub fn close_settings(&mut self, cx: &mut Context<Self>) {
+        self.market.cancel_download();
         self.source_context_menu = None;
         self.page = self.page_before_settings;
+        cx.notify();
+    }
+
+    pub(crate) fn persist_view_preferences(&mut self, cx: &mut Context<Self>) {
+        // A sort, resize or view toggle does not change the audio or download engines.
+        self.pending_view_save = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(180))
+                .await;
+            let Ok(save) = this.read_with(cx, |this, _| {
+                settings::pending_view_save(this.settings.clone())
+            }) else {
+                return;
+            };
+            if let Err(error) = cx.background_executor().spawn(async move { save() }).await {
+                let _ = this.update(cx, |this, cx| {
+                    this.show_toast(&format!("保存视图设置失败：{error}"), true, cx);
+                });
+            }
+        }));
         cx.notify();
     }
 
@@ -232,7 +255,7 @@ impl MusicDesk {
             SettingsPage::TagSources => self.tag_source_preferences(cx),
             SettingsPage::CoverSources => self.render_unified_sources("searchCovers", cx),
             SettingsPage::DownloadSources => self.download_source_preferences(cx),
-            SettingsPage::Plugins => self.render_packages_page(cx),
+            SettingsPage::Plugins => self.render_extension_settings(cx),
             SettingsPage::PluginDetails => self.render_plugin_details(cx),
             SettingsPage::PluginGroup => self.render_package_details_page(cx),
             SettingsPage::AudioOutputs => self.audio_output_preferences(cx),
@@ -241,7 +264,7 @@ impl MusicDesk {
         let width = px(if page == SettingsPage::ThemeGallery {
             880.
         } else {
-            640.
+            720.
         });
         let column = || {
             div()
@@ -352,10 +375,12 @@ impl MusicDesk {
             .unwrap_or(usize::MAX);
         div()
             .flex()
+            .min_w_0()
+            .max_w_full()
             .flex_wrap()
             .items_center()
             .justify_end()
-            .gap(px(6.))
+            .gap(px(8.))
             .child(self.segmented(
                 id,
                 labels,
@@ -368,23 +393,33 @@ impl MusicDesk {
                 },
                 cx,
             ))
-            .child(div().w(px(58.)).child(TextInput::new(input).h(px(28.))))
             .child(
-                ui::icon_button((id, 99usize), "check", "应用自定义数值").on_click(cx.listener({
-                    let input_read = input.clone();
-                    move |this, _, window, cx| {
-                        let raw = input_read.read(cx).value().trim().to_owned();
-                        match raw.parse::<usize>() {
-                            Ok(val) if (min..=max).contains(&val) => {
-                                apply_input(this, val, window, cx);
-                            }
-                            _ => {
-                                this.settings_status = format!("请输入 {min}–{max} 之间的整数");
-                                cx.notify();
-                            }
-                        }
-                    }
-                })),
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(div().w(px(58.)).child(ui::form_input(input)))
+                    .child(
+                        ui::icon_button((id, 99usize), "check", "应用自定义数值")
+                            .size(px(ui::metrics::CONTROL_H))
+                            .on_click(cx.listener({
+                                let input_read = input.clone();
+                                move |this, _, window, cx| {
+                                    let raw = input_read.read(cx).value().trim().to_owned();
+                                    match raw.parse::<usize>() {
+                                        Ok(val) if (min..=max).contains(&val) => {
+                                            apply_input(this, val, window, cx);
+                                        }
+                                        _ => {
+                                            this.settings_status =
+                                                format!("请输入 {min}–{max} 之间的整数");
+                                            cx.notify();
+                                        }
+                                    }
+                                }
+                            })),
+                    ),
             )
     }
 
@@ -962,14 +997,18 @@ impl MusicDesk {
                     ))
                     .child(
                         div()
+                            .w_full()
+                            .min_w_0()
                             .flex()
-                            .items_center()
-                            .gap_2()
+                            .items_start()
+                            .gap(px(8.))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(TextInput::new(&self.pref_filename_template_input)),
+                                    .relative()
+                                    .children(ui::layout_probe("download-template-input"))
+                                    .child(ui::form_input(&self.pref_filename_template_input)),
                             )
                             .child(
                                 ui::icon_button_primary(
@@ -1168,13 +1207,15 @@ impl MusicDesk {
                         "LrcShare 凭据",
                         Some("存于系统凭据库；留空保存即可清除".into()),
                         div()
+                            .min_w_0()
                             .flex()
-                            .items_center()
-                            .gap_2()
+                            .items_start()
+                            .gap(px(8.))
                             .child(
                                 div()
                                     .w(px(170.))
-                                    .child(TextInput::new(&self.lrcshare_input)),
+                                    .min_w_0()
+                                    .child(ui::form_input(&self.lrcshare_input)),
                             )
                             .child(
                                 ui::icon_button(
@@ -1182,6 +1223,7 @@ impl MusicDesk {
                                     "key-round",
                                     "保存或移除 LrcShare API Key",
                                 )
+                                .size(px(ui::metrics::CONTROL_H))
                                 .on_click(cx.listener(
                                     |this, _, window, cx| {
                                         let key = this.lrcshare_input.read(cx).value().to_string();
@@ -1425,11 +1467,9 @@ impl MusicDesk {
                                     this.settings
                                         .library_folders
                                         .retain(|item| item.path != remove_path);
-                                    this.settings.library_directory = this
-                                        .settings
-                                        .library_folders
-                                        .first()
-                                        .map(|item| item.path.clone());
+                                    this.library_folder_collapsed.remove(&remove_path);
+                                    this.directory_watch.remove(&remove_path);
+                                    this.settings.sync_library_folder_fields();
                                     this.watch_attempts.clear();
                                     this.persist_preferences(cx);
                                     this.scan_library(cx);
@@ -1451,7 +1491,7 @@ impl MusicDesk {
                 nested = nested.child(
                     ui::row(
                         "自动扫描",
-                        Some("扫描并纳入曲库".into()),
+                        Some("目录内容变化后自动刷新曲库".into()),
                         ui::switch(("folder-auto-scan", position), folder.auto_scan).on_click(
                             cx.listener(move |this, _, _, cx| {
                                 if let Some(item) = this
@@ -1482,11 +1522,7 @@ impl MusicDesk {
                                 {
                                     item.auto_match = !item.auto_match;
                                 }
-                                this.settings.auto_tag_new_files = this
-                                    .settings
-                                    .library_folders
-                                    .iter()
-                                    .any(|folder| folder.auto_match);
+                                this.settings.sync_library_folder_fields();
                                 this.watch_attempts.clear();
                                 this.persist_preferences(cx);
                                 this.scan_library(cx);
@@ -1524,7 +1560,7 @@ impl MusicDesk {
                         .text_size(px(12.))
                         .line_height(px(18.))
                         .text_color(ui::tokens::text_tertiary())
-                        .child("添加后立即扫描（不常驻监视变化）"),
+                        .child("添加后立即扫描，可单独设置每个目录的自动扫描和标签匹配"),
                 ),
         )
     }
@@ -1650,7 +1686,7 @@ impl MusicDesk {
     /// quiet.md-style single-row software update card: shows current state and the one next step.
     fn about_update_section(&self, cx: &mut Context<Self>) -> Div {
         use crate::update::UpdateState;
-        let (title, detail): (String, Option<String>) = match &self.update_state {
+        let (title, detail): (String, Option<String>) = match &self.updater.state {
             UpdateState::Idle => ("软件更新".into(), None),
             UpdateState::Unsupported => (
                 "软件更新".into(),
@@ -1658,7 +1694,10 @@ impl MusicDesk {
             ),
             UpdateState::Checking => ("正在检查更新…".into(), None),
             UpdateState::Current => ("已是最新版本".into(), None),
-            UpdateState::Available(info) => (format!("新版本 v{} 可用", info.version), None),
+            UpdateState::Available(info) => (
+                format!("新版本 v{} 可用", info.version),
+                Some(info.download_label()),
+            ),
             UpdateState::Downloading {
                 info,
                 downloaded,
@@ -1669,19 +1708,31 @@ impl MusicDesk {
                 } else {
                     0.
                 };
-                (format!("正在下载 v{}… {:.0}%", info.version, pct), None)
+                let title = if *downloaded == *total && *total > 0 {
+                    if info.delta.is_some() {
+                        "正在还原并校验更新…".into()
+                    } else {
+                        "正在校验更新…".into()
+                    }
+                } else {
+                    format!("正在下载 v{}… {:.0}%", info.version, pct)
+                };
+                (title, Some(info.download_label()))
             }
             UpdateState::Ready { info, .. } => (
                 format!("v{} 已准备好", info.version),
-                Some("重启后完成更新。".into()),
+                Some(format!("{}，重启后完成更新。", info.download_label())),
             ),
             UpdateState::Installing(info) => (format!("v{} 将在退出后安装", info.version), None),
             UpdateState::Failed(err) => ("更新失败".into(), Some(err.clone())),
         };
-        let control: Option<AnyElement> = match &self.update_state {
-            UpdateState::Checking
-            | UpdateState::Downloading { .. }
-            | UpdateState::Installing(_) => None,
+        let control: Option<AnyElement> = match &self.updater.state {
+            UpdateState::Checking | UpdateState::Installing(_) => None,
+            UpdateState::Downloading { .. } => Some(
+                ui::icon_button("update-cancel", "x", "取消更新下载")
+                    .on_click(cx.listener(|this, _, _, cx| this.cancel_app_update(cx)))
+                    .into_any_element(),
+            ),
             UpdateState::Available(_) => Some(
                 ui::button("update-download", "下载更新")
                     .on_click(cx.listener(|this, _, _, cx| this.download_app_update(cx)))
@@ -1701,6 +1752,7 @@ impl MusicDesk {
             ),
             UpdateState::Idle | UpdateState::Current | UpdateState::Failed(_) => Some(
                 ui::button("update-check", "检查更新")
+                    .children(ui::layout_probe("about-update"))
                     .on_click(cx.listener(|this, _, _, cx| this.check_app_update(true, cx)))
                     .into_any_element(),
             ),

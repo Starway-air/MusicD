@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-26",
+  "plugins": [
+    {
+      "id": "lx.19b1c6791fb5afcc13c5a01c",
+      "name": "ChKSz 音乐来源",
+      "version": "1.0.0",
+      "category": "音乐来源",
+      "author": "MusicDesk",
+      "description": "为搜索和试听提供多平台来源。安装后需在插件设置中填写个人 API Key。",
+      "permissions": [
+        "network",
+        "search",
+        "musicUrl"
+      ],
+      "tags": [
+        "LX",
+        "搜索",
+        "试听"
+      ],
+      "min_app_version": "1.2.3",
+      "homepage": "https://github.com/Starway-air/MusicD/tree/v1.2.3/plugins",
+      "package_url": "https://raw.githubusercontent.com/Starway-air/MusicD/ab36664cb923784f6e952b2381bd157770e766cd/plugins/chksz-music-source.js",
+      "size": 6936,
+      "sha256": "fac98b064da0f7d72329dc202f2e38c0dc5c1dd8a3b9aeb79b736faede5ce629"
+    },
+    {
+      "id": "pkg.playlist_batch_pipeline",
+      "name": "歌单链接批量下载、匹配与归档",
+      "version": "1.2.0",
+      "category": "工作台",
+      "author": "MusicDesk",
+      "description": "从分享链接或本地歌单提取曲目，勾选后批量匹配标签并按模板归档。需另行配置可用的音乐来源。",
+      "permissions": [
+        "network",
+        "filesystem",
+        "workflow"
+      ],
+      "tags": [
+        "动作",
+        "流程",
+        "歌单",
+        "归档"
+      ],
+      "min_app_version": "1.2.3",
+      "homepage": "https://github.com/Starway-air/MusicD/tree/v1.2.3/workflows/playlist-batch-pipeline",
+      "package_url": "https://raw.githubusercontent.com/Starway-air/MusicD/ab36664cb923784f6e952b2381bd157770e766cd/workflows/playlist-batch-pipeline/playlist-batch-pipeline.mdpkg.json",
+      "size": 65014,
+      "sha256": "fa4b7bafbe71097e63b3407b06db52d01cce48d4206673db3c768b5d781ad5b6"
+    }
+  ]
+}
